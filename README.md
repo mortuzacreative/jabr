@@ -120,3 +120,7 @@ demo.jabr:13:36: error[E0401]: return value of fn labels: expected [str], got [i
 | `examples/` | Example programs, each with tests |
 | `tests/` | Interpreter test suite: `python -m unittest discover tests` |
 | `bench/` | Speed benchmarks of other languages |
+
+## License
+
+MIT. See [LICENSE](LICENSE).
