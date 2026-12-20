@@ -1,0 +1,20 @@
+# Records, pipelines and the .field shorthand.
+type User = {name: str, email: str, active: bool}
+
+fn active_emails(users: [User]) -> [str] =
+  users | where .active | map .email.lower
+
+fn main() uses io
+  let users = [
+    User("Ada", "ADA@Example.com", true),
+    User("Bob", "bob@example.com", false),
+    User(name: "Cy", email: "Cy@Example.com", active: true),
+  ]
+  for email in active_emails(users)
+    print(email)
+  let names = users | where not .active | map .name | join ", "
+  print("inactive: {names}")
+
+test "only active users, lowercased"
+  let users = [User("A", "A@X.COM", true), User("B", "b@x.com", false)]
+  active_emails(users) == ["a@x.com"]

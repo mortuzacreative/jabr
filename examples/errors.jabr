@@ -1,0 +1,36 @@
+# Errors are values: a fn returning `T ! E` gives Ok(value) or Err(error).
+type ConfigErr = Missing(key: str) | Bad(key: str, value: str)
+
+fn parse_port(text: str) -> int ! ConfigErr =
+  if text == "" then Missing("port")
+  else if text.chars | all (c -> "0123456789".contains(c)) then int(text)
+  else Bad("port", text)
+
+fn double_port(text: str) -> int ! ConfigErr =
+  parse_port(text)? * 2
+
+fn describe(text: str) -> str =
+  match parse_port(text)
+    Ok(p) -> "port {p}"
+    Err(Missing(k)) -> "missing {k}"
+    Err(Bad(k, v)) -> "bad {k}: {v}"
+
+fn load(path: str) -> str ! IoErr uses fs =
+  read_file(path)?
+
+for t in ["8080", "", "80x"]
+  print(describe(t))
+
+print(double_port("21"))
+print(double_port("abc"))
+print(unwrap_or(double_port("abc"), 0))
+
+match load("no_such_file.txt")
+  Ok(text) -> print(text)
+  Err(e) -> print("could not read: {e}")
+
+test "good port"
+  parse_port("80") == Ok(80)
+
+test "? passes the error up"
+  double_port("") == Err(Missing("port"))

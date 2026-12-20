@@ -1,0 +1,27 @@
+# The full example from SPEC.md section 17 (without the network call).
+type Pos = int where it > 0
+type Item = {name: str, price: float, qty: Pos}
+type Order = {id: int, items: [Item], paid: bool}
+
+fn total(o: Order) -> float
+  ensures result >= 0.0
+  = o.items | map (i -> i.price * i.qty) | sum
+
+fn unpaid_totals(orders: [Order]) -> [(int, float)] =
+  orders | where not .paid | map (o -> (o.id, total(o))) | sort_by .1
+
+let orders = [
+  Order(1, [Item("pen", 2.0, 3), Item("pad", 5.0, 1)], false),
+  Order(2, [Item("ink", 9.5, 2)], true),
+  Order(3, [Item("cap", 1.25, 4)], false),
+]
+
+for (id, amount) in unpaid_totals(orders)
+  print("order {id}: {amount}")
+
+test "total sums items"
+  let o = Order(1, [Item("pen", 2.0, 3), Item("pad", 5.0, 1)], false)
+  total(o) == 11.0
+
+test "unpaid orders, cheapest first"
+  unpaid_totals(orders) == [(3, 5.0), (1, 11.0)]

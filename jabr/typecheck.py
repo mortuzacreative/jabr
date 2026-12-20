@@ -1,0 +1,1276 @@
+"""Static type checker (Phase 2): finds type errors before any code runs.
+
+How it works
+- Function signatures are written out, so every function is checked on its own.
+- Inside a function, types are inferred: `let x = ...` needs no annotation, and lambda
+  parameters get their types from where the lambda is used (`map`, `where`, ...).
+  Inference uses unification with type variables, like ML or Rust.
+- Checking is bidirectional: an expected type flows down into `if`, `match`, blocks and
+  lambdas, so `fn f() -> int ! E` can return an `int` from one branch and an `E` from another.
+- `match` must cover every case of a sum type, `Result` or `bool`, or have a `_` arm.
+- Where it can't be sure (values of unknown type), it stays quiet; the runtime checks remain.
+
+Error codes match the runtime ones, so the same fix advice applies.
+"""
+
+from .errors import JabrError
+from .lexer import Lexer
+from .nodes import (
+    Assign, Attr, Binary, Block, Call, FnDef, For, If, Index, Lambda, Let, ListLit, Lit,
+    MapLit, Match, Name, Pipe, PBind, PCtor, PLit, PTuple, PWild, Return, Str, TFn, TList,
+    TMap, TName, TOpt, TResult, Try, TTuple, TupleLit, TypeDef, Unary, While, With,
+)
+from .values import Builtin, Ctor, ModuleVal, Struct, UserFn, show
+
+
+# ---------- types ----------
+
+class Ty:
+    __slots__ = ()
+
+
+class Prim(Ty):
+    __slots__ = ("name",)
+
+    def __init__(self, name):
+        self.name = name
+
+
+INT, FLOAT, BOOL, STR, NONE, BYTES = (Prim(n) for n in ("int", "float", "bool", "str", "none", "bytes"))
+PRIMS = {p.name: p for p in (INT, FLOAT, BOOL, STR, NONE, BYTES)}
+
+
+class AnyT(Ty):
+    __slots__ = ()
+
+
+ANY = AnyT()
+
+
+class Var(Ty):
+    __slots__ = ("id", "numeric")
+
+    def __init__(self, id_, numeric=False):
+        self.id, self.numeric = id_, numeric
+
+
+class ListT(Ty):
+    __slots__ = ("elem",)
+
+    def __init__(self, elem):
+        self.elem = elem
+
+
+class MapT(Ty):
+    __slots__ = ("key", "value")
+
+    def __init__(self, key, value):
+        self.key, self.value = key, value
+
+
+class TupleT(Ty):
+    __slots__ = ("items",)
+
+    def __init__(self, items):
+        self.items = items
+
+
+class OptT(Ty):
+    __slots__ = ("inner",)
+
+    def __init__(self, inner):
+        self.inner = inner
+
+
+class ResT(Ty):
+    __slots__ = ("ok", "err")
+
+    def __init__(self, ok, err):
+        self.ok, self.err = ok, err
+
+
+class FnT(Ty):
+    __slots__ = ("params", "ret", "names", "label")
+
+    def __init__(self, params, ret, names=None, label="this function"):
+        self.params, self.ret, self.names, self.label = params, ret, names, label
+
+
+class NamedT(Ty):
+    __slots__ = ("ti",)
+
+    def __init__(self, ti):
+        self.ti = ti
+
+
+class BuiltinRef(Ty):
+    __slots__ = ("name",)
+
+    def __init__(self, name):
+        self.name = name
+
+
+class CtorT(Ty):
+    __slots__ = ("ctor",)
+
+    def __init__(self, ctor):
+        self.ctor = ctor
+
+
+class ModT(Ty):
+    __slots__ = ("module",)
+
+    def __init__(self, module):
+        self.module = module
+
+
+# ---------- builtin signatures ----------
+# Single lowercase letters are type variables; `n` must be a number. Several strings = overloads.
+
+SIGS = {
+    "read_line": ["() -> str?"], "now": ["() -> float"], "random": ["() -> float"],
+    "read_file": ["(str) -> str ! IoErr"], "write_file": ["(str, str) -> none ! IoErr"],
+    "str": ["(a) -> str"], "int": ["(a) -> int"], "float": ["(a) -> float"], "type_of": ["(a) -> str"],
+    "len": ["(a) -> int"],
+    "range": ["(int) -> [int]", "(int, int) -> [int]", "(int, int, int) -> [int]"],
+    "map": ["([a], a -> b) -> [b]"],
+    "where": ["([a], a -> bool) -> [a]"],
+    "sort": ["([a]) -> [a]"], "sort_desc": ["([a]) -> [a]"],
+    "sort_by": ["([a], a -> b) -> [a]"], "sort_desc_by": ["([a], a -> b) -> [a]"],
+    "count_by": ["([a]) -> {a: int}", "([a], a -> b) -> {b: int}"],
+    "group_by": ["([a], a -> b) -> {b: [a]}"],
+    "take": ["([a], int) -> [a]"], "skip": ["([a], int) -> [a]"],
+    "first": ["([a]) -> a?"], "last": ["([a]) -> a?"],
+    "sum": ["([n]) -> n"],
+    "count": ["([a]) -> int", "([a], a -> bool) -> int"],
+    "any": ["([a], a -> bool) -> bool"], "all": ["([a], a -> bool) -> bool"],
+    "find": ["([a], a -> bool) -> a?"],
+    "reduce": ["([a], b, (b, a) -> b) -> b"],
+    "zip": ["([a], [b]) -> [(a, b)]"], "enumerate": ["([a]) -> [(int, a)]"],
+    "flat": ["([[a]]) -> [a]"], "reverse": ["(a) -> a"], "unique": ["([a]) -> [a]"],
+    "min": ["([a]) -> a", "(n, n) -> n"], "max": ["([a]) -> a", "(n, n) -> n"],
+    "join": ["([str]) -> str", "([str], str) -> str"],
+    "contains": ["(a, b) -> bool"], "is_empty": ["(a) -> bool"],
+    "keys": ["({k: v}) -> [k]"], "values": ["({k: v}) -> [v]"], "items": ["({k: v}) -> [(k, v)]"],
+    "get": ["({k: v}, k) -> v?", "([a], int) -> a?", "(str, int) -> str?"],
+    "put": ["({k: v}, k, v) -> {k: v}"], "remove": ["({k: v}, k) -> {k: v}"],
+    "lower": ["(str) -> str"], "upper": ["(str) -> str"], "trim": ["(str) -> str"],
+    "split": ["(str) -> [str]", "(str, str) -> [str]"],
+    "replace": ["(str, str, str) -> str"],
+    "starts_with": ["(str, str) -> bool"], "ends_with": ["(str, str) -> bool"],
+    "chars": ["(str) -> [str]"], "lines": ["(str) -> [str]"],
+    "is_digits": ["(str) -> bool"], "is_letters": ["(str) -> bool"],
+    "abs": ["(n) -> n"], "round": ["(n) -> int", "(n, int) -> float"],
+    "floor": ["(n) -> int"], "ceil": ["(n) -> int"], "sqrt": ["(n) -> float"],
+    "pow": ["(n, n) -> n"], "div": ["(int, int) -> int"],
+    "Ok": ["(a) -> a ! b"], "Err": ["(e) -> b ! e"],
+    "unwrap_or": ["(a ! e, a) -> a", "(a?, a) -> a"], "unwrap": ["(a ! e) -> a", "(a?) -> a"],
+    "assert": ["(bool) -> none", "(bool, str) -> none"], "panic": ["(a) -> any"],
+}
+_PARSED = {}
+
+
+def sigs_for(name):
+    if name not in _PARSED:
+        from .parser import Parser
+        out = []
+        for s in SIGS.get(name, []):
+            t = Parser(Lexer(s).tokenize(), s).parse_type()
+            out.append((s, t))
+        _PARSED[name] = out
+    return _PARSED[name]
+
+
+OPT_FIX = "this value might be none: handle it with `?`, `match`, or unwrap_or(value, default)"
+
+
+class Scope:
+    __slots__ = ("vars", "parent")
+
+    def __init__(self, parent=None):
+        self.vars = {}
+        self.parent = parent
+
+    def lookup(self, name):
+        s = self
+        while s is not None:
+            if name in s.vars:
+                return s.vars[name]
+            s = s.parent
+        return None
+
+    def names(self):
+        out, s = set(), self
+        while s is not None:
+            out.update(s.vars)
+            s = s.parent
+        return out
+
+
+STATEMENTS = (Let, Assign, For, While)
+
+
+def typecheck(interp, m):
+    return Checker(interp, m).run()
+
+
+class Checker:
+    def __init__(self, interp, m):
+        self.I = interp
+        self.m = m
+        self.subst = {}
+        self.errors = []
+        self.next_id = 0
+        self.ret = None  # expected return type of the current fn; None at top level
+        self.fn_name = None
+        self._fn_cache = {}
+
+    # ---------- errors ----------
+
+    def err(self, node, msg, code, fix=None):
+        self.errors.append(JabrError(msg, getattr(node, "line", 0), getattr(node, "col", 0), code, fix=fix))
+        return ANY
+
+    def mismatch(self, node, ctx, expected, actual, code="E0401"):
+        fix = OPT_FIX if type(self.prune(actual)) is OptT and type(self.prune(expected)) is not OptT else None
+        return self.err(node, f"{ctx}: expected {self.fmt(expected)}, got {self.fmt(actual)}", code, fix)
+
+    def suggest(self, name, options):
+        from .interp import suggest
+        return suggest(name, options)
+
+    # ---------- substitution ----------
+
+    def fresh(self, numeric=False):
+        self.next_id += 1
+        return Var(self.next_id, numeric)
+
+    def prune(self, t):
+        while type(t) is Var and t.id in self.subst:
+            t = self.subst[t.id]
+        return t
+
+    def snapshot(self):
+        return dict(self.subst), len(self.errors)
+
+    def restore(self, snap):
+        self.subst = dict(snap[0])
+        del self.errors[snap[1]:]
+
+    def fmt(self, t):
+        t = self.prune(t)
+        c = type(t)
+        if c is Prim:
+            return t.name
+        if c is AnyT:
+            return "any"
+        if c is Var:
+            return "number" if t.numeric else "?"
+        if c is ListT:
+            return f"[{self.fmt(t.elem)}]"
+        if c is MapT:
+            return f"{{{self.fmt(t.key)}: {self.fmt(t.value)}}}"
+        if c is TupleT:
+            return "(" + ", ".join(self.fmt(x) for x in t.items) + ")"
+        if c is OptT:
+            return f"{self.fmt(t.inner)}?"
+        if c is ResT:
+            return f"{self.fmt(t.ok)} ! {self.fmt(t.err)}"
+        if c is FnT:
+            return "(" + ", ".join(self.fmt(x) for x in t.params) + ") -> " + self.fmt(t.ret)
+        if c is NamedT:
+            return t.ti.name
+        if c is BuiltinRef:
+            return f"fn {t.name}"
+        if c is CtorT:
+            return f"fn {t.ctor.name}"
+        if c is ModT:
+            return "module"
+        return "?"
+
+    def occurs(self, v, t):
+        t = self.prune(t)
+        if t is v:
+            return True
+        c = type(t)
+        if c is ListT:
+            return self.occurs(v, t.elem)
+        if c is MapT:
+            return self.occurs(v, t.key) or self.occurs(v, t.value)
+        if c is TupleT:
+            return any(self.occurs(v, x) for x in t.items)
+        if c is OptT:
+            return self.occurs(v, t.inner)
+        if c is ResT:
+            return self.occurs(v, t.ok) or self.occurs(v, t.err)
+        if c is FnT:
+            return any(self.occurs(v, x) for x in t.params) or self.occurs(v, t.ret)
+        return False
+
+    def bind(self, v, t):
+        if type(t) is Var:
+            if v.numeric:
+                t.numeric = True
+            self.subst[v.id] = t
+            return True
+        if self.occurs(v, t):
+            return False
+        if v.numeric and t is not INT and t is not FLOAT and t is not ANY:
+            return False
+        self.subst[v.id] = t
+        return True
+
+    def unify(self, a, b):
+        a, b = self.prune(a), self.prune(b)
+        if a is b or a is ANY or b is ANY:
+            return True
+        if type(a) is Var:
+            return self.bind(a, b)
+        if type(b) is Var:
+            return self.bind(b, a)
+        ta, tb = type(a), type(b)
+        if ta in (BuiltinRef, CtorT) or tb in (BuiltinRef, CtorT):
+            fa, fb = self.as_fn(a, b), self.as_fn(b, a)
+            return fa is not None and fb is not None and self.unify(fa, fb)
+        if ta is not tb:
+            return False
+        if ta is Prim:
+            return {a.name, b.name} == {"int", "float"}
+        if ta is ListT:
+            return self.unify(a.elem, b.elem)
+        if ta is MapT:
+            return self.unify(a.key, b.key) and self.unify(a.value, b.value)
+        if ta is TupleT:
+            return len(a.items) == len(b.items) and all(self.unify(x, y) for x, y in zip(a.items, b.items))
+        if ta is OptT:
+            return self.unify(a.inner, b.inner)
+        if ta is ResT:
+            return self.unify(a.ok, b.ok) and self.unify(a.err, b.err)
+        if ta is FnT:
+            return (len(a.params) == len(b.params)
+                    and all(self.unify(x, y) for x, y in zip(a.params, b.params))
+                    and self.unify(a.ret, b.ret))
+        if ta is NamedT:
+            return a.ti is b.ti
+        if ta is ModT:
+            return a.module is b.module
+        return False
+
+    def accepts(self, expected, actual, wrap=False):
+        """Can a value of type `actual` be used where `expected` is wanted?"""
+        e, a = self.prune(expected), self.prune(actual)
+        if e is ANY or a is ANY:
+            return True
+        if type(e) is Prim and type(a) is Prim:
+            return e is a or (e is FLOAT and a is INT)
+        if type(e) is OptT and type(a) not in (OptT, Var):
+            return a is NONE or self.accepts(e.inner, a)
+        if wrap and type(e) is ResT and type(a) not in (ResT, Var):
+            snap = self.snapshot()
+            if self.accepts(e.ok, a):
+                return True
+            self.restore(snap)
+            return self.accepts(e.err, a)
+        return self.unify(e, a)
+
+    # ---------- converting written types ----------
+
+    def to_type(self, node, module, tvars=None):
+        if node is None:
+            return ANY
+        c = type(node)
+        if c is TName:
+            n = node.name
+            if tvars is not None and len(n) == 1 and n.islower():
+                if n not in tvars:
+                    tvars[n] = self.fresh(numeric=(n == "n"))
+                return tvars[n]
+            if n in PRIMS:
+                return PRIMS[n]
+            if n == "any":
+                return ANY
+            ti = (module.types.get(n) if module is not None else None) or self.I.prelude_types.get(n)
+            if ti is None and module is self.m:
+                ti = self.m.types.get(n)
+            if ti is None:
+                return ANY  # unknown types are reported separately
+            if ti.kind == "alias":
+                return self.to_type(ti.base, ti.module)
+            return NamedT(ti)
+        if c is TList:
+            return ListT(self.to_type(node.elem, module, tvars))
+        if c is TMap:
+            return MapT(self.to_type(node.key, module, tvars), self.to_type(node.value, module, tvars))
+        if c is TOpt:
+            return OptT(self.to_type(node.inner, module, tvars))
+        if c is TResult:
+            return ResT(self.to_type(node.ok, module, tvars), self.to_type(node.err, module, tvars))
+        if c is TTuple:
+            return TupleT([self.to_type(x, module, tvars) for x in node.items])
+        if c is TFn:
+            return FnT([self.to_type(x, module, tvars) for x in node.params], self.to_type(node.ret, module, tvars))
+        return ANY
+
+    def fn_type(self, d, module):
+        key = id(d)
+        if key not in self._fn_cache:
+            self._fn_cache[key] = FnT([self.to_type(p.type, module) for p in d.params],
+                                      self.to_type(d.ret, module) if d.ret is not None else ANY,
+                                      [p.name for p in d.params], f"fn {d.name}")
+        return self._fn_cache[key]
+
+    def ctor_fn(self, ctor):
+        ti = ctor.ti
+        return FnT([self.to_type(t, ti.module) for _, t in ctor.fields], NamedT(ti),
+                   [n for n, _ in ctor.fields], ctor.name)
+
+    def sig_fn(self, sig_node):
+        return self.to_type(sig_node, None, {})
+
+    def as_fn(self, t, other=None):
+        t = self.prune(t)
+        if type(t) is FnT:
+            return t
+        if type(t) is CtorT:
+            return self.ctor_fn(t.ctor)
+        if type(t) is BuiltinRef:
+            sigs = sigs_for(t.name)
+            if not sigs:
+                return None
+            other = self.prune(other) if other is not None else None
+            if type(other) is FnT:
+                for _, s in sigs:
+                    if len(s.params) == len(other.params):
+                        return self.sig_fn(s)
+            return self.sig_fn(sigs[0][1])
+        return None
+
+    def type_of_value(self, v):
+        if isinstance(v, UserFn):
+            return self.fn_type(v.d, v.module)
+        if isinstance(v, Builtin):
+            return BuiltinRef(v.name)
+        if isinstance(v, Ctor):
+            return CtorT(v)
+        if isinstance(v, Struct):
+            return NamedT(v.ti) if v.ti is not None else ANY
+        if isinstance(v, ModuleVal):
+            return ModT(v.module)
+        return ANY
+
+    def min_arity(self, t):
+        t = self.prune(t)
+        if type(t) is FnT:
+            return len(t.params)
+        if type(t) is CtorT:
+            return len(t.ctor.fields)
+        if type(t) is BuiltinRef:
+            if t.name == "print":
+                return 0
+            sigs = sigs_for(t.name)
+            return min(len(s.params) for _, s in sigs) if sigs else 1
+        return -1
+
+    def is_callable(self, t):
+        return type(self.prune(t)) in (FnT, CtorT, BuiltinRef, Var, AnyT)
+
+    # ---------- entry point ----------
+
+    def run(self):
+        builtin_scope = Scope()
+        for name, v in self.I.globals.vars.items():
+            builtin_scope.vars[name] = (self.type_of_value(v), False)
+        mod = Scope(builtin_scope)
+        for name, v in self.m.env.vars.items():
+            mod.vars[name] = (self.type_of_value(v), False)
+        self.mod_scope = mod
+
+        for item in self.m.ast.items:
+            if isinstance(item, TypeDef) and item.refine is not None:
+                sc = Scope(mod)
+                sc.vars["it"] = (self.to_type(item.base, self.m), False)
+                self.check_bool(item.refine[0], sc, f"the `where` rule of type {item.name}", "E0304")
+
+        for s in self.m.stmts:
+            self.infer(s, mod)
+        for item in self.m.ast.items:
+            if isinstance(item, FnDef):
+                self.check_fn(item)
+        for t in self.m.tests:
+            self.ret, self.fn_name = None, None
+            self.check(t.body, BOOL, Scope(mod), f'the last line of test "{t.name}"')
+
+        seen, out = set(), []
+        for e in self.errors:
+            key = (e.line, e.col, e.code, e.msg)
+            if key not in seen:
+                seen.add(key)
+                out.append(e)
+        return out
+
+    def check_fn(self, d):
+        ft = self.fn_type(d, self.m)
+        sc = Scope(self.mod_scope)
+        for p, pt in zip(d.params, ft.params):
+            sc.vars[p.name] = (pt, False)
+        self.ret, self.fn_name = ft.ret, d.name
+        for expr, _ in d.requires:
+            self.check_bool(expr, sc, "requires", "E0304")
+        if d.ensures:
+            rsc = Scope(sc)
+            r = self.prune(ft.ret)
+            rsc.vars["result"] = (r.ok if type(r) is ResT else r, False)
+            for expr, _ in d.ensures:
+                self.check_bool(expr, rsc, "ensures", "E0304")
+        if d.ret is None:
+            self.infer(d.body, sc)
+        else:
+            self.check(d.body, ft.ret, sc, f"return value of fn {d.name}", ret=True)
+        self.ret, self.fn_name = None, None
+
+    def check_bool(self, expr, sc, ctx, code):
+        t = self.infer(expr, sc)
+        if not self.accepts(BOOL, t):
+            self.err(expr, f"{ctx} must be a bool, got {self.fmt(t)}", code,
+                     fix="compare explicitly, e.g. `len(xs) > 0`" if code == "E0407" else None)
+
+    def define(self, sc, name, t, mutable, node):
+        if name in sc.vars:
+            self.err(node, f"'{name}' is already defined in this block", "E0603",
+                     fix=f"pick a new name, or declare it once with `var` and assign with `{name} = ...`")
+        sc.vars[name] = (t, mutable)
+
+    # ---------- checking against an expected type ----------
+
+    def check(self, e, expected, sc, ctx, ret=False):
+        c = type(e)
+        if c is If:
+            self.check_bool(e.cond, sc, "an if condition", "E0407")
+            self.check(e.then, expected, sc, ctx, ret)
+            if e.else_ is not None:
+                self.check(e.else_, expected, sc, ctx, ret)
+            elif not self.accepts(expected, NONE):
+                self.err(e, f"{ctx}: this `if` has no `else`, so it can give none; expected {self.fmt(expected)}",
+                         "E0401", fix="add an `else` branch")
+            return
+        if c is Match:
+            st = self.infer(e.subject, sc)
+            for pat, body in e.arms:
+                asc = Scope(sc)
+                self.bind_pattern(pat, self.arm_type(st, e, pat), asc)
+                self.check(body, expected, asc, ctx, ret)
+            self.check_exhaustive(e, st)
+            return
+        if c is Block:
+            bsc = Scope(sc)
+            if not e.stmts:
+                return
+            for s in e.stmts[:-1]:
+                self.infer(s, bsc)
+            last = e.stmts[-1]
+            if isinstance(last, STATEMENTS):
+                self.infer(last, bsc)
+                if not self.accepts(expected, NONE):
+                    self.err(last, f"{ctx}: the block ends with a statement, so it gives none; "
+                                   f"expected {self.fmt(expected)}", "E0401")
+            elif isinstance(last, Return):
+                self.infer(last, bsc)
+            else:
+                self.check(last, expected, bsc, ctx, ret)
+            return
+        if c is Lambda:
+            exp = self.prune(expected)
+            if type(exp) is FnT and len(exp.params) == len(e.params):
+                lsc = Scope(sc)
+                for name, pt in zip(e.params, exp.params):
+                    lsc.vars[name] = (pt, False)
+                saved = self.ret
+                self.ret = exp.ret
+                self.check(e.body, exp.ret, lsc, "the lambda's result", ret=True)
+                self.ret = saved
+                return
+        if c is ListLit and type(self.prune(expected)) is ListT:
+            elem = self.prune(expected).elem
+            for item in e.items:
+                self.check(item, elem, sc, f"{ctx} (list item)")
+            return
+        if c is TupleLit and type(self.prune(expected)) is TupleT and len(self.prune(expected).items) == len(e.items):
+            for item, t in zip(e.items, self.prune(expected).items):
+                self.check(item, t, sc, ctx)
+            return
+        t = self.infer(e, sc)
+        if not self.accepts(expected, t, wrap=ret):
+            self.mismatch(e, ctx, expected, t)
+
+    # ---------- inference ----------
+
+    def infer(self, e, sc):
+        return getattr(self, "i_" + type(e).__name__)(e, sc)
+
+    def i_Lit(self, e, sc):
+        v = e.value
+        if v is None:
+            return NONE
+        if type(v) is bool:
+            return BOOL
+        if type(v) is int:
+            return INT
+        if type(v) is float:
+            return FLOAT
+        return STR
+
+    def i_Str(self, e, sc):
+        for p in e.parts:
+            if type(p) is not str:
+                self.infer(p, sc)
+        return STR
+
+    def i_Name(self, e, sc):
+        entry = sc.lookup(e.id)
+        if entry is None:
+            return self.err(e, f"unknown name '{e.id}'", "E0601", fix=self.suggest(e.id, sc.names()))
+        return entry[0]
+
+    def i_ListLit(self, e, sc):
+        if not e.items:
+            return ListT(self.fresh())
+        t = self.infer(e.items[0], sc)
+        for item in e.items[1:]:
+            u = self.infer(item, sc)
+            if not self.unify(t, u):
+                self.err(item, f"list items must all have one type: {self.fmt(t)} and {self.fmt(u)}", "E0401",
+                         fix="use a tuple for mixed values, or a sum type")
+        return ListT(t)
+
+    def i_MapLit(self, e, sc):
+        if not e.pairs:
+            return MapT(self.fresh(), self.fresh())
+        k = self.infer(e.pairs[0][0], sc)
+        v = self.infer(e.pairs[0][1], sc)
+        for ke, ve in e.pairs[1:]:
+            k2, v2 = self.infer(ke, sc), self.infer(ve, sc)
+            if not self.unify(k, k2):
+                self.err(ke, f"map keys must all have one type: {self.fmt(k)} and {self.fmt(k2)}", "E0401")
+            if not self.unify(v, v2):
+                self.err(ve, f"map values must all have one type: {self.fmt(v)} and {self.fmt(v2)}", "E0401")
+        return MapT(k, v)
+
+    def i_TupleLit(self, e, sc):
+        return TupleT([self.infer(x, sc) for x in e.items])
+
+    def i_Lambda(self, e, sc):
+        lsc = Scope(sc)
+        params = []
+        for name in e.params:
+            v = self.fresh()
+            lsc.vars[name] = (v, False)
+            params.append(v)
+        saved = self.ret
+        self.ret = self.fresh()
+        body = self.infer(e.body, lsc)
+        self.ret = saved
+        return FnT(params, body)
+
+    # ----- calls -----
+
+    def i_Call(self, e, sc):
+        items = [("e", a, sc) for a in e.args]
+        kwargs = [(k, a, sc) for k, a in e.kwargs]
+        fn = e.fn
+        if type(fn) is Attr and type(fn.name) is str:
+            ot = self.infer(fn.obj, sc)
+            o = self.prune(ot)
+            if type(o) is ModT:
+                return self.call(self.module_member(o, fn), items, kwargs, e, fn.name)
+            if type(o) is NamedT:
+                ft = self.field_type(o, fn.name, fn, quiet=True)
+                if ft is not None:
+                    return self.call(ft, items, kwargs, e, fn.name)
+            entry = sc.lookup(fn.name)
+            if entry is None or not self.is_callable(entry[0]):
+                self.attr_missing(o, fn, sc)
+                for it in items:
+                    self.item_type(it)
+                return ANY
+            return self.call(entry[0], [("t", ot, fn.obj)] + items, kwargs, e, fn.name)
+        ft = self.infer(fn, sc)
+        name = fn.id if type(fn) is Name else "this function"
+        return self.call(ft, items, kwargs, e, name)
+
+    def i_Pipe(self, e, sc):
+        lt = self.infer(e.left, sc)
+        ft = self.infer(e.fn, sc)
+        name = e.fn.id if type(e.fn) is Name else "this function"
+        items = [("t", lt, e.left)] + [("e", a, sc) for a in e.args]
+        return self.call(ft, items, [], e, name)
+
+    def item_type(self, item):
+        if item[0] == "t":
+            return item[1]
+        return self.infer(item[1], item[2])
+
+    def check_item(self, item, expected, ctx):
+        if item[0] == "e":
+            self.check(item[1], expected, item[2], ctx)
+        elif not self.accepts(expected, item[1]):
+            self.mismatch(item[2], ctx, expected, item[1])
+
+    def check_items(self, pairs):
+        """pairs: [(item, expected type, ctx)]; lambdas go last so their parameter types are known."""
+        order = sorted(range(len(pairs)), key=lambda i: pairs[i][0][0] == "e" and type(pairs[i][0][1]) is Lambda)
+        for i in order:
+            item, t, ctx = pairs[i]
+            self.check_item(item, t, ctx)
+
+    def call(self, ftype, items, kwargs, node, fname):
+        f = self.prune(ftype)
+        c = type(f)
+        if c in (AnyT, Var):
+            for it in items:
+                self.item_type(it)
+            for _, a, s in kwargs:
+                self.infer(a, s)
+            return ANY
+        if c is BuiltinRef:
+            return self.call_builtin(f.name, items, kwargs, node)
+        if c is CtorT:
+            f = self.ctor_fn(f.ctor)
+        elif c is not FnT:
+            return self.err(node, f"can't call a {self.fmt(f)} value", "E0411")
+        n = len(f.params)
+        names = f.names or [str(i + 1) for i in range(n)]
+        label = f.label
+        if len(items) > n:
+            for it in items[n:]:
+                self.item_type(it)
+            return self.err(node, f"{label} takes {n} argument(s), got {len(items)}", "E0410")
+        slots = list(items) + [None] * (n - len(items))
+        for k, a, s in kwargs:
+            if f.names is None or k not in names:
+                self.infer(a, s)
+                self.err(node, f"{label} has no parameter '{k}'", "E0410", fix=self.suggest(k, names))
+                continue
+            i = names.index(k)
+            if slots[i] is not None:
+                self.err(node, f"argument '{k}' was given twice", "E0410")
+                continue
+            slots[i] = ("e", a, s)
+        missing = [names[i] for i in range(n) if slots[i] is None]
+        if missing:
+            self.err(node, f"{label} is missing argument(s): {', '.join(missing)}", "E0410")
+        is_ctor = not label.startswith("fn ") and label != "this function"
+        pairs = []
+        for i in range(n):
+            if slots[i] is not None:
+                what = f"field '{names[i]}' of {label}" if is_ctor else f"argument '{names[i]}' of {label.removeprefix('fn ')}"
+                pairs.append((slots[i], f.params[i], what))
+        self.check_items(pairs)
+        return f.ret
+
+    def call_builtin(self, name, items, kwargs, node):
+        if kwargs:
+            for _, a, s in kwargs:
+                self.infer(a, s)
+            return self.err(node, f"{name} doesn't take named arguments", "E0410")
+        if name == "print":
+            for it in items:
+                self.item_type(it)
+            return NONE
+        sigs = sigs_for(name)
+        if not sigs:
+            for it in items:
+                self.item_type(it)
+            return ANY
+        matching = [(text, s) for text, s in sigs if len(s.params) == len(items)]
+        if not matching:
+            counts = sorted({len(s.params) for _, s in sigs})
+            for it in items:
+                self.item_type(it)
+            want = " or ".join(str(c) for c in counts)
+            return self.err(node, f"{name} takes {want} argument(s), got {len(items)}", "E0410")
+        if len(matching) == 1:
+            return self.apply_sig(name, matching[0][1], items)
+        for _, s in matching:
+            snap = self.snapshot()
+            r = self.apply_sig(name, s, items)
+            if len(self.errors) == snap[1]:
+                return r
+            self.restore(snap)
+        types = ", ".join(self.fmt(self.item_type(it)) for it in items)
+        forms = "; ".join(f"{name}{text[text.index('('):]}" for text, _ in matching)
+        return self.err(node, f"no form of {name} accepts ({types})", "E0401", fix=f"the forms are: {forms}")
+
+    def apply_sig(self, name, sig, items):
+        ft = self.sig_fn(sig)
+        self.check_items([(it, p, f"argument {i + 1} of {name}") for i, (it, p) in enumerate(zip(items, ft.params))])
+        return ft.ret
+
+    # ----- fields and dot calls -----
+
+    def module_member(self, o, node):
+        sub = o.module
+        if node.name in sub.pubs and node.name in sub.env.vars:
+            return self.type_of_value(sub.env.vars[node.name])
+        return self.err(node, f"module '{sub.name}' has no pub item '{node.name}'", "E0608",
+                        fix=self.suggest(node.name, list(sub.pubs)))
+
+    def field_type(self, o, name, node, quiet=False):
+        ti = o.ti
+        if ti.kind == "record":
+            for fname, ft in ti.fields:
+                if fname == name:
+                    return self.to_type(ft, ti.module)
+            return None
+        if ti.kind == "sum":
+            having = [(v, ft) for v, fields in ti.variants.items() for fname, ft in fields if fname == name]
+            if having and len(having) == len(ti.variants):
+                return self.to_type(having[0][1], ti.module)
+            if having and not quiet:
+                missing = [v for v in ti.variants if v not in {h[0] for h in having}]
+                self.err(node, f"not every {ti.name} has field '{name}' ({', '.join(missing)} doesn't)", "E0602",
+                         fix=f"use `match` to handle each kind of {ti.name}")
+                return ANY
+        return None
+
+    def attr_missing(self, o, node, sc):
+        options = []
+        if type(o) is NamedT and o.ti.kind == "record":
+            options = [f for f, _ in o.ti.fields]
+        if type(o) is OptT:
+            return self.err(node, f"can't use .{node.name} on {self.fmt(o)}", "E0401", fix=OPT_FIX)
+        options += [n for n in sc.names() if self.is_callable(sc.lookup(n)[0])]
+        return self.err(node, f"{self.fmt(o)} has no field or function '{node.name}'", "E0602",
+                        fix=self.suggest(node.name, options))
+
+    def i_Attr(self, e, sc):
+        ot = self.infer(e.obj, sc)
+        o = self.prune(ot)
+        name = e.name
+        if o is ANY or type(o) is Var:
+            return ANY
+        if type(name) is int:
+            if type(o) is TupleT:
+                if 0 <= name < len(o.items):
+                    return o.items[name]
+                return self.err(e, f"a tuple of {len(o.items)} has no item .{name}", "E0708")
+            if type(o) is ListT:
+                return o.elem
+            return self.err(e, f"can't use .{name} on {self.fmt(o)}", "E0602")
+        if type(o) is ModT:
+            return self.module_member(o, e)
+        if type(o) is NamedT:
+            ft = self.field_type(o, name, e)
+            if ft is not None:
+                return ft
+        entry = sc.lookup(name)
+        if entry is not None and self.is_callable(entry[0]):
+            if self.min_arity(entry[0]) == 1:
+                return self.call(entry[0], [("t", ot, e.obj)], [], e, name)
+            return ANY
+        return self.attr_missing(o, e, sc)
+
+    def i_Index(self, e, sc):
+        o = self.prune(self.infer(e.obj, sc))
+        i = self.infer(e.index, sc)
+        c = type(o)
+        if c in (AnyT, Var):
+            return ANY
+        if c is ListT or o is STR:
+            if not self.accepts(INT, i):
+                self.err(e.index, f"an index must be an int, got {self.fmt(i)}", "E0401")
+            return o.elem if c is ListT else STR
+        if c is MapT:
+            if not self.accepts(o.key, i):
+                self.mismatch(e.index, "map key", o.key, i)
+            return o.value
+        if c is TupleT:
+            if type(e.index) is Lit and type(e.index.value) is int and 0 <= e.index.value < len(o.items):
+                return o.items[e.index.value]
+            return ANY
+        return self.err(e, f"can't index {self.fmt(o)}", "E0401")
+
+    # ----- operators -----
+
+    def numeric(self, t):
+        t = self.prune(t)
+        if t is INT or t is FLOAT or t is ANY:
+            return True
+        if type(t) is Var:
+            t.numeric = True
+            return True
+        return False
+
+    def i_Unary(self, e, sc):
+        t = self.infer(e.operand, sc)
+        if e.op == "-":
+            if not self.numeric(t):
+                fix = OPT_FIX if type(self.prune(t)) is OptT else None
+                return self.err(e, f"can't negate {self.fmt(t)}", "E0403", fix=fix)
+            return t
+        if not self.accepts(BOOL, t):
+            self.err(e, f"`not` needs a bool, got {self.fmt(t)}", "E0403")
+        return BOOL
+
+    def comparable(self, a, b):
+        a, b = self.prune(a), self.prune(b)
+        if a is NONE or b is NONE:
+            return True
+        if type(a) is OptT:
+            a = a.inner
+        if type(b) is OptT:
+            b = b.inner
+        return self.unify(a, b)
+
+    def i_Binary(self, e, sc):
+        op = e.op
+        if op in ("and", "or"):
+            for side in (e.left, e.right):
+                t = self.infer(side, sc)
+                if not self.accepts(BOOL, t):
+                    self.err(side, f"`{op}` needs bools, got {self.fmt(t)}", "E0403")
+            return BOOL
+        lt, rt = self.infer(e.left, sc), self.infer(e.right, sc)
+        if op in ("==", "!="):
+            if not self.comparable(lt, rt):
+                self.err(e, f"can't compare {self.fmt(lt)} with {self.fmt(rt)}", "E0402",
+                         fix="convert one side first, e.g. str(x) or int(x)")
+            return BOOL
+        if op in ("<", "<=", ">", ">="):
+            a, b = self.prune(lt), self.prune(rt)
+            ok = (ANY in (a, b) or (self.numeric(a) and self.numeric(b))
+                  or (a is STR and b is STR) or (type(a) is TupleT and type(b) is TupleT)
+                  or (type(a) is Var and b is STR) or (a is STR and type(b) is Var))
+            if not ok:
+                fix = OPT_FIX if OptT in (type(a), type(b)) else None
+                self.err(e, f"can't compare {self.fmt(a)} {op} {self.fmt(b)}", "E0402", fix=fix)
+            return BOOL
+        if op == "in":
+            c = self.prune(rt)
+            if type(c) not in (ListT, TupleT, MapT, AnyT, Var) and c is not STR:
+                self.err(e, f"can't check `in` for {self.fmt(lt)} in {self.fmt(rt)}", "E0403")
+            return BOOL
+        return self.arith(op, lt, rt, e)
+
+    def arith(self, op, lt, rt, node):
+        a, b = self.prune(lt), self.prune(rt)
+        if a is ANY or b is ANY:
+            return ANY
+        if op == "+":
+            if a is STR and b is STR:
+                return STR
+            if type(a) is ListT and type(b) is ListT:
+                if not self.unify(a.elem, b.elem):
+                    return self.err(node, f"can't add {self.fmt(a)} and {self.fmt(b)}", "E0403")
+                return a
+            if type(a) is Var and type(b) is not Var and (b is STR or type(b) is ListT):
+                self.unify(a, b)
+                return b
+            if type(b) is Var and type(a) is not Var and (a is STR or type(a) is ListT):
+                self.unify(b, a)
+                return a
+            if type(a) is Var and type(b) is Var:
+                return a
+        if self.numeric(a) and self.numeric(b):
+            a, b = self.prune(a), self.prune(b)
+            if op == "/" or a is FLOAT or b is FLOAT:
+                return FLOAT
+            if a is INT and b is INT:
+                return INT
+            return a if type(a) is Var else b
+        fix = None
+        if OptT in (type(a), type(b)):
+            fix = OPT_FIX
+        elif op == "+" and STR in (a, b):
+            fix = 'use interpolation instead: "{a}{b}"'
+        return self.err(node, f"can't use `{op}` on {self.fmt(a)} and {self.fmt(b)}" if op != "+"
+                        else f"can't add {self.fmt(a)} and {self.fmt(b)}", "E0403", fix=fix)
+
+    def i_With(self, e, sc):
+        ot = self.infer(e.obj, sc)
+        o = self.prune(ot)
+        if o is ANY or type(o) is Var:
+            for _, v in e.updates:
+                self.infer(v, sc)
+            return ot
+        if type(o) is not NamedT:
+            return self.err(e, f"`with` needs a record value, got {self.fmt(o)}", "E0401")
+        for fname, vexpr in e.updates:
+            ft = self.field_type(o, fname, vexpr)
+            if ft is None:
+                fields = [f for f, _ in (o.ti.fields or [])]
+                self.err(vexpr, f"{o.ti.name} has no field '{fname}'", "E0602", fix=self.suggest(fname, fields))
+                self.infer(vexpr, sc)
+                continue
+            self.check(vexpr, ft, sc, f"field '{fname}' of {o.ti.name}")
+        return ot
+
+    # ----- control flow -----
+
+    def join(self, types):
+        snap = self.snapshot()
+        t = types[0]
+        for u in types[1:]:
+            if not self.unify(t, u):
+                self.restore(snap)
+                return ANY
+        return t
+
+    def i_If(self, e, sc):
+        self.check_bool(e.cond, sc, "an if condition", "E0407")
+        t = self.infer(e.then, sc)
+        if e.else_ is None:
+            return NONE
+        return self.join([t, self.infer(e.else_, sc)])
+
+    def i_Match(self, e, sc):
+        st = self.infer(e.subject, sc)
+        results = []
+        for pat, body in e.arms:
+            asc = Scope(sc)
+            self.bind_pattern(pat, self.arm_type(st, e, pat), asc)
+            results.append(self.infer(body, asc))
+        self.check_exhaustive(e, st)
+        return self.join(results) if results else NONE
+
+    def arm_type(self, st, match, pat):
+        """After a `none ->` arm, later arms of an optional match see the value itself, not `T?`."""
+        t = self.prune(st)
+        if type(t) is not OptT or (type(pat) is PLit and pat.value is None):
+            return st
+        arms = [p for p, _ in match.arms]
+        before = arms[:next(i for i, p in enumerate(arms) if p is pat)]
+        if any(type(p) is PLit and p.value is None for p in before):
+            return t.inner
+        return st
+
+    def i_Try(self, e, sc):
+        t = self.prune(self.infer(e.expr, sc))
+        c = type(t)
+        if c in (AnyT, Var):
+            return ANY
+        if c not in (ResT, OptT):
+            return self.err(e, f"`?` needs a result (T ! E) or an optional (T?), got {self.fmt(t)}", "E0702")
+        if self.ret is None:
+            return self.err(e, "`?` at the top level has nowhere to pass the value up to", "E0702",
+                            fix="handle it with `match`, or use unwrap_or(value, default)")
+        r = self.prune(self.ret)
+        where = f"fn {self.fn_name}" if self.fn_name else "this function"
+        if c is ResT:
+            if r is not ANY and type(r) is not Var:
+                if type(r) is not ResT:
+                    self.err(e, f"`?` passes an error up, but {where} doesn't return `T ! E`", "E0702",
+                             fix=f"change the return type of {where} to `{self.fmt(r)} ! {self.fmt(t.err)}`, or handle the error with `match`")
+                elif not self.unify(r.err, t.err):
+                    self.err(e, f"`?` passes up a {self.fmt(t.err)} error, but {where} returns {self.fmt(r)}", "E0702")
+            return t.ok
+        if r is not ANY and type(r) is not Var and type(r) is not OptT:
+            self.err(e, f"`?` passes none up, but {where} doesn't return an optional `T?`", "E0702",
+                     fix="change the return type to `T?`, or handle none with `match` or unwrap_or")
+        return t.inner
+
+    def i_Block(self, e, sc):
+        bsc = Scope(sc)
+        t = NONE
+        for s in e.stmts:
+            t = self.infer(s, bsc)
+        return t
+
+    def i_Let(self, e, sc):
+        if e.type is not None:
+            t = self.to_type(e.type, self.m)
+            name = e.pattern.name if isinstance(e.pattern, PBind) else "value"
+            self.check(e.value, t, sc, f"let {name}")
+        else:
+            t = self.infer(e.value, sc)
+        self.bind_pattern(e.pattern, t, sc, e.mutable)
+        return NONE
+
+    def root_name(self, t):
+        while type(t) in (Index, Attr):
+            t = t.obj
+        return t if type(t) is Name else None
+
+    def i_Assign(self, e, sc):
+        root = self.root_name(e.target)
+        if root is None:
+            self.infer(e.value, sc)
+            return NONE
+        entry = sc.lookup(root.id)
+        if entry is None:
+            self.infer(e.value, sc)
+            self.err(root, f"unknown name '{root.id}'", "E0601", fix=self.suggest(root.id, sc.names()))
+            return NONE
+        if not entry[1]:
+            self.err(e, f"can't assign to '{root.id}': it was declared with `let`", "E0604",
+                     fix=f"declare it with `var {root.id} = ...` if it needs to change")
+        target_t = self.infer(e.target, sc)
+        vt = self.infer(e.value, sc)
+        if e.op != "=":
+            vt = self.arith(e.op[0], target_t, vt, e)
+        if not self.accepts(target_t, vt):
+            if type(e.target) is Name:
+                self.err(e, f"'{root.id}' holds a {self.fmt(target_t)}, can't assign a {self.fmt(vt)}", "E0405")
+            else:
+                self.mismatch(e, "assignment", target_t, vt, "E0405")
+        return NONE
+
+    def i_For(self, e, sc):
+        it = self.prune(self.infer(e.iter, sc))
+        c = type(it)
+        if c is ListT:
+            elem = it.elem
+        elif c is MapT:
+            elem = TupleT([it.key, it.value])
+        elif it is STR:
+            elem = STR
+        elif c in (AnyT, Var, TupleT):
+            elem = ANY
+        else:
+            self.err(e.iter, f"can't loop over {self.fmt(it)}", "E0406",
+                     fix="loop over a list, map, string, or range(n)")
+            elem = ANY
+        fsc = Scope(sc)
+        self.bind_pattern(e.pattern, elem, fsc)
+        self.infer(e.body, fsc)
+        return NONE
+
+    def i_While(self, e, sc):
+        self.check_bool(e.cond, sc, "a while condition", "E0407")
+        self.infer(e.body, sc)
+        return NONE
+
+    def i_Return(self, e, sc):
+        if self.ret is None:
+            self.err(e, "`return` used outside a function", "E0713")
+            if e.value is not None:
+                self.infer(e.value, sc)
+            return ANY
+        ctx = f"return value of fn {self.fn_name}" if self.fn_name else "return value"
+        if e.value is None:
+            if not self.accepts(self.ret, NONE, wrap=True):
+                self.err(e, f"{ctx}: a bare `return` gives none; expected {self.fmt(self.ret)}", "E0401")
+        else:
+            self.check(e.value, self.ret, sc, ctx, ret=True)
+        return ANY
+
+    # ---------- patterns ----------
+
+    def find_ctor(self, name, sc):
+        entry = sc.lookup(name)
+        if entry is None:
+            return None
+        t = self.prune(entry[0])
+        if type(t) is CtorT:
+            return t.ctor.ti, t.ctor.fields
+        if type(t) is NamedT and t.ti.variants and name in t.ti.variants:
+            return t.ti, []
+        return None
+
+    def bind_pattern(self, p, t, sc, mutable=False):
+        t = self.prune(t)
+        c = type(p)
+        if c is PWild:
+            return
+        if c is PBind:
+            self.define(sc, p.name, t, mutable, p)
+            return
+        if c is PLit:
+            lt = self.i_Lit(Lit(p.value), sc)
+            if not self.comparable(t, lt):
+                self.err(p, f"pattern {show(p.value, True)} can't match a {self.fmt(t)}", "E0704")
+            return
+        if c is PTuple:
+            if type(t) is TupleT and len(t.items) == len(p.items):
+                for sp, st in zip(p.items, t.items):
+                    self.bind_pattern(sp, st, sc, mutable)
+            elif t is ANY or type(t) is Var:
+                for sp in p.items:
+                    self.bind_pattern(sp, ANY, sc, mutable)
+            else:
+                self.err(p, f"a {len(p.items)}-item tuple pattern can't match {self.fmt(t)}", "E0704")
+                for sp in p.items:
+                    self.bind_pattern(sp, ANY, sc, mutable)
+            return
+        # constructor pattern
+        if p.name in ("Ok", "Err"):
+            if type(t) is ResT:
+                inner = t.ok if p.name == "Ok" else t.err
+            elif t is ANY or type(t) is Var:
+                inner = ANY
+            else:
+                self.err(p, f"{p.name}(...) patterns need a result (T ! E), but the value is {self.fmt(t)}", "E0704")
+                inner = ANY
+            if len(p.args) > 1:
+                self.err(p, f"{p.name} has 1 field, but the pattern lists {len(p.args)}", "E0704")
+            for a in p.args[:1]:
+                self.bind_pattern(a, inner, sc, mutable)
+            return
+        found = self.find_ctor(p.name, sc)
+        if found is None:
+            options = [n for n in sc.names() if n[:1].isupper()] + ["Ok", "Err"]
+            self.err(p, f"unknown constructor '{p.name}' in pattern", "E0601", fix=self.suggest(p.name, options))
+            for a in p.args:
+                self.bind_pattern(a, ANY, sc, mutable)
+            return
+        ti, fields = found
+        if type(t) is NamedT and t.ti is not ti:
+            self.err(p, f"{p.name} belongs to type {ti.name}, but the value is a {t.ti.name}", "E0704")
+        elif type(t) not in (NamedT, AnyT, Var):
+            self.err(p, f"{p.name} belongs to type {ti.name}, but the value is {self.fmt(t)}", "E0704")
+        if p.args and len(p.args) != len(fields):
+            self.err(p, f"{p.name} has {len(fields)} field(s), but the pattern lists {len(p.args)}", "E0704")
+        for a, (_, ft) in zip(p.args, fields):
+            self.bind_pattern(a, self.to_type(ft, ti.module), sc, mutable)
+
+    # ---------- exhaustiveness ----------
+
+    def irrefutable(self, p):
+        if type(p) in (PWild, PBind):
+            return True
+        if type(p) is PTuple:
+            return all(self.irrefutable(x) for x in p.items)
+        return False
+
+    def missing_cases(self, pats, t):
+        """What values of type t do these patterns fail to match? [] means all covered."""
+        t = self.prune(t)
+        if any(self.irrefutable(p) for p in pats):
+            return []
+        c = type(t)
+        if c in (AnyT, Var):
+            return []
+        if c is NamedT and t.ti.kind == "sum":
+            variants = [(v, [self.to_type(ft, t.ti.module) for _, ft in fields]) for v, fields in t.ti.variants.items()]
+        elif c is ResT:
+            variants = [("Ok", [t.ok]), ("Err", [t.err])]
+        elif c is NamedT:  # record: one constructor
+            variants = [(t.ti.name, [self.to_type(ft, t.ti.module) for _, ft in t.ti.fields])]
+        elif t is BOOL:
+            seen = {p.value for p in pats if type(p) is PLit}
+            return [show(b) for b in (True, False) if b not in seen]
+        elif c is OptT:
+            has_none = any(type(p) is PLit and p.value is None for p in pats)
+            rest = [p for p in pats if not (type(p) is PLit and p.value is None)]
+            missing = [] if has_none else ["none"]
+            return missing + (self.missing_cases(rest, t.inner) if rest else [f"other {self.fmt(t.inner)} values"])
+        else:
+            return ["other values"]
+        missing = []
+        for vname, ftypes in variants:
+            sub = [p for p in pats if type(p) is PCtor and p.name == vname]
+            if not sub:
+                missing.append(vname)
+                continue
+            if any(not p.args for p in sub):
+                continue
+            if len(ftypes) == 1:
+                inner = self.missing_cases([p.args[0] for p in sub if p.args], ftypes[0])
+                missing += [f"{vname}({x})" for x in inner]
+            # several fields with nested patterns: not checked (the runtime still reports a missed case)
+        return missing
+
+    def check_exhaustive(self, e, st):
+        missing = self.missing_cases([pat for pat, _ in e.arms], st)
+        if missing:
+            self.err(e, f"this match doesn't handle {', '.join(missing)}", "E0705",
+                     fix="add arms for these cases, or `_ -> ...` as the last arm")

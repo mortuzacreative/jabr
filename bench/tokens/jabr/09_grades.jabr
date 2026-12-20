@@ -1,0 +1,5 @@
+let grades = [("ada", 90), ("bob", 70), ("ada", 80), ("bob", 60), ("cy", 100)]
+
+for (name, rows) in grades | group_by .0
+  let scores = rows | map .1
+  print("{name}: {sum(scores) / len(scores)}")

@@ -1,0 +1,17 @@
+fn fib(n: int) -> int =
+  if n < 2 then n else fib(n - 1) + fib(n - 2)
+
+fn fib_loop(n: int) -> int
+  var a = 0
+  var b = 1
+  for _ in range(n)
+    let next = a + b
+    a = b
+    b = next
+  a
+
+print("fib(20) = {fib(20)}")
+print("fib_loop(90) = {fib_loop(90)}")
+
+test "both versions agree"
+  range(15) | all (n -> fib(n) == fib_loop(n))

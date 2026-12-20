@@ -1,0 +1,7 @@
+fn is_palindrome(s: str) -> bool
+  let clean = s.lower.chars | where (c -> c != " ") | join
+  clean == clean.reverse
+
+let phrases = ["Never odd or even", "hello", "A man a plan a canal Panama"]
+for p in phrases
+  print("{p}: {is_palindrome(p)}")

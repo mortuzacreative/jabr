@@ -1,0 +1,10 @@
+type Pos = int where it > 0
+type Account = {owner: str, balance: int}
+
+fn withdraw(acct: Account, amt: Pos) -> Account
+  requires amt <= acct.balance
+  ensures result.balance == acct.balance - amt
+  = acct with balance: acct.balance - amt
+
+let a = withdraw(Account("ada", 100), 30)
+print("{a.owner} has {a.balance}")

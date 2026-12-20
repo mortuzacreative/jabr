@@ -1,0 +1,9 @@
+type Shape = Circle(r: float) | Rect(w: float, h: float)
+
+fn area(s: Shape) -> float =
+  match s
+    Circle(r) -> 3.14159 * r * r
+    Rect(w, h) -> w * h
+
+let shapes = [Circle(1.0), Rect(2.0, 3.0)]
+print(shapes | map area | sum)

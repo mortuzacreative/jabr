@@ -1,0 +1,27 @@
+# Contracts (requires / ensures) and refinement types.
+type Pos = int where it > 0
+type Account = {owner: str, balance: int}
+
+fn deposit(acct: Account, amt: Pos) -> Account
+  ensures result.balance == acct.balance + amt
+  = acct with balance: acct.balance + amt
+
+fn withdraw(acct: Account, amt: Pos) -> Account
+  requires amt <= acct.balance
+  ensures result.balance == acct.balance - amt
+  = acct with balance: acct.balance - amt
+
+let start = Account("ada", 100)
+let after = start | deposit 50 | withdraw 30
+print("{after.owner} has {after.balance} (started with {start.balance})")
+
+# Remove the # on one of these lines to see a contract error:
+# withdraw(after, 500)
+# deposit(after, -5)
+
+test "withdraw lowers the balance"
+  withdraw(Account("x", 10), 4).balance == 6
+
+test "deposit then withdraw is a round trip"
+  let a = Account("x", 10)
+  (a | deposit 7 | withdraw 7) == a

@@ -1,0 +1,6 @@
+fn top_words(text: str, n: int) -> [(str, int)] =
+  text.lower.split | count_by | items | sort_desc_by .1 | take n
+
+let text = "the cat and the hat and the bat"
+for (word, count) in top_words(text, 3)
+  print("{word}: {count}")

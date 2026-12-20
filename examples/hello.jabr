@@ -1,0 +1,8 @@
+# Top-level code runs from top to bottom.
+let name = "Jabr"
+print("Hello from {name}!")
+
+fn square(x: int) -> int = x * x
+
+print("squares: {range(1, 6) | map square}")
+print("sum of squares: {range(1, 6) | map square | sum}")

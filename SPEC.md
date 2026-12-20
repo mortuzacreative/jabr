@@ -1,0 +1,345 @@
+# Jabr — a compact, AI-first language (draft v0.1)
+
+> **Jabr** (file extension `.jabr`) is named after *al-jabr*, from the book by Muhammad ibn Musa al-Khwarizmi (c. 820 CE) that gave us the word "algebra". "Algorithm" comes from his own name (Latin *Algoritmi*). *Al-jabr* means "restoring" or "completing", which suits a language whose compiler checks and completes what the AI writes.
+
+## 1. Goals
+
+1. **Few tokens.** Common English keywords (usually 1 token each), minimal punctuation, no boilerplate.
+2. **Easy for AI to get right.** One obvious way to do each thing, no hidden behavior, strong inferred types.
+3. **Checkable.** Contracts (`requires` / `ensures`) and refinement types catch AI mistakes at compile time where possible, at runtime otherwise.
+4. **Readable by humans.** A Python or TypeScript developer should read it on day one.
+5. **Fast.** Compiles to native code; no garbage-collector pauses in hot paths (reference counting + value semantics).
+6. **AI-friendly tooling.** Compiler errors are available as JSON with a suggested fix.
+
+Non-goals: full formal proofs (see Anthropic's Rattle for that), metaprogramming, operator overloading, inheritance.
+
+---
+
+## 2. Lexical rules
+
+- Blocks are **indentation-based** (2 spaces). No braces, no semicolons.
+- Comments: `# like this`
+- Identifiers: `snake_case` for values/functions, `PascalCase` for types. Enforced by the compiler.
+- Strings: `"text {expr} interpolated"`. Raw: `r"..."`. Multi-line: `"""..."""`.
+- Numbers: `42`, `3.14`, `1_000_000`, `0xff`.
+- A line that starts with `|` continues the line before it (for long pipelines). Inside `( )`, `[ ]` and `{ }`, line breaks are ignored.
+
+### Keywords (20 total)
+
+```
+fn  let  var  if  then  else  match  for  in  while
+return  type  use  pub  requires  ensures  where  test  uses  with
+```
+
+Literals: `true false none`. Operators: `and or not` (words, not `&& || !`).
+
+---
+
+## 3. Types
+
+| Type | Meaning |
+|---|---|
+| `int`, `float`, `bool`, `str`, `bytes` | primitives (`int` is 64-bit, overflow is an error) |
+| `[T]` | list |
+| `{K: V}` | map |
+| `T?` | optional (`none` or a value) — there is no null |
+| `T ! E` | result: success `T` or error `E` |
+| `(A, B)` | tuple |
+| `A -> B` | function |
+
+### Records and sum types
+
+```
+type User = {name: str, email: str, active: bool}
+
+type Shape =
+  Circle(r: float)
+  Rect(w: float, h: float)
+```
+
+### Refinement types (checked contracts on a type)
+
+```
+type Pos = int where it > 0
+type Email = str where it.contains("@")
+type Percent = float where 0.0 <= it and it <= 100.0
+```
+
+Types are **inferred** inside functions; function signatures are **always written** (they are the contract the AI and the human both read).
+
+### Operators
+
+- `+ - * %` on numbers; `+` also joins two strings or two lists.
+- `/` always gives a `float`. Use `div(a, b)` for whole-number division.
+- An `int` is accepted where a `float` is expected; nothing else converts implicitly.
+- `==` between different types (say `1 == "1"`) is an error, not `false`.
+- `if`, `while`, `and`, `or`, `not` need real `bool` values; there is no "truthiness".
+
+---
+
+## 4. Bindings
+
+```
+let x = 10          # immutable (default)
+var count = 0       # mutable
+count += 1
+```
+
+Values have **value semantics**: `let b = a` copies (copy-on-write under the hood). No shared mutable aliasing, so no hidden side effects.
+
+---
+
+## 5. Functions
+
+```
+# expression body
+fn square(x: int) -> int = x * x
+
+# block body: last expression is the result
+fn grade(score: int) -> str
+  if score >= 90 then "A"
+  else if score >= 75 then "B"
+  else "C"
+```
+
+Lambdas: `x -> x * 2`, or `(acc, x) -> acc + x` for several parameters. Field shorthand: `.email` means `u -> u.email`.
+
+Record update: `user with active: false`.
+
+Named arguments: `User(name: "Ada", email: "a@x.com", active: true)`.
+
+**Dot calls:** `x.f` calls any function `f` with `x` as its first argument, unless `x` is a record with a field `f`. So `s.lower` is `lower(s)`, `s.split(",")` is `split(s, ",")`, and `order.total` calls your own `total(order)`. There are no methods or classes; this one rule replaces them.
+
+---
+
+## 6. Pipelines
+
+`a | f b` means `f(a, b)`. Pipelines are the preferred style for data work.
+
+```
+fn active_emails(users: [User]) -> [str] =
+  users | where .active | map .email.lower
+```
+
+Pipelines bind tighter than comparisons, so `xs | count > 0` means `(xs | count) > 0`.
+
+Arguments after a pipe function are separated by spaces, so a call inside them needs its `(` touching the name: `xs | reduce 0 ((acc, x) -> acc + x)` passes `0` and the lambda.
+
+Standard pipeline functions: `map where sort sort_by sort_desc sort_desc_by group_by count_by take skip first last sum count any all find reduce zip enumerate flat unique reverse join min max`.
+
+---
+
+## 7. Control flow
+
+```
+match shape
+  Circle(r) -> 3.14159 * r * r
+  Rect(w, h) -> w * h
+
+for u in users
+  print("{u.name}")
+
+var i = 0
+while i < 10
+  i += 1
+```
+
+`match` must be exhaustive: every variant of a sum type, `Ok` and `Err` of a result, `true` and `false`, or a `_` arm. The checker reports missing cases before running, including nested ones like `Err(Bad)`. Patterns: literals, `_`, names, `Variant(a, b)`, `(a, b)` tuples, and `Ok(x)` / `Err(e)`.
+
+---
+
+## 8. Errors
+
+No exceptions. Functions that can fail return `T ! E`. Postfix `?` returns the error early.
+
+```
+type IoErr = NotFound(path: str) | Denied(path: str)
+
+fn load_config(path: str) -> Config ! IoErr uses fs =
+  read_file(path)? | parse_config
+```
+
+A `T ! E` function just returns either value: returning an `E` makes `Err(e)`, anything else makes `Ok(value)`. Callers handle it with `match` or `unwrap_or`:
+
+```
+match load_config("app.cfg")
+  Ok(cfg) -> start(cfg)
+  Err(NotFound(p)) -> print("missing {p}")
+  Err(e) -> print("failed: {e}")
+
+let port = unwrap_or(parse_port(text), 8080)
+```
+
+`?` also works on optionals: in a function returning `T?`, `first(xs)?` returns `none` early when the list is empty.
+
+---
+
+## 9. Effects
+
+A function declares what it touches with `uses`. Pure is the default.
+
+| Effect | Meaning |
+|---|---|
+| `fs` | file system |
+| `net` | network |
+| `io` | console, env, clock, random |
+| `db` | database |
+
+```
+fn fetch_user(id: int) -> User ! HttpErr uses net = ...
+```
+
+Calling a `uses net` function from one that doesn't declare `net` is a compile error. An AI (or reviewer) can see what a function does to the outside world from its signature alone.
+
+---
+
+## 10. Contracts
+
+```
+fn withdraw(acct: Account, amt: Pos) -> Account
+  requires amt <= acct.balance
+  ensures result.balance == acct.balance - amt
+  = acct with balance: acct.balance - amt
+```
+
+Contracts are checked in three tiers, strongest first:
+
+1. **Static (SMT):** the compiler sends simple arithmetic/logic contracts to the Z3 solver. Proven → no runtime cost. Disproven → compile error with a counterexample.
+2. **Generated tests:** contracts the solver can't decide become property-based tests (random inputs that satisfy `requires`, check `ensures`). Run by `jabr test`.
+3. **Runtime:** remaining checks run in debug builds; `--release` can keep or drop them per module.
+
+Tier 1 is implemented (`jabr/prove.py`, `jabr prove FILE`). It reasons about `int` and `bool` values, records of them, arithmetic, comparisons, `and`/`or`/`not`, `if`, `with`, `let`, early-`return` guards, and `abs`/`min`/`max`. A call's result is assumed to satisfy the callee's `ensures`, so proofs work function by function. Floats are left to runtime, because Z3's real numbers don't round like machine floats. A counterexample inside a loop, `match` arm or lambda is not reported as an error, since a condition the prover can't see might rule it out; those contracts stay at runtime.
+
+---
+
+## 11. Tests
+
+Tests live next to the code.
+
+```
+test "active emails are lowercase"
+  let users = [User("A", "A@X.COM", true), User("B", "b@x.com", false)]
+  active_emails(users) == ["a@x.com"]
+```
+
+A test passes if its last expression is `true`.
+
+---
+
+## 12. Modules
+
+One file = one module. Only `pub` items are exported.
+
+```
+use std.http
+use app.models (User, Account)
+```
+
+---
+
+## 13. AI-friendly compiler output
+
+`jabr check --json` emits:
+
+```json
+{
+  "file": "bank.jabr", "line": 4, "col": 3,
+  "code": "E0310",
+  "msg": "ensures may fail",
+  "counterexample": {"acct.balance": 5, "amt": 7},
+  "fix": "add `requires amt <= acct.balance`"
+}
+```
+
+Error codes are stable, so an agent can look them up and learn from them.
+
+---
+
+## 14. Grammar sketch (EBNF, partial)
+
+```
+module    = { item } ;
+item      = fn_def | type_def | test_def | use_def ;
+fn_def    = ["pub"] "fn" IDENT "(" params ")" "->" type [ "uses" effects ]
+            { contract } ( "=" expr | NEWLINE block ) ;
+contract  = ("requires" | "ensures") expr { "," expr } ;
+type_def  = ["pub"] "type" TYPE_IDENT "=" ( type [ "where" expr ] | variants ) ;
+test_def  = "test" STRING NEWLINE block ;
+expr      = pipe ;
+pipe      = logic { "|" call_tail } ;
+logic     = compare { ("and" | "or") compare } ;
+...
+```
+
+---
+
+## 15. Compiler architecture (recommended)
+
+**Write the compiler in Rust.** It's fast, has the best libraries for every stage below, and the final tool is a single binary.
+
+```
+source ──► lexer ──► parser ──► AST ──► name resolution
+       ──► type inference (bidirectional + HM)
+       ──► effect check ──► contract check (Z3)
+       ──► Jabr IR (SSA)
+       ──► backend: Cranelift (dev) │ LLVM (release, later)
+```
+
+| Stage | Library |
+|---|---|
+| Lexer | `logos` |
+| Parser | hand-written recursive descent (best error messages) |
+| Diagnostics | `ariadne` (human) + serde JSON (AI) |
+| Contracts | `z3` crate |
+| Dev backend | **Cranelift** — compiles very fast, so the AI write→check→run loop stays quick |
+| Release backend | **LLVM** via `inkwell` — best optimized output; add once the language is stable |
+| Editor support | LSP via `tower-lsp` |
+
+### Why this backend choice
+
+| Option | Compile speed | Runtime speed | Effort | Verdict |
+|---|---|---|---|---|
+| Tree-walking interpreter | instant | slow | low | **Phase 1 only** (prove the syntax) |
+| Cranelift | very fast | good (~70–85% of LLVM) | medium | **Default** |
+| LLVM | slow | best | high | **Release builds, later** |
+| Transpile to C / Rust | slow (via their compiler) | best | low–medium | fallback if time is short |
+| WebAssembly | fast | good | medium | add as a second target for browser use |
+
+---
+
+## 16. Roadmap
+
+| Phase | Deliverable |
+|---|---|
+| 0 | **Token benchmark:** 10 programs in Python vs Jabr, counted with a real tokenizer. Go/no-go. — **Run:** Jabr used 6% fewer tokens, then 11% after adding `count_by`, `is_digits` and descending sorts (target was 20–40%). Against Python with the same safety checks, Jabr uses **21% fewer tokens**. See `bench/tokens/ANALYSIS.md`. |
+| 1 | Lexer, parser, interpreter, `jabr run` — **done** as a Python reference interpreter (`jabr/`). Includes runtime type, contract and refinement checks, static effect checks, `jabr test`, and `--json` errors. |
+| 2 | Type inference, effects, `jabr check --json` — **done** (`jabr/typecheck.py`): local type inference with unification, exhaustive `match`, and optional/none checks, all before running. |
+| 3 | Contracts with Z3 + generated property tests — **Z3 proofs done** (`jabr prove`); generated property tests not started. |
+| 4 | Cranelift native backend |
+| 5 | LSP, formatter (`jabr fmt`, one canonical style), package manager |
+| 6 | LLVM release backend, WebAssembly target |
+
+---
+
+## 17. Full example
+
+```
+use std.http
+
+type Item = {name: str, price: float, qty: Pos}
+type Order = {id: int, items: [Item], paid: bool}
+
+fn total(o: Order) -> float
+  ensures result >= 0.0
+  = o.items | map (i -> i.price * i.qty) | sum
+
+fn unpaid_totals(orders: [Order]) -> [(int, float)] =
+  orders | where not .paid | map (o -> (o.id, total(o))) | sort_by .1
+
+fn fetch_orders(url: str) -> [Order] ! HttpErr uses net =
+  http.get(url)?.json
+
+test "total sums items"
+  let o = Order(1, [Item("pen", 2.0, 3), Item("pad", 5.0, 1)], false)
+  total(o) == 11.0
+```

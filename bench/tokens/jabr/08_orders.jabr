@@ -1,0 +1,16 @@
+type Item = {name: str, price: float, qty: int}
+type Order = {id: int, items: [Item], paid: bool}
+
+fn total(o: Order) -> float =
+  o.items | map (i -> i.price * i.qty) | sum
+
+fn unpaid_totals(orders: [Order]) -> [(int, float)] =
+  orders | where not .paid | map (o -> (o.id, total(o))) | sort_by .1
+
+let orders = [
+  Order(1, [Item("pen", 2.0, 3), Item("pad", 5.0, 1)], false),
+  Order(2, [Item("ink", 9.5, 2)], true),
+  Order(3, [Item("cap", 1.25, 4)], false),
+]
+for (id, amount) in unpaid_totals(orders)
+  print("order {id}: {amount}")

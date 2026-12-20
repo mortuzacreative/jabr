@@ -1,0 +1,12 @@
+type ConfigErr = Missing | Bad(text: str)
+
+fn parse_port(text: str) -> int ! ConfigErr =
+  if text == "" then Missing
+  else if text.is_digits then int(text)
+  else Bad(text)
+
+for t in ["8080", "", "80x"]
+  match parse_port(t)
+    Ok(p) -> print("port {p}")
+    Err(Missing) -> print("missing port")
+    Err(Bad(s)) -> print("bad port: {s}")

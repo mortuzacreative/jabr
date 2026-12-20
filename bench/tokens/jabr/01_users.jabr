@@ -1,0 +1,12 @@
+type User = {name: str, email: str, active: bool}
+
+fn active_emails(users: [User]) -> [str] =
+  users | where .active | map .email.lower
+
+let users = [
+  User("Ada", "ADA@Example.com", true),
+  User("Bob", "bob@example.com", false),
+  User("Cy", "Cy@Example.com", true),
+]
+for email in active_emails(users)
+  print(email)

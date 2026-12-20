@@ -1,0 +1,24 @@
+# Sum types and pattern matching.
+type Shape =
+  Circle(r: float)
+  Rect(w: float, h: float)
+  Square(side: float)
+
+fn area(s: Shape) -> float =
+  match s
+    Circle(r) -> 3.14159 * r * r
+    Rect(w, h) -> w * h
+    Square(x) -> x * x
+
+let shapes = [Circle(1.0), Rect(2.0, 3.0), Square(4.0)]
+for s in shapes
+  print("{s} has area {area(s)}")
+
+print("total area: {shapes | map area | sum}")
+print("biggest: {shapes | sort_by area | last}")
+
+test "rect area"
+  area(Rect(2.0, 3.0)) == 6.0
+
+test "ints are accepted where floats are expected"
+  area(Square(3)) == 9.0
