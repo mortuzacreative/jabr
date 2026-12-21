@@ -1,0 +1,15 @@
+[package]
+name = "jabrc"
+version = "0.1.0"
+edition = "2021"
+description = "Native front end for the Jabr language: lexer, parser and static type checker"
+license = "MIT"
+
+[[bin]]
+name = "jabr"
+path = "src/main.rs"
+
+[dependencies]
+
+[profile.release]
+opt-level = 3

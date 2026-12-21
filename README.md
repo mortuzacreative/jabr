@@ -30,6 +30,20 @@ Without the launcher: `python -m jabr run FILE` from this folder.
 | `jabr prove FILE` | Lists every contract as proven, failing, or left to runtime |
 | `--json` | Errors and test results as JSON, for editors and AI agents |
 
+## Native checker (no Python needed)
+
+`jabrc/` is the start of the native Jabr toolchain, written in Rust with no third-party libraries. It already does `jabr check`: the full lexer, parser, type checker, effect checks and module loading. It's about 10× faster than the Python checker.
+
+```powershell
+cd jabrc
+cargo build --release
+.\target\release\jabr.exe check ..\examples\bank.jabr
+```
+
+It gives **exactly the same errors** as the Python version on every example, benchmark and test program (89 programs, 41 with errors). Check that yourself with `python tests/compare_native.py`.
+
+Not native yet: running programs, `jabr test` and contract proofs. Those still use `python -m jabr`. Native code generation (Cranelift) is the next phase.
+
 ## A taste
 
 ```
@@ -119,6 +133,8 @@ demo.jabr:13:36: error[E0401]: return value of fn labels: expected [str], got [i
 | `jabr/stdlib.py` | Built-in functions |
 | `examples/` | Example programs, each with tests |
 | `tests/` | Interpreter test suite: `python -m unittest discover tests` |
+| `jabrc/` | Native front end in Rust (`jabr check`) |
+| `tests/compare_native.py` | Checks the native and Python checkers agree |
 | `bench/` | Speed benchmarks of other languages |
 
 ## License

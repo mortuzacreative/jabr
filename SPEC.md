@@ -315,7 +315,7 @@ source ──► lexer ──► parser ──► AST ──► name resolution
 | 1 | Lexer, parser, interpreter, `jabr run` — **done** as a Python reference interpreter (`jabr/`). Includes runtime type, contract and refinement checks, static effect checks, `jabr test`, and `--json` errors. |
 | 2 | Type inference, effects, `jabr check --json` — **done** (`jabr/typecheck.py`): local type inference with unification, exhaustive `match`, and optional/none checks, all before running. |
 | 3 | Contracts with Z3 + generated property tests — **Z3 proofs done** (`jabr prove`); generated property tests not started. |
-| 4 | Cranelift native backend |
+| 4 | Cranelift native backend — **started:** the Rust front end (`jabrc/`: lexer, parser, type checker, effects, modules) runs `jabr check` natively, with results identical to the Python version on 89 programs. Code generation not started. |
 | 5 | LSP, formatter (`jabr fmt`, one canonical style), package manager |
 | 6 | LLVM release backend, WebAssembly target |
 
