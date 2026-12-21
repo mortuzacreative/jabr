@@ -1421,8 +1421,8 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                 let (len, data, item) = self.hoisted[n].clone();
                 let i = self.gen_val(idx, &NT::Int)?;
                 let msg = self.index_msg(e);
-                self.check_index(i, len, msg);
-                Ok((Some(self.load_at(data, i, &item)), item))
+                let j = self.check_index(i, len, msg);
+                Ok((Some(self.load_at(data, j, &item)), item))
             }
             E::Index(obj, idx) => {
                 let (o, ot) = self.gen_any(obj)?;
@@ -1925,22 +1925,43 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
     /// xs[i] with a bounds check (message `msg` shows the index and the length).
     fn list_get(&mut self, list: Value, i: Value, item: &NT, msg: i64) -> Value {
         let len = self.list_len(list);
-        self.check_index(i, len, msg);
-        self.load_item(list, i, item)
+        let j = self.check_index(i, len, msg);
+        self.load_item(list, j, item)
     }
 
-    /// Fail (message `msg`, which shows the index and the length) unless 0 <= i < len.
-    fn check_index(&mut self, i: Value, len: Value, msg: i64) {
-        let bad = self.b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, i, len);
+    /// A negative index counts from the end (-1 is the last item): i, or len + i when i < 0.
+    /// (Without a branch: the sign of i, as all ones or all zeros, selects len.)
+    fn norm_index(&mut self, i: Value, len: Value) -> Value {
+        let sign = self.b.ins().sshr_imm(i, 63);
+        let back = self.b.ins().band(sign, len);
+        self.b.ins().iadd(i, back)
+    }
+
+    /// The position for index i (negative counts from the end); fails (message `msg`, which
+    /// shows i and the length) unless -len <= i < len. The usual case, 0 <= i < len, costs one
+    /// compare; a negative index is handled on the side path that also reports errors.
+    fn check_index(&mut self, i: Value, len: Value, msg: i64) -> Value {
+        let inside = self.b.ins().icmp(IntCC::UnsignedLessThan, i, len);
+        let other = self.b.create_block();
         let fail = self.b.create_block();
         let cont = self.b.create_block();
+        self.b.append_block_param(cont, types::I64);
+        self.b.set_cold_block(other);
         self.b.set_cold_block(fail);
-        self.b.ins().brif(bad, fail, &[], cont, &[]);
+        self.b.ins().brif(inside, cont, &[BlockArg::Value(i)], other, &[]);
+        self.b.switch_to_block(other);
+        // a negative i from -len to -1 is position len + i
+        let j = self.b.ins().iadd(i, len);
+        let negative = self.b.ins().icmp_imm(IntCC::SignedLessThan, i, 0);
+        let fits = self.b.ins().icmp(IntCC::UnsignedLessThan, j, len);
+        let ok = self.b.ins().band(negative, fits);
+        self.b.ins().brif(ok, cont, &[BlockArg::Value(j)], fail, &[]);
         self.b.switch_to_block(fail);
         let id = self.ic(msg);
         self.rt("jabr_fail_index", &[id, i, len]);
         self.b.ins().trap(TrapCode::unwrap_user(1));
         self.b.switch_to_block(cont);
+        self.b.block_params(cont)[0]
     }
 
     /// Before a loop: a list the loop uses only as `xs[i]` (to read or to change items) is
@@ -2858,15 +2879,15 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                         v
                     } else {
                         let msg = self.index_msg(target);
-                        self.check_index(i, len, msg);
-                        let cur = self.load_at(data, i, &item);
+                        let j = self.check_index(i, len, msg);
+                        let cur = self.load_at(data, j, &item);
                         let (rv, vt) = self.gen_any(value)?;
                         let (res, rt) = self.arith(&op[..1], cur, &item, rv, &vt, e)?;
                         self.coerce(Some(res), &rt, &item, e)?.unwrap()
                     };
                     let msg = self.cx.msg(target.line, target.col, "E0708", "index \u{1} is out of range (length \u{1})".into(), None);
-                    self.check_index(i, len, msg);
-                    self.store_at(data, i, v, &item);
+                    let j = self.check_index(i, len, msg);
+                    self.store_at(data, j, v, &item);
                     return Ok((None, NT::None));
                 }
                 // copy first if another name may see this list (lists are values)
@@ -2894,7 +2915,8 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                     self.coerce(Some(res), &rt, &item, e)?.unwrap()
                 };
                 let len = self.list_len(list);
-                let bad = self.b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, i, len);
+                let j = self.norm_index(i, len);
+                let bad = self.b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, j, len);
                 let msg = self.cx.msg(target.line, target.col, "E0708", "index \u{1} is out of range (length \u{1})".into(), None);
                 let fail = self.b.create_block();
                 let ok = self.b.create_block();
@@ -2905,7 +2927,7 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                 self.rt("jabr_fail_index", &[id, i, len]);
                 self.b.ins().trap(TrapCode::unwrap_user(1));
                 self.b.switch_to_block(ok);
-                self.store_item(list, i, v, &item);
+                self.store_item(list, j, v, &item);
                 Ok((None, NT::None))
             }
             E::Attr(obj, AttrName::Field(f)) => {
@@ -3037,6 +3059,7 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
     /// xs[i] as an optional: none when i is out of range.
     fn opt_item(&mut self, list: Value, i: Value, item: &NT) -> Value {
         let len = self.list_len(list);
+        let i = self.norm_index(i, len);
         let inside = self.b.ins().icmp(IntCC::UnsignedLessThan, i, len);
         let some = self.b.create_block();
         let merge = self.b.create_block();
@@ -3378,6 +3401,7 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                     NT::List(item) => Ok((Some(self.opt_item(c, i, &item)), NT::Opt(item))),
                     NT::Str => {
                         let len = self.rt1("jabr_str_len", &[c]);
+                        let i = self.norm_index(i, len);
                         let inside = self.b.ins().icmp(IntCC::UnsignedLessThan, i, len);
                         let some = self.b.create_block();
                         let merge = self.b.create_block();

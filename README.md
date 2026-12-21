@@ -29,7 +29,7 @@ Without the launcher: `python -m jabr run FILE` from this folder.
 | `jabr check FILE` | Type-checks and proves contracts, without running |
 | `jabr prove FILE` | Lists every contract as proven, failing, or left to runtime |
 | `jabr fmt FILE... [--check]` | Rewrites files in the one canonical layout (native toolchain) |
-| `jabr lsp` | A language server for editors: errors as you type, formatting, outline (native; see `editors/README.md`) |
+| `jabr lsp` | A language server for editors: errors as you type, hover, go to definition, completion, formatting, outline (native; see `editors/README.md`) |
 | `--json` | Errors and test results as JSON, for editors and AI agents |
 
 ## Native toolchain (no Python needed)

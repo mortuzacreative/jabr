@@ -6,6 +6,12 @@ so any editor with LSP support can use it. It gives you:
 - **Errors as you type:** the full checker (types, effects, exhaustive `match`, unknown names)
   runs on every change, with the same messages and fixes as `jabr check`.
 - **Formatting:** the editor's "format document" applies `jabr fmt`.
+- **Hover:** the type of a name (`xs: [int]`, `greet: (User) -> str`).
+- **Go to definition:** for variables, parameters, functions, types and constructors, also in
+  other modules.
+- **Completion:** after `.`, the record's fields and the functions that fit the value (string
+  functions after a `str`); after `|`, pipeline steps; elsewhere, names in scope, functions,
+  types, builtins and keywords.
 - **Outline:** the functions, types and tests of a file.
 
 Build the native toolchain first (`cargo build --release` in `jabrc/`). Below, `JABR` is the
@@ -49,5 +55,6 @@ point it at the command `JABR lsp` for files ending in `.jabr`.
 
 ## What it doesn't do yet
 
-Hover, go to definition and completion aren't implemented; the server answers those requests
-with a "not supported" error, which editors ignore.
+Rename, find references and signature help aren't implemented; the server answers those
+requests with a "not supported" error, which editors ignore. Hover shows a field access
+(`u.name`) only for the name before the dot.

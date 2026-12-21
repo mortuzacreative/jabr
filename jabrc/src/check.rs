@@ -97,6 +97,11 @@ const SIGS: &[(&str, &[&str])] = &[
     ("panic", &["(a) -> any"]),
 ];
 
+/// Builtins and their signatures (for the language server's completion).
+pub fn builtin_sigs() -> &'static [(&'static str, &'static [&'static str])] {
+    SIGS
+}
+
 pub fn builtin_names() -> Vec<&'static str> {
     let mut v = vec!["print"];
     v.extend(SIGS.iter().map(|(n, _)| *n));
@@ -195,12 +200,14 @@ fn show_lit(l: &Lit) -> String {
 
 pub struct Scope {
     vars: RefCell<HashMap<String, (Ty, bool)>>,
+    /// where each local name was defined (line, col), for the language server
+    defs: RefCell<HashMap<String, (usize, usize)>>,
     parent: Option<Rc<Scope>>,
 }
 
 impl Scope {
     fn new(parent: Option<&Rc<Scope>>) -> Rc<Scope> {
-        Rc::new(Scope { vars: RefCell::new(HashMap::new()), parent: parent.cloned() })
+        Rc::new(Scope { vars: RefCell::new(HashMap::new()), defs: RefCell::new(HashMap::new()), parent: parent.cloned() })
     }
     fn lookup(&self, name: &str) -> Option<(Ty, bool)> {
         if let Some(v) = self.vars.borrow().get(name) {
@@ -220,7 +227,40 @@ impl Scope {
     }
     fn set(&self, name: &str, t: Ty, mutable: bool) {
         self.vars.borrow_mut().insert(name.to_string(), (t, mutable));
+        self.defs.borrow_mut().remove(name);
     }
+    fn set_at(&self, name: &str, t: Ty, mutable: bool, line: usize, col: usize) {
+        self.set(name, t, mutable);
+        self.defs.borrow_mut().insert(name.to_string(), (line, col));
+    }
+    /// Where the innermost `name` was defined, if it's a local name.
+    fn def_of(&self, name: &str) -> Option<Option<(usize, usize)>> {
+        if self.vars.borrow().contains_key(name) {
+            return Some(self.defs.borrow().get(name).copied());
+        }
+        self.parent.as_ref().and_then(|p| p.def_of(name))
+    }
+}
+
+/// What the language server shows for a name in the code: its type, and where it's defined.
+#[derive(Clone, Debug)]
+pub struct Fact {
+    pub line: usize,
+    pub col: usize,
+    /// length of the name, in characters
+    pub len: usize,
+    pub name: String,
+    pub ty: String,
+    /// (module, line, col) of the definition, when known
+    pub def: Option<(usize, usize, usize)>,
+}
+
+struct RawFact {
+    line: usize,
+    col: usize,
+    name: String,
+    ty: Ty,
+    def: Option<(usize, usize, usize)>,
 }
 
 enum Arg<'a> {
@@ -234,7 +274,7 @@ fn is_lambda_arg(a: &Arg) -> bool {
 
 /// Type-check a module. Also returns the inferred type of every `let` / `var` name, as text
 /// keyed by the statement's position, for the native code generator (`var m = {}`).
-pub fn typecheck(p: &Program, mid: usize) -> (Vec<JabrError>, Vec<((usize, usize), String)>) {
+pub fn typecheck(p: &Program, mid: usize) -> (Vec<JabrError>, Vec<((usize, usize), String)>, Vec<Fact>) {
     Checker::new(p, mid).run()
 }
 
@@ -252,6 +292,7 @@ struct Checker<'p> {
     sig_cache: HashMap<String, Vec<(String, TypeExpr)>>,
     mod_scope: Option<Rc<Scope>>,
     let_types: Vec<((usize, usize), Ty)>,
+    facts: Option<Vec<RawFact>>,
 }
 
 impl<'p> Checker<'p> {
@@ -268,6 +309,7 @@ impl<'p> Checker<'p> {
             sig_cache: HashMap::new(),
             mod_scope: None,
             let_types: vec![],
+            facts: if p.collect_facts { Some(vec![]) } else { None },
         }
     }
 
@@ -641,7 +683,7 @@ impl<'p> Checker<'p> {
 
     // ---------- entry point ----------
 
-    fn run(mut self) -> (Vec<JabrError>, Vec<((usize, usize), String)>) {
+    fn run(mut self) -> (Vec<JabrError>, Vec<((usize, usize), String)>, Vec<Fact>) {
         let builtin_scope = Scope::new(None);
         let globals: Vec<(String, Val)> = self.p.globals.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
         for (name, v) in globals {
@@ -694,6 +736,13 @@ impl<'p> Checker<'p> {
                 types.push((*pos, text));
             }
         }
+        let facts = self
+            .facts
+            .take()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|f| Fact { line: f.line, col: f.col, len: f.name.chars().count(), ty: self.fmt(&f.ty), name: f.name, def: f.def })
+            .collect::<Vec<Fact>>();
         let mut seen = HashSet::new();
         let mut out = vec![];
         for e in self.errors {
@@ -702,14 +751,14 @@ impl<'p> Checker<'p> {
                 out.push(e);
             }
         }
-        (out, types)
+        (out, types, facts)
     }
 
     fn check_fn(&mut self, d: &Rc<FnDef>) {
         let ft = self.fn_type(d, self.mid);
         let sc = Scope::new(self.mod_scope.as_ref());
         for (p, pt) in d.params.iter().zip(ft.params.iter()) {
-            sc.set(&p.name, pt.clone(), false);
+            sc.set_at(&p.name, pt.clone(), false, p.line, p.col);
         }
         self.ret = Some(ft.ret.clone());
         self.fn_name = Some(d.name.clone());
@@ -753,7 +802,41 @@ impl<'p> Checker<'p> {
                 Some(format!("pick a new name, or declare it once with `var` and assign with `{} = ...`", name)),
             );
         }
-        sc.set(name, t, mutable);
+        if let Some(facts) = &mut self.facts {
+            facts.push(RawFact { line, col, name: name.to_string(), ty: t.clone(), def: Some((self.mid, line, col)) });
+        }
+        sc.set_at(name, t, mutable, line, col);
+    }
+
+    /// Note what a name used at (line, col) is, for the language server.
+    fn note(&mut self, sc: &Rc<Scope>, name: &str, t: &Ty, line: usize, col: usize) {
+        if self.facts.is_none() {
+            return;
+        }
+        let def = match sc.def_of(name) {
+            Some(Some((l, c))) => Some((self.mid, l, c)),
+            _ => self.item_def(name),
+        };
+        let fact = RawFact { line, col, name: name.to_string(), ty: t.clone(), def };
+        self.facts.as_mut().unwrap().push(fact);
+    }
+
+    /// Where a module-level name (a function, type or constructor) is defined.
+    fn item_def(&self, name: &str) -> Option<(usize, usize, usize)> {
+        let v = self.p.modules[self.mid].env.get(name).or_else(|| self.p.globals.get(name))?;
+        let type_line = |m: usize, tname: &str| -> Option<(usize, usize, usize)> {
+            self.p.modules[m].items.iter().find_map(|it| match it {
+                Item::Type(t) if t.name == tname => Some((m, t.line, t.col)),
+                _ => None,
+            })
+        };
+        match v {
+            Val::UserFn(d, m) => Some((*m, d.line, d.col)),
+            Val::Ctor(c) => type_line(c.ti.module, &c.ti.name),
+            Val::Variant(ti) => type_line(ti.module, &ti.name),
+            Val::Module(m) => Some((*m, 1, 1)),
+            Val::Builtin(_) => None,
+        }
     }
 
     // ---------- checking against an expected type ----------
@@ -867,7 +950,10 @@ impl<'p> Checker<'p> {
                 Ty::Str
             }
             E::Name(n) => match sc.lookup(n) {
-                Some((t, _)) => t,
+                Some((t, _)) => {
+                    self.note(sc, n, &t, e.line, e.col);
+                    t
+                }
                 None => {
                     let fix = suggest(n, &sc.names());
                     self.err(e.line, e.col, format!("unknown name '{}'", n), "E0601", fix)
@@ -881,7 +967,7 @@ impl<'p> Checker<'p> {
                 let mut ps = vec![];
                 for name in params {
                     let v = self.fresh(false);
-                    lsc.set(name, v.clone(), false);
+                    lsc.set_at(name, v.clone(), false, e.line, e.col);
                     ps.push(v);
                 }
                 let saved = self.ret.take();

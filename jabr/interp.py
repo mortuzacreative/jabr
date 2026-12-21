@@ -483,7 +483,7 @@ class Interp:
         if t in (list, tuple, str):
             if type(idx) is not int:
                 raise err_at(n, f"a {kind(obj)} index must be an int, got {kind(idx)}", "E0401")
-            if not 0 <= idx < len(obj):
+            if not -len(obj) <= idx < len(obj):  # -1 is the last item
                 raise err_at(n, f"index {idx} is out of range (length {len(obj)})", "E0708",
                              fix="use get(xs, i), which returns none when the index is out of range")
             return obj[idx]
@@ -737,7 +737,7 @@ class Interp:
             container = self.eval(t.obj, env)
             idx = self.eval(t.index, env)
             if type(container) is list:
-                if type(idx) is not int or not 0 <= idx < len(container):
+                if type(idx) is not int or not -len(container) <= idx < len(container):
                     raise err_at(t, f"index {short(idx)} is out of range (length {len(container)})", "E0708")
                 new = list(container)
                 new[idx] = v

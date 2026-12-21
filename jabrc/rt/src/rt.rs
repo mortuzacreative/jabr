@@ -124,10 +124,11 @@ pub extern "C" fn jabr_str_len(s: i64) -> i64 {
 pub extern "C" fn jabr_str_index(s: i64, i: i64, msg: i64) -> i64 {
     let st = str_ref(s);
     let n = st.chars().count() as i64;
-    if i < 0 || i >= n {
+    let j = if i < 0 { i + n } else { i }; // -1 is the last character
+    if j < 0 || j >= n {
         fail_index(msg, i, n);
     }
-    make_str(st.chars().nth(i as usize).unwrap().to_string())
+    make_str(st.chars().nth(j as usize).unwrap().to_string())
 }
 
 #[no_mangle]

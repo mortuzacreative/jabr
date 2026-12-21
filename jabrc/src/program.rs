@@ -92,6 +92,9 @@ pub struct Program {
     /// Module ids in the order their loading finished: a module comes after the modules it
     /// uses. The interpreter runs imported modules' top-level `let`s in this order.
     pub load_order: Vec<usize>,
+    /// For the language server: collect what each name in the code is (types, definitions).
+    pub collect_facts: bool,
+    pub facts: HashMap<usize, Vec<crate::check::Fact>>,
     loaded: HashMap<PathBuf, usize>,
     loading: HashSet<PathBuf>,
 }
@@ -112,6 +115,8 @@ impl Program {
             static_errors: vec![],
             inferred: HashMap::new(),
             load_order: vec![],
+            collect_facts: false,
+            facts: HashMap::new(),
             loaded: HashMap::new(),
             loading: HashSet::new(),
         };
@@ -159,7 +164,10 @@ impl Program {
         if id > 0 {
             let mut errors = check_effects(self, id);
             errors.extend(check_type_names(self, id));
-            let (type_errors, types) = crate::check::typecheck(self, id);
+            let (type_errors, types, facts) = crate::check::typecheck(self, id);
+            if self.collect_facts {
+                self.facts.insert(id, facts);
+            }
             errors.extend(type_errors);
             for ((line, col), text) in types {
                 self.inferred.insert((id, line, col), text);

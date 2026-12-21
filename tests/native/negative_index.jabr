@@ -1,0 +1,16 @@
+# Negative indexes count from the end: xs[-1] is the last item.
+fn last_two(xs: [int]) -> (int, int) = (xs[-2], xs[-1])
+
+var xs = [10, 20, 30]
+print(xs[-1], xs[-3], "abc"[-1], "abc"[-3], get(xs, -2), get(xs, -4), get("hi", -1), last_two(xs))
+xs[-1] = 99
+xs[-3] += 1
+print(xs, xs | last, xs | first, [] | last)
+var total = 0
+var i = -1
+
+while i >= -3
+  total += xs[i]
+  i -= 1
+
+print(total)

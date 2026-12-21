@@ -9,9 +9,10 @@
 use std::collections::HashMap;
 use std::io::{BufRead, Read, Write};
 
-use crate::ast::Item;
+use crate::ast::{Item, TypeExpr, T};
+use crate::check::Fact;
 use crate::error::JabrError;
-use crate::program::Program;
+use crate::program::{Program, Val};
 
 // ---------- a little JSON ----------
 
@@ -31,6 +32,12 @@ impl J {
         match self {
             J::Obj(fields) => fields.iter().find(|(k, _)| k == key).map(|(_, v)| v).unwrap_or(&NULL),
             _ => &NULL,
+        }
+    }
+    pub fn num(&self) -> Option<f64> {
+        match self {
+            J::Num(v) => Some(*v),
+            _ => None,
         }
     }
     pub fn str(&self) -> Option<&str> {
@@ -273,8 +280,21 @@ fn range(text: &str, line: usize, col: usize) -> J {
 
 // ---------- the server ----------
 
+/// What the checker found in a document: for hover, go to definition and completion.
+#[derive(Default)]
+struct Analysis {
+    facts: Vec<Fact>,
+    /// file of each module (for definitions in other files)
+    files: Vec<String>,
+    /// module-level names: (name, LSP completion kind, detail)
+    globals: Vec<(String, usize, String)>,
+    /// record type name -> its fields (name, type)
+    fields: HashMap<String, Vec<(String, String)>>,
+}
+
 struct Server {
     docs: HashMap<String, String>,
+    analyses: HashMap<String, Analysis>,
     out: std::io::Stdout,
     shut_down: bool,
 }
@@ -307,7 +327,10 @@ impl Server {
             return;
         };
         let path = uri_to_path(uri);
-        let errors = check_text(&text, &path);
+        let (errors, analysis) = check_text(&text, &path);
+        if let Some(a) = analysis {
+            self.analyses.insert(uri.to_string(), a);
+        }
         let diags: Vec<J> = errors
             .iter()
             .filter(|e| e.file.as_deref().map_or(true, |f| same_file(f, &path)))
@@ -339,6 +362,9 @@ impl Server {
                     ("textDocumentSync", obj(vec![("openClose", J::Bool(true)), ("change", n(1)), ("save", J::Bool(true))])),
                     ("documentFormattingProvider", J::Bool(true)),
                     ("documentSymbolProvider", J::Bool(true)),
+                    ("hoverProvider", J::Bool(true)),
+                    ("definitionProvider", J::Bool(true)),
+                    ("completionProvider", obj(vec![("triggerCharacters", J::Arr(vec![s("."), s("|")]))])),
                 ]);
                 let info = obj(vec![("name", s("jabr")), ("version", s(env!("CARGO_PKG_VERSION")))]);
                 self.reply(&id, obj(vec![("capabilities", caps), ("serverInfo", info)]));
@@ -386,6 +412,34 @@ impl Server {
                 let text = self.docs.get(&uri).cloned().unwrap_or_default();
                 self.reply(&id, J::Arr(symbols(&text)));
             }
+            "textDocument/hover" | "textDocument/definition" | "textDocument/completion" => {
+                let text = self.docs.get(&uri).cloned().unwrap_or_default();
+                let line = params.get("position").get("line").num().unwrap_or(0.0) as usize + 1;
+                let units = params.get("position").get("character").num().unwrap_or(0.0) as usize;
+                let col = char_col(&text, line, units); // 1-based, in characters
+                let a = self.analyses.get(&uri);
+                let result = match (method.as_str(), a) {
+                    (_, None) => J::Null,
+                    ("textDocument/hover", Some(a)) => match fact_at(a, line, col) {
+                        Some(f) => {
+                            let md = format!("```jabr\n{}: {}\n```", f.name, f.ty);
+                            obj(vec![("contents", obj(vec![("kind", s("markdown")), ("value", s(&md))])), ("range", range_len(&text, f.line, f.col, f.len))])
+                        }
+                        None => J::Null,
+                    },
+                    ("textDocument/definition", Some(a)) => match fact_at(a, line, col).and_then(|f| f.def) {
+                        Some((m, l, c)) => {
+                            let file = a.files.get(m).cloned().unwrap_or_default();
+                            let other = std::fs::read_to_string(&file).unwrap_or_default();
+                            let src = if same_file(&file, &uri_to_path(&uri)) { &text } else { &other };
+                            obj(vec![("uri", s(&path_to_uri(&file))), ("range", range(src, l, c))])
+                        }
+                        None => J::Null,
+                    },
+                    (_, Some(a)) => J::Arr(completions(a, &text, line, col)),
+                };
+                self.reply(&id, result);
+            }
             _ if !matches!(id, J::Null) => self.reply_error(&id, -32601, &format!("jabr lsp doesn't support {}", method)),
             _ => {}
         }
@@ -393,18 +447,186 @@ impl Server {
     }
 }
 
-/// The errors `jabr check` would report for this text (as the file at `path`).
-fn check_text(text: &str, path: &str) -> Vec<JabrError> {
+/// The errors `jabr check` would report for this text (as the file at `path`), and what the
+/// checker found out about its names (none if it doesn't parse).
+fn check_text(text: &str, path: &str) -> (Vec<JabrError>, Option<Analysis>) {
     let mut p = Program::new();
+    p.collect_facts = true;
     match p.load_main(text, path) {
         Err(mut e) => {
             if e.file.is_none() {
                 e.file = Some(path.to_string());
             }
-            vec![e]
+            (vec![e], None)
         }
-        Ok(_) => p.static_errors.clone(),
+        Ok(mid) => (p.static_errors.clone(), Some(analyse(&p, mid))),
     }
+}
+
+fn analyse(p: &Program, mid: usize) -> Analysis {
+    let mut a = Analysis {
+        facts: p.facts.get(&mid).cloned().unwrap_or_default(),
+        files: p.modules.iter().map(|m| m.file.clone()).collect(),
+        ..Default::default()
+    };
+    let m = &p.modules[mid];
+    for (name, v) in &m.env {
+        let (kind, detail) = match v {
+            Val::UserFn(d, _) => {
+                let ps: Vec<String> = d.params.iter().map(|p| format!("{}: {}", p.name, te_text(&p.ty))).collect();
+                let ret = d.ret.as_ref().map(|r| format!(" -> {}", te_text(r))).unwrap_or_default();
+                (3, format!("fn {}({}){}", d.name, ps.join(", "), ret))
+            }
+            Val::Ctor(c) => (4, format!("{}(...) of {}", c.name, c.ti.name)),
+            Val::Variant(ti) => (20, format!("a {}", ti.name)),
+            Val::Module(_) => (9, "module".into()),
+            Val::Builtin(_) => continue,
+        };
+        a.globals.push((name.clone(), kind, detail));
+    }
+    for (name, ti) in m.types.iter().chain(p.prelude_types.iter()) {
+        a.globals.push((name.clone(), 7, "type".into()));
+        if let crate::program::TiKind::Record(fields) = &ti.kind {
+            a.fields.insert(name.clone(), fields.iter().map(|(f, t)| (f.clone(), te_text(t))).collect());
+        }
+    }
+    a.globals.sort();
+    a.globals.dedup_by(|x, y| x.0 == y.0);
+    a
+}
+
+/// A type as written: `[int]`, `{str: Json}`, `int -> bool`.
+fn te_text(t: &TypeExpr) -> String {
+    match &t.k {
+        T::Name(n) => n.clone(),
+        T::List(e) => format!("[{}]", te_text(e)),
+        T::Map(k, v) => format!("{{{}: {}}}", te_text(k), te_text(v)),
+        T::Opt(i) => format!("{}?", te_text(i)),
+        T::Res(o, e) => format!("{} ! {}", te_text(o), te_text(e)),
+        T::Tuple(items) => format!("({})", items.iter().map(te_text).collect::<Vec<_>>().join(", ")),
+        T::Fn(ps, r) => format!("({}) -> {}", ps.iter().map(te_text).collect::<Vec<_>>().join(", "), te_text(r)),
+    }
+}
+
+/// The fact for the name at (line, col), if there is one.
+fn fact_at(a: &Analysis, line: usize, col: usize) -> Option<&Fact> {
+    a.facts.iter().filter(|f| f.line == line && f.col <= col && col <= f.col + f.len).last()
+}
+
+const KEYWORDS: [&str; 26] = [
+    "fn", "let", "var", "if", "then", "else", "match", "for", "in", "while", "return", "type", "use", "pub",
+    "requires", "ensures", "where", "test", "uses", "with", "true", "false", "none", "and", "or", "not",
+];
+
+/// Completion at (line, col): after `.` the fields and functions that fit the value before
+/// it; after `|` pipeline steps; otherwise names in scope, keywords and builtins.
+fn completions(a: &Analysis, text: &str, line: usize, col: usize) -> Vec<J> {
+    let chars: Vec<char> = text.split('\n').nth(line - 1).unwrap_or("").chars().collect();
+    let mut start = (col - 1).min(chars.len());
+    while start > 0 && (chars[start - 1].is_alphanumeric() || chars[start - 1] == '_') {
+        start -= 1;
+    }
+    let before = chars[..start].iter().collect::<String>();
+    let trimmed = before.trim_end();
+    let item = |label: &str, kind: usize, detail: &str| -> J {
+        obj(vec![("label", s(label)), ("kind", n(kind)), ("detail", s(detail))])
+    };
+    let builtin = |pred: &dyn Fn(&str) -> bool| -> Vec<J> {
+        crate::check::builtin_sigs()
+            .iter()
+            .filter(|(_, sigs)| sigs.iter().any(|sg| pred(sg)))
+            .map(|(name, sigs)| item(name, 3, &format!("{}{}", name, &sigs[0][sigs[0].find('(').unwrap_or(0)..])))
+            .collect()
+    };
+    if before.ends_with('.') {
+        // the type of what's before the dot: `ada.` or `ada.name.` (a name, then record fields).
+        // By name, not position: while typing, the text usually doesn't parse, so the analysis
+        // is from an earlier version of the file.
+        let mut chain = vec![];
+        let mut j = start - 1; // the dot
+        loop {
+            let end = j;
+            while j > 0 && (chars[j - 1].is_alphanumeric() || chars[j - 1] == '_') {
+                j -= 1;
+            }
+            chain.push(chars[j..end].iter().collect::<String>());
+            if j > 0 && chars[j - 1] == '.' {
+                j -= 1;
+            } else {
+                break;
+            }
+        }
+        chain.reverse();
+        let mut t = a.facts.iter().rev().find(|f| f.name == chain[0]).map(|f| f.ty.clone()).unwrap_or_default();
+        for field in &chain[1..] {
+            t = a.fields.get(&t).and_then(|fs| fs.iter().find(|(f, _)| f == field)).map(|(_, ft)| ft.clone()).unwrap_or_default();
+        }
+        let mut out: Vec<J> = a.fields.get(&t).map(|fs| fs.iter().map(|(f, ft)| item(f, 5, ft)).collect()).unwrap_or_default();
+        let first = if t == "str" {
+            "(str"
+        } else if t.starts_with('[') {
+            "(["
+        } else if t.starts_with('{') {
+            "({"
+        } else {
+            "(a"
+        };
+        out.extend(builtin(&|sg: &str| sg.starts_with(first) || sg.starts_with("(a")));
+        return out;
+    }
+    if trimmed.ends_with('|') {
+        let mut out = builtin(&|sg: &str| sg.starts_with("(["));
+        out.extend(a.globals.iter().filter(|g| g.1 == 3).map(|g| item(&g.0, g.1, &g.2)));
+        return out;
+    }
+    let mut out = vec![];
+    let mut seen: Vec<String> = vec![];
+    // names defined in this file before here (variables, parameters)
+    for f in a.facts.iter().rev() {
+        if let Some((_, l, c)) = f.def {
+            if (l, c) == (f.line, f.col) && l <= line && !seen.contains(&f.name) {
+                seen.push(f.name.clone());
+                out.push(item(&f.name, 6, &f.ty));
+            }
+        }
+    }
+    for g in &a.globals {
+        if !seen.contains(&g.0) {
+            out.push(item(&g.0, g.1, &g.2));
+        }
+    }
+    out.extend(builtin(&|_| true));
+    out.extend(KEYWORDS.iter().map(|k| item(k, 14, "keyword")));
+    out
+}
+
+fn path_to_uri(path: &str) -> String {
+    let p = std::path::absolute(path).map(|x| x.to_string_lossy().into_owned()).unwrap_or_else(|_| path.to_string());
+    let p = p.replace('\\', "/");
+    if p.starts_with('/') {
+        format!("file://{}", p)
+    } else {
+        format!("file:///{}", p)
+    }
+}
+
+/// The 1-based character column of an LSP position (counted in UTF-16 units).
+fn char_col(text: &str, line: usize, units: usize) -> usize {
+    let line_text = text.split('\n').nth(line.max(1) - 1).unwrap_or("");
+    let mut used = 0;
+    let mut col = 1;
+    for ch in line_text.chars() {
+        if used >= units {
+            break;
+        }
+        used += ch.len_utf16();
+        col += 1;
+    }
+    col
+}
+
+fn range_len(text: &str, line: usize, col: usize, len: usize) -> J {
+    obj(vec![("start", position(text, line, col)), ("end", position(text, line, col + len))])
 }
 
 /// The functions, types and tests of a file, for the editor's outline.
@@ -428,7 +650,7 @@ fn symbols(text: &str) -> Vec<J> {
 pub fn run() -> i32 {
     let stdin = std::io::stdin();
     let mut input = stdin.lock();
-    let mut server = Server { docs: HashMap::new(), out: std::io::stdout(), shut_down: false };
+    let mut server = Server { docs: HashMap::new(), analyses: HashMap::new(), out: std::io::stdout(), shut_down: false };
     loop {
         let mut length = None;
         loop {

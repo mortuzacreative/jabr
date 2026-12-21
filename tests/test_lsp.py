@@ -82,8 +82,43 @@ class Lsp(unittest.TestCase):
         r = c.request("textDocument/documentSymbol", {"textDocument": {"uri": uri}})
         self.assertEqual([(s["name"], s["kind"]) for s in r["result"]], [("f", 12)])
 
+        # hover, go to definition and completion
+        doc = ("use mods.geometry (area, Shape, Circle)\n"
+               "type User = {name: str, age: int}\n\n"
+               "fn greet(u: User) -> str = \"hi {u.name}\"\n\n"
+               "let ada = User(\"Ada\", 36)\n"
+               "let xs = [1, 2, 3]\n"
+               "print(greet(ada), xs, area(Circle(origin, 1.0)))\n")
+        doc = doc.replace("origin", "geometry_origin").replace("geometry_origin", "Point(0, 0)")
+        doc = doc.replace("(area, Shape, Circle)", "(area, Shape, Circle, Point)")
+        uri2 = "file:///" + os.path.join(ROOT, "tests", "native", "scratch_lsp2.jabr").replace("\\", "/")
+        c.send("textDocument/didOpen", {"textDocument": {"uri": uri2, "languageId": "jabr", "version": 1, "text": doc}}, request=False)
+        self.assertEqual(c.notification("textDocument/publishDiagnostics")["diagnostics"], [])
+        at = lambda line, ch: {"textDocument": {"uri": uri2}, "position": {"line": line, "character": ch}}
+        r = c.request("textDocument/hover", at(7, 13))  # on `ada` in print(greet(ada), ...)
+        self.assertIn("ada: User", r["result"]["contents"]["value"])
+        r = c.request("textDocument/hover", at(7, 18))  # on `xs`
+        self.assertIn("xs: [int]", r["result"]["contents"]["value"])
+        r = c.request("textDocument/definition", at(7, 7))  # `greet` -> its fn line
+        self.assertEqual((r["result"]["uri"], r["result"]["range"]["start"]["line"]), (uri2, 3))
+        r = c.request("textDocument/definition", at(7, 23))  # `area` -> the other module
+        self.assertTrue(r["result"]["uri"].endswith("mods/geometry.jabr"), r)
+
+        def labels(text, line, ch):
+            c.send("textDocument/didChange", {"textDocument": {"uri": uri2, "version": 2}, "contentChanges": [{"text": text}]}, request=False)
+            c.notification("textDocument/publishDiagnostics")
+            return [i["label"] for i in c.request("textDocument/completion", at(line, ch))["result"]]
+
+        base = doc.rsplit("print", 1)[0]
+        self.assertIn("name", labels(base + "print(ada.)\n", 7, 10))   # fields after `.`
+        self.assertIn("upper", labels(base + "print(ada.name.)\n", 7, 15))
+        self.assertIn("map", labels(base + "print(xs | )\n", 7, 11))   # pipeline steps after `|`
+        plain = labels(base + "print()\n", 7, 6)
+        for name in ("greet", "ada", "xs", "area", "User", "len", "match"):
+            self.assertIn(name, plain)
+
         # an unknown request is an error, not a crash
-        r = c.request("textDocument/hover", {"textDocument": {"uri": uri}, "position": {"line": 0, "character": 0}})
+        r = c.request("textDocument/rename", {"textDocument": {"uri": uri}, "position": {"line": 0, "character": 0}, "newName": "x"})
         self.assertEqual(r["error"]["code"], -32601)
 
         c.request("shutdown", None)

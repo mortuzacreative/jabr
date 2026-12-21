@@ -593,7 +593,7 @@ def _get(I, a, n):
             return None
     if type(c) in (list, tuple, str):
         need_int(k, "get", n)
-        return c[k] if 0 <= k < len(c) else None
+        return c[k] if -len(c) <= k < len(c) else None
     raise fail(n, f"get needs a map or list, got {kind(c)}")
 
 
