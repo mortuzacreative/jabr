@@ -1,0 +1,23 @@
+# Strings as values: building, comparing, slicing into chars, converting.
+fn greet(name: str) -> str = "Hello, {name}!"
+
+fn shout(s: str) -> str = s.upper + "!"
+
+let name = "Jabr"
+let msg = greet(name)
+print(msg, len(msg), msg.len)
+print(shout("hi"), "abc" < "abd", "b" > "a", "x" == "x", "x" != "y")
+print("a,b,,c".split(","), "  lots   of   space ".split, "Line1\nLine2".lines)
+print("hello".chars, "hello".reverse, "  trim me  ".trim, "MiXeD".lower)
+print("banana".replace("an", "AN"), "banana".contains("nan"), "nan" in "banana")
+print("racecar".starts_with("race"), "racecar".ends_with("car"), "123".is_digits, "abc".is_letters)
+print(int("42") + 1, float("2.5") * 2, int(" 7 "), str(3.0), str(true), str([1, 2]))
+print(["x", "y", "z"] | join "-", ["a", "b"] | join)
+let word = "héllo"
+print(word.len, word[1], word[4])
+var acc = ""
+for c in "abc"
+  acc = acc + c + c
+print(acc, acc.is_empty, "".is_empty)
+let quoted = ["say \"hi\"", "tab\there"]
+print(quoted)

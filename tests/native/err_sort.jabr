@@ -1,0 +1,4 @@
+# Sorting bools is an error (E0402), even though bools have an order in some languages.
+let flags = [true, false, true]
+print(flags | count (f -> f))
+print(flags | sort)

@@ -1,0 +1,44 @@
+# Optionals (T?) and results (T ! E).
+type ParseErr = Empty | NotNumber(text: str)
+
+fn parse(text: str) -> int ! ParseErr =
+  if text == "" then Empty
+  else if text.is_digits then int(text)
+  else NotNumber(text)
+
+fn doubled(text: str) -> int ! ParseErr =
+  parse(text)? * 2
+
+fn first_even(xs: [int]) -> int? =
+  xs | find (x -> x % 2 == 0)
+
+fn first_doubled(xs: [int]) -> int? =
+  first(xs)? * 2
+
+fn describe(text: str) -> str =
+  match parse(text)
+    Ok(n) -> "number {n}"
+    Err(Empty) -> "empty"
+    Err(NotNumber(t)) -> "not a number: {t}"
+
+fn label(x: int?) -> str =
+  match x
+    none -> "nothing"
+    n -> "got {n + 1}"
+
+fn safe_div(a: int, b: int) -> int?
+  if b == 0
+    return none
+  div(a, b)
+
+print(parse("42"), parse(""), parse("4x"))
+print(doubled("21"), doubled("x"), unwrap_or(doubled("x"), -1), unwrap(doubled("5")))
+print(first_even([1, 3, 4, 6]), first_even([1, 3]), first_doubled([7]), first_doubled([]))
+print(describe("8"), describe(""), describe("abc"))
+print(label(first([5])), label(none), safe_div(7, 2), safe_div(1, 0))
+let xs = [10, 20]
+print(first(xs), last(xs), get(xs, 1), get(xs, 5), get("abc", 0), first(xs) == 10, last(xs) == none)
+print(Ok(3) == Ok(3), parse("1") == Ok(1), unwrap_or(get(xs, 9), 0) + 1)
+match read_file("no_such_file.txt")
+  Ok(text) -> print(text)
+  Err(e) -> print("could not read: {e}")

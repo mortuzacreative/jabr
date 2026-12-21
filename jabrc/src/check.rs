@@ -221,7 +221,9 @@ fn is_lambda_arg(a: &Arg) -> bool {
     matches!(a, Arg::E(e, _) if matches!(e.k, E::Lambda(..)))
 }
 
-pub fn typecheck(p: &Program, mid: usize) -> Vec<JabrError> {
+/// Type-check a module. Also returns the inferred type of every `let` / `var` name, as text
+/// keyed by the statement's position, for the native code generator (`var m = {}`).
+pub fn typecheck(p: &Program, mid: usize) -> (Vec<JabrError>, Vec<((usize, usize), String)>) {
     Checker::new(p, mid).run()
 }
 
@@ -238,6 +240,7 @@ struct Checker<'p> {
     fn_cache: HashMap<*const FnDef, Rc<FnTy>>,
     sig_cache: HashMap<String, Vec<(String, TypeExpr)>>,
     mod_scope: Option<Rc<Scope>>,
+    let_types: Vec<((usize, usize), Ty)>,
 }
 
 impl<'p> Checker<'p> {
@@ -253,6 +256,7 @@ impl<'p> Checker<'p> {
             fn_cache: HashMap::new(),
             sig_cache: HashMap::new(),
             mod_scope: None,
+            let_types: vec![],
         }
     }
 
@@ -610,7 +614,7 @@ impl<'p> Checker<'p> {
 
     // ---------- entry point ----------
 
-    fn run(mut self) -> Vec<JabrError> {
+    fn run(mut self) -> (Vec<JabrError>, Vec<((usize, usize), String)>) {
         let builtin_scope = Scope::new(None);
         let globals: Vec<(String, Val)> = self.p.globals.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
         for (name, v) in globals {
@@ -654,6 +658,14 @@ impl<'p> Checker<'p> {
             self.check(&t.body, &Ty::Bool, &sc, &format!("the last line of test \"{}\"", t.name), false);
         }
 
+        // fully known types only (no `?` left from inference)
+        let mut types = vec![];
+        for (pos, t) in &self.let_types {
+            let text = self.fmt(t);
+            if !text.contains('?') && !text.contains("number") && !text.contains("any") && !text.contains("->") {
+                types.push((*pos, text));
+            }
+        }
         let mut seen = HashSet::new();
         let mut out = vec![];
         for e in self.errors {
@@ -662,7 +674,7 @@ impl<'p> Checker<'p> {
                 out.push(e);
             }
         }
-        out
+        (out, types)
     }
 
     fn check_fn(&mut self, d: &Rc<FnDef>) {
@@ -924,6 +936,9 @@ impl<'p> Checker<'p> {
                 } else {
                     self.infer(value, sc)
                 };
+                if matches!(pat.k, P::Bind(_)) {
+                    self.let_types.push(((e.line, e.col), t.clone()));
+                }
                 self.bind_pattern(pat, &t, sc, *mutable);
                 Ty::NoneT
             }

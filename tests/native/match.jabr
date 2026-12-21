@@ -1,0 +1,51 @@
+# Sum types and match.
+type Shape =
+  Circle(r: float)
+  Rect(w: float, h: float)
+  Dot
+
+type Tree = Leaf | Node(left: Tree, value: int, right: Tree)
+
+fn area(s: Shape) -> float =
+  match s
+    Circle(r) -> 3.14159 * r * r
+    Rect(w, h) -> w * h
+    Dot -> 0.0
+
+fn name(n: int) -> str =
+  match n
+    0 -> "zero"
+    1 -> "one"
+    _ -> "many"
+
+fn insert(t: Tree, v: int) -> Tree =
+  match t
+    Leaf -> Node(Leaf, v, Leaf)
+    Node(l, x, r) -> if v < x then Node(insert(l, v), x, r) else Node(l, x, insert(r, v))
+
+fn walk(t: Tree) -> [int] =
+  match t
+    Leaf -> []
+    Node(l, x, r) -> walk(l) + [x] + walk(r)
+
+fn describe(p: (int, bool)) -> str =
+  match p
+    (0, _) -> "origin"
+    (_, true) -> "flagged"
+    (n, _) -> "plain {n}"
+
+let shapes = [Circle(1.0), Rect(2.0, 3.0), Dot]
+for s in shapes
+  print(s, area(s))
+print(shapes | map area | sum, Dot == Dot, Circle(1.0) == Circle(2.0))
+print(name(0), name(1), name(7))
+var t = Leaf
+for v in [5, 2, 8, 1, 9, 3]
+  t = insert(t, v)
+print(walk(t))
+print(describe((0, true)), describe((4, true)), describe((4, false)))
+let label = match "b"
+  "a" -> 1
+  "b" -> 2
+  _ -> 3
+print(label)

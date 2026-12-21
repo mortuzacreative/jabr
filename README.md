@@ -35,7 +35,7 @@ Without the launcher: `python -m jabr run FILE` from this folder.
 `jabrc/` is the native Jabr toolchain, written in Rust. It does two things:
 
 - **`jabr check`**: the full lexer, parser, type checker, effect checks and module loading, with no third-party libraries. It gives **exactly the same errors** as the Python version on every example, benchmark and test program (89 programs, 41 with errors; see `python tests/compare_native.py`). It's about 10× faster than the Python checker.
-- **`jabr run`**: compiles the program to machine code with [Cranelift](https://cranelift.dev) and runs it. Recursive fib(32) takes 38 ms, in the same range as Node.js, and about 1,600× faster than the Python interpreter. Every safety check stays on: 64-bit overflow, division by zero, `requires` / `ensures`, refinement types and stack overflow.
+- **`jabr run`**: compiles the program to machine code with [Cranelift](https://cranelift.dev) and runs it. Recursive fib(32) takes about 32 ms, in the same range as Node.js, and about 1,600× faster than the Python interpreter. A prime sieve up to 10 million takes about 85 ms. Every safety check stays on: 64-bit overflow, division by zero, `requires` / `ensures`, refinement types and stack overflow.
 
 ```powershell
 cd jabrc
@@ -43,11 +43,20 @@ cargo build --release
 .\target\release\jabr.exe run ..\examples\fib.jabr
 ```
 
-Native code covers the numeric core of the language for now: `int`, `float` and `bool`, functions and recursion, `let` / `var`, `if`, `while`, `for x in range(...)`, `print` (with string interpolation), math builtins and contracts. Programs that use lists, records, strings as values, `match` or modules get a clear "not supported natively yet" error (E0801) and still run with `python -m jabr run`. `python tests/compare_native_run.py` checks that native code and the interpreter give the same output and the same errors.
+**Standalone executables:** `jabr build app.jabr` writes `app.exe`, a single file that runs on any Windows machine with nothing installed (no Python, no Jabr). It checks and compiles the program at build time, so every error shows up then. The file is the native runtime (about 9.7 MB) with the program embedded. It compiles the program to machine code when it starts, which takes about 75 ms in total for a small program.
+
+```powershell
+.\target\release\jabr.exe build ..\examples\shapes.jabr -o shapes.exe
+.\shapes.exe
+```
+
+Native code covers `int`, `float`, `bool`, `str`, lists (`[T]`, nested too), tuples, records and sum types (recursive ones too), optionals (`T?`), results (`T ! E`, with `?`) and maps (insertion-ordered, any key type): `match` with nested patterns, `with`, functions and recursion, `let` / `var`, `if`, `while`, `for` over ranges, lists and strings, string interpolation, string and list builtins, and contracts. Pipelines such as `xs | where (x -> x > 0) | map .name` compile to plain loops with the lambda inlined. Lists keep value semantics: changing an item copies the list first if another name can see it. Lists of bools take one byte per item, and `range(...)` at the start of a pipeline is looped over without building a list. A loop that uses a list only as `xs[i]` and creates no objects checks the copy-on-write flag once and reads the length once, before the loop; the bounds check on each access stays. Every example and benchmark program runs natively. Programs that use modules or lambdas stored in variables get a clear "not supported natively yet" error (E0801) and still run with `python -m jabr run`. `python tests/compare_native_run.py` checks that native code and the interpreter give the same output and the same errors.
 
 Building on Windows uses the Rust GNU toolchain (`stable-x86_64-pc-windows-gnu`). Cranelift is pinned to 0.125 because newer releases need `dlltool`, which that toolchain doesn't ship in usable form.
 
-Not native yet: lists, records and strings as values, `jabr test`, contract proofs (Z3), and standalone `.exe` output.
+Memory is reclaimed by a conservative mark-and-sweep garbage collector (`jabrc/src/gc.rs`). It runs only at safe points compiled into the program (function calls, and loops that create objects), scans the program's stack and registers for pointers, and frees what nothing points to. On `bench/churn.jabr`, which creates about 11 million short-lived objects, peak memory drops from 1,109 MB to 222 MB. `python tests/compare_native_run.py --gc-stress` collects at every safe point to check nothing in use is ever freed, and `--build` runs every program as a built executable.
+
+Not native yet: modules, lambdas stored in variables, `jabr test`, and contract proofs (Z3).
 
 ## A taste
 

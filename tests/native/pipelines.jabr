@@ -1,0 +1,17 @@
+# Pipelines compile to plain loops with the lambda inlined.
+fn square(x: int) -> int = x * x
+
+fn is_long(w: str) -> bool = w.len > 3
+
+let words = ["apple", "fig", "banana", "kiwi", "plum"]
+print(words | map .upper)
+print(words | where is_long | map (w -> "{w}:{w.len}"))
+print(words | sort_by .len, words | sort_desc_by .len)
+print(range(1, 6) | map square | sum, range(1, 6) | map square)
+print(words | any (w -> w.starts_with("b")), words | all (w -> w.len > 2), words | count (w -> "i" in w))
+print(range(1, 11) | reduce 0 ((acc, x) -> acc + x), [1.5, 2.0] | reduce 1.0 ((p, x) -> p * x))
+let limit = 3
+print(range(10) | where (x -> x > limit) | map (x -> x * 10) | take 2)
+print(words | map .len | max, words | map (w -> w.chars | first_letter_count))
+
+fn first_letter_count(cs: [str]) -> int = cs | count (c -> c == cs[0])

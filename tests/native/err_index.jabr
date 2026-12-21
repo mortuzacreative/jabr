@@ -1,0 +1,4 @@
+fn pick(xs: [int], i: int) -> int = xs[i]
+
+print(pick([10, 20, 30], 2))
+print(pick([10, 20, 30], 3))

@@ -1,0 +1,4 @@
+fn parse_all(items: [str]) -> [int] = items | map int
+
+print(parse_all(["1", "22"]))
+print(parse_all(["3", "x4"]))

@@ -1,0 +1,29 @@
+# Maps: insertion order, value semantics, any key type.
+type Color = Red | Green
+
+fn tally(words: [str]) -> {str: int}
+  var counts = {}
+  for w in words
+    if w in counts
+      counts[w] += 1
+    else
+      counts[w] = 1
+  counts
+
+let ages = {"ada": 36, "bob": 25}
+print(ages, ages["ada"], len(ages), ages.is_empty, {}.is_empty)
+print(keys(ages), values(ages), items(ages), "bob" in ages, "cy" in ages)
+print(get(ages, "bob"), get(ages, "cy"), unwrap_or(get(ages, "cy"), 0))
+let older = put(ages, "cy", 41)
+print(ages, older, remove(older, "ada"), ages == {"bob": 25, "ada": 36})
+var m = ages
+m["ada"] = 37
+print(m, ages)
+for (name, age) in ages
+  print(name, age)
+print(tally(["b", "a", "b", "c", "b"]))
+print(["ant", "bee", "ape"] | group_by (w -> w.chars | first))
+print([3, 1, 3, 3] | count_by, ["x", "yy", "zz"] | count_by .len)
+let by_point = {(0, 0): "origin", (1, 2): "p"}
+print(by_point[(1, 2)], {Red: 1, Green: 2}[Green], {1: "one"}[1], {1.0: "x"}[1])
+print({"k": [1, 2]}, {"a": {"b": true}})

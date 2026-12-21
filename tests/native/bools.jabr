@@ -1,0 +1,35 @@
+# Lists of bools (stored one byte per item natively) and range pipelines (no list made).
+type Cell = {alive: bool, marks: [bool]}
+
+fn flip(xs: [bool]) -> [bool] = xs | map (b -> not b)
+
+let bs = [true, false, false, true, true]
+print(bs, len(bs), bs[0], bs[1], bs | count (b -> b), flip(bs))
+print(bs | reverse, bs | unique, bs | take 2, bs | skip 3)
+print(bs | any (b -> b), bs | all (b -> b), bs | where (b -> b), bs.contains(false), true in bs)
+print(bs + [false], [[true], [], [false, true]] | flat, bs == [true, false, false, true, true])
+print(get(bs, 3), get(bs, 9), bs | find (b -> not b))
+print(bs | group_by (b -> b), bs | count_by, bs | sort_by (b -> if b then 1 else 0))
+print({"x": true, "y": false} | values, {true: 1, false: 2} | keys)
+
+var flags = []
+for i in range(6)
+  flags = flags + [i % 3 == 0]
+print(flags)
+var copy = flags
+copy[0] = false
+copy[1] = true
+print(flags, copy)
+
+var pushed = []
+pushed = pushed + [false]
+pushed = pushed + [true]
+print(pushed, pushed[1])
+
+let c = Cell(alive: true, marks: [false, true])
+print(c, c.marks[1], c.marks | count (m -> m))
+
+print(range(10) | map (i -> i * i), range(10, 0, -3) | where (i -> i % 2 == 0))
+print(range(1, 101) | sum, range(5) | count (i -> i > 1), range(0) | map (i -> i))
+print(range(4) | reduce 0 ((a, i) -> a + i), range(7) | find (i -> i > 4), range(3) | any (i -> i == 2))
+print(range(6) | group_by (i -> i % 2), range(6) | count_by (i -> i % 3), range(3, -3, -2) | map (i -> i > 0))

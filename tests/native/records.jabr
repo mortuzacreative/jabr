@@ -1,0 +1,29 @@
+# Records, tuples and `with`.
+type Pos = int where it > 0
+type Point = {x: int, y: int}
+type Item = {name: str, price: float, qty: Pos}
+type Line = {a: Point, b: Point, tags: [str]}
+
+fn shift(p: Point, dx: int) -> Point = p with x: p.x + dx
+
+fn cost(i: Item) -> float = i.price * i.qty
+
+fn swap(t: (int, str)) -> (str, int) = (t.1, t.0)
+
+let p = Point(1, 2)
+let q = shift(p, 10)
+print(p, q, p == q, p == Point(1, 2), q.x + q.y)
+let line = Line(p, Point(y: 5, x: 3), ["thin", "red"])
+print(line, line.b.y, line.tags[1])
+var m = Point(0, 0)
+m.x = 7
+m.y += 3
+print(m)
+let items = [Item("pen", 2.0, 3), Item("pad", 5.5, 1)]
+print(items | map cost | sum, items | map .name, items | sort_by .price | map .qty)
+let pair = (3, "three")
+let (n, word) = pair
+print(pair, swap(pair), n, word, pair.0 + 1, pair[1])
+for (k, v) in [(1, "a"), (2, "b")]
+  print(k, v)
+print([(2, "b"), (1, "z"), (2, "a")] | sort, (1, 2) < (1, 3), (1,))

@@ -1,4 +1,5 @@
-//! Native Jabr toolchain. `jabr check FILE` type-checks; `jabr run FILE` compiles to machine code (Cranelift) and runs.
+//! Native Jabr toolchain. `jabr check FILE` type-checks; `jabr run FILE` compiles to machine code (Cranelift) and runs;
+//! `jabr build FILE` writes a self-contained executable.
 //! Tests and contract proofs still use the Python version for now.
 
 // Some syntax-tree fields (contract texts, positions) are only used by later phases.
@@ -7,6 +8,8 @@
 mod ast;
 mod check;
 mod codegen;
+mod embed;
+mod gc;
 mod rt;
 mod error;
 mod lexer;
@@ -24,7 +27,8 @@ fn usage() -> String {
         "Jabr {} (native toolchain)\n\n\
          usage:\n  \
          jabr check FILE    parse and type-check a file without running it\n  \
-         jabr run FILE      compile to machine code and run (numeric subset for now)\n  \
+         jabr run FILE      compile to machine code and run\n  \
+         jabr build FILE [-o OUT.exe]   write a self-contained executable\n  \
          jabr version\n\n\
          options:\n  \
          --json             print errors as JSON (for tools and AI agents)\n\n\
@@ -46,6 +50,10 @@ fn report(errors: &[JabrError], p: &Program, json: bool) {
 }
 
 fn main() {
+    // an executable made by `jabr build` runs its embedded program
+    if let Some((name, src)) = embed::embedded() {
+        std::process::exit(run_source(&src, &name, false));
+    }
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let json = args.iter().any(|a| a == "--json");
     args.retain(|a| a != "--json");
@@ -60,6 +68,9 @@ fn main() {
         }
         Some("check") if args.len() == 2 => check(&args[1], json),
         Some("run") if args.len() == 2 => run(&args[1], json),
+        Some("build") if args.len() == 2 || (args.len() == 4 && args[2] == "-o") => {
+            build(&args[1], args.get(3).map(|s| s.as_str()), json)
+        }
         Some(cmd @ ("test" | "prove")) => {
             eprintln!("the native jabr supports `check` and `run` so far; use `python -m jabr {}`", cmd);
             2
@@ -72,36 +83,78 @@ fn main() {
     std::process::exit(code);
 }
 
-/// Type-check, compile to machine code with Cranelift, and run.
-fn run(path: &str, json: bool) -> i32 {
-    let src = match std::fs::read_to_string(path) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("jabr: can't read {}: {}", path, e);
-            return 2;
-        }
-    };
+fn read(path: &str) -> Result<String, i32> {
+    std::fs::read_to_string(path).map_err(|e| {
+        eprintln!("jabr: can't read {}: {}", path, e);
+        2
+    })
+}
+
+/// Type-check and compile to machine code with Cranelift. Reports errors itself.
+fn compile(src: &str, path: &str, json: bool) -> Result<codegen::Native, i32> {
     let mut p = Program::new();
-    let mid = match p.load_main(&src, path) {
+    let mid = match p.load_main(src, path) {
         Err(e) => {
             report(&[e], &p, json);
-            return 1;
+            return Err(1);
         }
         Ok(mid) => mid,
     };
     if !p.static_errors.is_empty() {
         let errors = p.static_errors.clone();
         report(&errors, &p, json);
-        return 1;
+        return Err(1);
     }
-    match codegen::compile(&p, mid) {
-        Err(errors) => {
-            report(&errors, &p, json);
-            1
-        }
+    codegen::compile(&p, mid).map_err(|errors| {
+        report(&errors, &p, json);
+        1
+    })
+}
+
+fn run_source(src: &str, path: &str, json: bool) -> i32 {
+    match compile(src, path, json) {
         Ok(native) => {
             native.run();
             0
+        }
+        Err(code) => code,
+    }
+}
+
+/// Type-check, compile to machine code with Cranelift, and run.
+fn run(path: &str, json: bool) -> i32 {
+    match read(path) {
+        Ok(src) => run_source(&src, path, json),
+        Err(code) => code,
+    }
+}
+
+/// Check and compile now (so every error shows up at build time), then write the executable.
+fn build(path: &str, out: Option<&str>, json: bool) -> i32 {
+    let src = match read(path) {
+        Ok(s) => s,
+        Err(code) => return code,
+    };
+    if let Err(code) = compile(&src, path, json) {
+        return code;
+    }
+    let out = match out {
+        Some(o) => std::path::PathBuf::from(o),
+        None => std::path::Path::new(path).with_extension(std::env::consts::EXE_EXTENSION),
+    };
+    let name = std::path::Path::new(path).file_name().map_or(path.to_string(), |n| n.to_string_lossy().into_owned());
+    match embed::write(&out, &name, &src) {
+        Ok(()) => {
+            if json {
+                println!("{{\"ok\": true, \"errors\": [], \"output\": {}}}", error::json_str(&out.to_string_lossy()));
+            } else {
+                println!("built {}", out.display());
+            }
+            0
+        }
+        Err(e) => {
+            eprintln!("jabr: can't write {}: {}", out.display(), e);
+            2
         }
     }
 }

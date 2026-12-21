@@ -1,0 +1,7 @@
+# An out-of-range write inside a loop reports the write's position.
+var xs = [0, 0, 0]
+var i = 0
+while i <= 3
+  xs[i] = i
+  i += 1
+print(xs)

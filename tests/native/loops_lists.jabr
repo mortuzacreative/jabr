@@ -1,0 +1,52 @@
+# Loops that change list items: the list is copied at most once, and other names keep their value.
+fn bump(xs: [int]) -> [int]
+  var ys = xs
+  var i = 0
+  while i < len(ys)
+    ys[i] += i
+    i += 1
+  ys
+
+fn sieve(n: int) -> [int]
+  var flags = range(n + 1) | map (i -> i >= 2)
+  for i in range(2, n + 1)
+    if flags[i]
+      var j = i * i
+      while j <= n
+        flags[j] = false
+        j += i
+  range(n + 1) | where (i -> flags[i])
+
+let base = [10, 20, 30]
+print(bump(base), base)
+
+var a = [1, 2, 3]
+let keep = a
+for x in a
+  a[x - 1] = x * 100
+print(a, keep)
+
+var grid = [[1, 2], [3, 4]]
+var total = 0
+for r in range(2)
+  for c in range(2)
+    total += grid[r][c]
+let row = grid[0]
+print(total, grid, row)
+
+var b = [5, 6, 7]
+var k = 0
+while k < 3
+  let b = [0, 0, 0]
+  k += b[0] + 1
+print(b, k)
+
+var c = [1, 2, 3]
+var m = 0
+while m < 3
+  c[m] = c[m] * 2
+  m += 1
+  c = c + [m]
+print(c)
+
+print(sieve(30))

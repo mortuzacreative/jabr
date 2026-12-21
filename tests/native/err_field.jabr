@@ -1,0 +1,7 @@
+type Pos = int where it > 0
+type Item = {name: str, qty: Pos}
+
+fn restock(i: Item, delta: int) -> Item = i with qty: i.qty + delta
+
+print(restock(Item("pen", 3), 2))
+print(restock(Item("pen", 3), -5))

@@ -79,6 +79,8 @@ pub struct Program {
     pub prelude_types: HashMap<String, Rc<TypeInfo>>,
     pub sources: HashMap<String, String>,
     pub static_errors: Vec<JabrError>,
+    /// The type checker's inferred type of each `let` / `var`: (module, line, col) -> type text.
+    pub inferred: HashMap<(usize, usize, usize), String>,
     loaded: HashMap<PathBuf, usize>,
     loading: HashSet<PathBuf>,
 }
@@ -97,6 +99,7 @@ impl Program {
             prelude_types: HashMap::new(),
             sources: HashMap::new(),
             static_errors: vec![],
+            inferred: HashMap::new(),
             loaded: HashMap::new(),
             loading: HashSet::new(),
         };
@@ -144,7 +147,11 @@ impl Program {
         if id > 0 {
             let mut errors = check_effects(self, id);
             errors.extend(check_type_names(self, id));
-            errors.extend(crate::check::typecheck(self, id));
+            let (type_errors, types) = crate::check::typecheck(self, id);
+            errors.extend(type_errors);
+            for ((line, col), text) in types {
+                self.inferred.insert((id, line, col), text);
+            }
             for mut e in errors {
                 e.file = Some(file.to_string());
                 self.static_errors.push(e);

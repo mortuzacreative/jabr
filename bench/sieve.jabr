@@ -1,0 +1,16 @@
+# Same benchmark as bench.py / bench.js / Bench.java: primes up to 10,000,000, time in ms.
+fn sieve(n: int) -> int
+  var flags = range(n + 1) | map (i -> i >= 2)
+  var i = 2
+  while i * i <= n
+    if flags[i]
+      var j = i * i
+      while j <= n
+        flags[j] = false
+        j += i
+    i += 1
+  flags | count (f -> f)
+
+let start = now()
+let r = sieve(10000000)
+print("sieve {r} {round((now() - start) * 1000.0)}")

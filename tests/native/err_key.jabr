@@ -1,0 +1,6 @@
+let stock = {"pen": 3, "pad": 0}
+
+fn count(name: str) -> int = stock[name]
+
+print(stock["pen"])
+print(stock["ink"])
