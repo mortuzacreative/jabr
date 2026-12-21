@@ -13,7 +13,7 @@ USAGE = """Jabr {v} (prototype interpreter)
 
 usage:
   jabr run FILE      run a program (top-level code, then main() if it exists)
-  jabr test FILE     run the `test` blocks in a file
+  jabr test FILE     run the `test` blocks in a file, then test contracts with random inputs
   jabr check FILE    check a file without running it
   jabr prove FILE    show which contracts are proven for every input (needs z3-solver)
   jabr version
@@ -111,7 +111,8 @@ def main(argv):
         return 0
 
     try:
-        results = interp.run_tests(m)
+        from .props import run_props
+        results = interp.run_tests(m) + run_props(interp, m)
     except JabrError as e:
         report([e], interp, as_json)
         return 1

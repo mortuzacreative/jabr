@@ -97,6 +97,7 @@ thread_local! {
 }
 
 /// A string literal: the same literal always gives the same string object.
+#[no_mangle]
 pub extern "C" fn jabr_str_lit(p: *const u8, n: i64) -> i64 {
     INTERN.with(|m| {
         *m.borrow_mut().entry(p as usize).or_insert_with(|| {
@@ -106,6 +107,7 @@ pub extern "C" fn jabr_str_lit(p: *const u8, n: i64) -> i64 {
     })
 }
 
+#[no_mangle]
 pub extern "C" fn jabr_str_concat(a: i64, b: i64) -> i64 {
     let mut s = String::with_capacity(str_ref(a).len() + str_ref(b).len());
     s.push_str(str_ref(a));
@@ -113,10 +115,12 @@ pub extern "C" fn jabr_str_concat(a: i64, b: i64) -> i64 {
     make_str(s)
 }
 
+#[no_mangle]
 pub extern "C" fn jabr_str_len(s: i64) -> i64 {
     str_ref(s).chars().count() as i64
 }
 
+#[no_mangle]
 pub extern "C" fn jabr_str_index(s: i64, i: i64, msg: i64) -> i64 {
     let st = str_ref(s);
     let n = st.chars().count() as i64;
@@ -126,10 +130,12 @@ pub extern "C" fn jabr_str_index(s: i64, i: i64, msg: i64) -> i64 {
     make_str(st.chars().nth(i as usize).unwrap().to_string())
 }
 
+#[no_mangle]
 pub extern "C" fn jabr_str_eq(a: i64, b: i64) -> i8 {
     (str_ref(a) == str_ref(b)) as i8
 }
 
+#[no_mangle]
 pub extern "C" fn jabr_str_cmp(a: i64, b: i64) -> i64 {
     match str_ref(a).cmp(str_ref(b)) {
         Ordering::Less => -1,
@@ -139,19 +145,23 @@ pub extern "C" fn jabr_str_cmp(a: i64, b: i64) -> i64 {
 }
 
 /// String builder for interpolation: "{a} and {b}".
+#[no_mangle]
 pub extern "C" fn jabr_sb_new() -> i64 {
     make_str(String::new())
 }
+#[no_mangle]
 pub extern "C" fn jabr_sb_text(sb: i64, p: *const u8, n: i64) {
     let s = unsafe { &mut *(sb as *mut String) };
     s.push_str(&String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(p, n as usize) }));
 }
+#[no_mangle]
 pub extern "C" fn jabr_sb_val(sb: i64, bits: u64, d: i64) {
     let s = unsafe { &mut *(sb as *mut String) };
     show_bits(bits, d, false, s);
 }
 
 /// str(x)
+#[no_mangle]
 pub extern "C" fn jabr_show(bits: u64, d: i64) -> i64 {
     let mut s = String::new();
     show_bits(bits, d, false, &mut s);
@@ -159,6 +169,7 @@ pub extern "C" fn jabr_show(bits: u64, d: i64) -> i64 {
 }
 
 /// 0 lower, 1 upper, 2 trim, 3 reverse
+#[no_mangle]
 pub extern "C" fn jabr_str_op(s: i64, which: i64) -> i64 {
     let st = str_ref(s);
     make_str(match which {
@@ -170,6 +181,7 @@ pub extern "C" fn jabr_str_op(s: i64, which: i64) -> i64 {
 }
 
 /// 0 contains, 1 starts_with, 2 ends_with
+#[no_mangle]
 pub extern "C" fn jabr_str_test(a: i64, b: i64, which: i64) -> i8 {
     let (a, b) = (str_ref(a), str_ref(b));
     (match which {
@@ -180,6 +192,7 @@ pub extern "C" fn jabr_str_test(a: i64, b: i64, which: i64) -> i8 {
 }
 
 /// 0 is_digits, 1 is_letters
+#[no_mangle]
 pub extern "C" fn jabr_str_is(s: i64, which: i64) -> i8 {
     let st = str_ref(s);
     (!st.is_empty()
@@ -189,6 +202,7 @@ pub extern "C" fn jabr_str_is(s: i64, which: i64) -> i8 {
         }) as i8
 }
 
+#[no_mangle]
 pub extern "C" fn jabr_str_replace(s: i64, a: i64, b: i64) -> i64 {
     make_str(str_ref(s).replace(str_ref(a).as_str(), str_ref(b)))
 }
@@ -198,6 +212,7 @@ fn str_list(items: Vec<String>) -> i64 {
 }
 
 /// split(s) splits on whitespace (sep = 0); split(s, sep) on a separator.
+#[no_mangle]
 pub extern "C" fn jabr_str_split(s: i64, sep: i64, msg: i64) -> i64 {
     let st = str_ref(s);
     if sep == 0 {
@@ -210,20 +225,24 @@ pub extern "C" fn jabr_str_split(s: i64, sep: i64, msg: i64) -> i64 {
     str_list(st.split(sep.as_str()).map(String::from).collect())
 }
 
+#[no_mangle]
 pub extern "C" fn jabr_str_chars(s: i64) -> i64 {
     str_list(str_ref(s).chars().map(|c| c.to_string()).collect())
 }
 
+#[no_mangle]
 pub extern "C" fn jabr_str_lines(s: i64) -> i64 {
     str_list(str_ref(s).lines().map(String::from).collect())
 }
 
+#[no_mangle]
 pub extern "C" fn jabr_str_join(list: i64, sep: i64) -> i64 {
     let sep = if sep == 0 { "" } else { str_ref(sep).as_str() };
     let parts: Vec<&str> = list_items(list).iter().map(|b| str_ref(*b as i64).as_str()).collect();
     make_str(parts.join(sep))
 }
 
+#[no_mangle]
 pub extern "C" fn jabr_str_to_int(s: i64, msg: i64) -> i64 {
     let text: String = str_ref(s).trim().chars().filter(|c| *c != '_').collect();
     match text.parse::<i64>() {
@@ -232,6 +251,7 @@ pub extern "C" fn jabr_str_to_int(s: i64, msg: i64) -> i64 {
     }
 }
 
+#[no_mangle]
 pub extern "C" fn jabr_str_to_float(s: i64, msg: i64) -> f64 {
     match str_ref(s).trim().parse::<f64>() {
         Ok(v) => v,
@@ -306,6 +326,7 @@ unsafe fn free_items(l: &JList) {
     }
 }
 
+#[no_mangle]
 pub extern "C" fn jabr_list_new(cap: i64, width: i64) -> i64 {
     let cap = cap.max(0) as usize;
     if width == 1 {
@@ -321,6 +342,7 @@ pub extern "C" fn jabr_list_new(cap: i64, width: i64) -> i64 {
 }
 
 /// Append an item (in word form) to a list whose items are `width` bytes each.
+#[no_mangle]
 pub extern "C" fn jabr_list_push(p: i64, bits: u64, width: i64) {
     let l = list_ref(p);
     if l.len == 0 && l.width != width {
@@ -347,6 +369,7 @@ pub extern "C" fn jabr_list_push(p: i64, bits: u64, width: i64) {
     }
 }
 
+#[no_mangle]
 pub extern "C" fn jabr_list_copy(p: i64) -> i64 {
     let l = list_ref(p);
     if l.width == 1 {
@@ -363,6 +386,7 @@ pub extern "C" fn jabr_list_copy(p: i64) -> i64 {
 }
 
 /// a + b; `width` is the item width of the result's type.
+#[no_mangle]
 pub extern "C" fn jabr_list_concat(a: i64, b: i64, width: i64) -> i64 {
     let mut v = list_items(a).to_vec();
     v.extend_from_slice(&list_items(b));
@@ -370,6 +394,7 @@ pub extern "C" fn jabr_list_concat(a: i64, b: i64, width: i64) -> i64 {
 }
 
 /// The number of items in range(a, b, step) (step is not 0).
+#[no_mangle]
 pub extern "C" fn jabr_range_len(a: i64, b: i64, step: i64) -> i64 {
     let (a, b, step) = (a as i128, b as i128, step as i128);
     let n = if step > 0 && b > a {
@@ -382,14 +407,17 @@ pub extern "C" fn jabr_range_len(a: i64, b: i64, step: i64) -> i64 {
     n as i64
 }
 
+#[no_mangle]
 pub extern "C" fn jabr_list_eq(a: i64, b: i64, d: i64) -> i8 {
     eq_bits(a as u64, b as u64, d) as i8
 }
 
+#[no_mangle]
 pub extern "C" fn jabr_list_contains(p: i64, bits: u64, item_d: i64) -> i8 {
     list_items(p).iter().any(|x| eq_bits(*x, bits, item_d)) as i8
 }
 
+#[no_mangle]
 pub extern "C" fn jabr_list_range(a: i64, b: i64, step: i64) -> i64 {
     let count = if step > 0 && b > a {
         ((b - a - 1) / step + 1) as usize
@@ -407,6 +435,7 @@ pub extern "C" fn jabr_list_range(a: i64, b: i64, step: i64) -> i64 {
     make_list(v)
 }
 
+#[no_mangle]
 pub extern "C" fn jabr_list_slice(p: i64, from: i64, to: i64) -> i64 {
     let items = list_items(p);
     let n = items.len() as i64;
@@ -414,11 +443,13 @@ pub extern "C" fn jabr_list_slice(p: i64, from: i64, to: i64) -> i64 {
     make_list_w(if from < to { items[from..to].to_vec() } else { vec![] }, list_width(p))
 }
 
+#[no_mangle]
 pub extern "C" fn jabr_list_reverse(p: i64) -> i64 {
     make_list_w(list_items(p).iter().rev().copied().collect(), list_width(p))
 }
 
 /// Stable sort; descending = sorted ascending, then reversed (as the interpreter does).
+#[no_mangle]
 pub extern "C" fn jabr_list_sort(p: i64, item_d: i64, descending: i64) -> i64 {
     let mut v = list_items(p).to_vec();
     v.sort_by(|a, b| cmp_bits(*a, *b, item_d));
@@ -429,6 +460,7 @@ pub extern "C" fn jabr_list_sort(p: i64, item_d: i64, descending: i64) -> i64 {
 }
 
 /// Stable sort of `items` by `keys`; descending keeps equal keys in their original order.
+#[no_mangle]
 pub extern "C" fn jabr_list_sort_by(items: i64, keys: i64, key_d: i64, descending: i64) -> i64 {
     let width = list_width(items);
     let (items, keys) = (list_items(items), list_items(keys));
@@ -444,6 +476,7 @@ pub extern "C" fn jabr_list_sort_by(items: i64, keys: i64, key_d: i64, descendin
     make_list_w(idx.into_iter().map(|i| items[i]).collect(), width)
 }
 
+#[no_mangle]
 pub extern "C" fn jabr_list_unique(p: i64, item_d: i64) -> i64 {
     let mut out: Vec<u64> = vec![];
     for x in list_items(p).iter() {
@@ -454,6 +487,7 @@ pub extern "C" fn jabr_list_unique(p: i64, item_d: i64) -> i64 {
     make_list_w(out, list_width(p))
 }
 
+#[no_mangle]
 pub extern "C" fn jabr_list_flat(p: i64, width: i64) -> i64 {
     let mut out = vec![];
     for inner in list_items(p).iter() {
@@ -463,6 +497,7 @@ pub extern "C" fn jabr_list_flat(p: i64, width: i64) -> i64 {
 }
 
 /// min or max of a non-empty list (message `msg` when it's empty).
+#[no_mangle]
 pub extern "C" fn jabr_list_minmax(p: i64, item_d: i64, is_max: i64, msg: i64) -> u64 {
     let items = list_items(p);
     if items.is_empty() {
@@ -482,6 +517,7 @@ pub extern "C" fn jabr_list_minmax(p: i64, item_d: i64, is_max: i64, msg: i64) -
 
 /// An object is a tag (the variant, for sum types) and a field count, followed by the fields
 /// as 64-bit words. Native code reads and writes the fields directly at offset 16 + 8 * i.
+#[no_mangle]
 pub extern "C" fn jabr_obj_new(tag: i64, n: i64) -> i64 {
     let layout = std::alloc::Layout::from_size_align(16 + 8 * n.max(0) as usize, 8).unwrap();
     let p = unsafe { std::alloc::alloc_zeroed(layout) } as *mut i64;
@@ -493,6 +529,7 @@ pub extern "C" fn jabr_obj_new(tag: i64, n: i64) -> i64 {
     p as i64
 }
 
+#[no_mangle]
 pub extern "C" fn jabr_obj_copy(p: i64) -> i64 {
     let n = unsafe { *(p as *const i64).add(1) };
     let q = jabr_obj_new(0, n);
@@ -514,6 +551,7 @@ fn obj_desc(d: i64) -> &'static ObjDesc {
 }
 
 /// Compare two values of any type: -1, 0 or 1 (tuples compare item by item).
+#[no_mangle]
 pub extern "C" fn jabr_val_cmp(a: u64, b: u64, d: i64) -> i64 {
     match cmp_bits(a, b, d) {
         Ordering::Less => -1,
@@ -591,16 +629,19 @@ fn make_map(keys: Vec<u64>, vals: Vec<u64>, index: HashMap<Key, usize>) -> i64 {
     p
 }
 
+#[no_mangle]
 pub extern "C" fn jabr_map_new() -> i64 {
     make_map(vec![], vec![], HashMap::new())
 }
 
+#[no_mangle]
 pub extern "C" fn jabr_map_copy(p: i64) -> i64 {
     let m = map_ref(p);
     make_map(m.keys.clone(), m.vals.clone(), m.index.clone())
 }
 
 /// Set a key (in place: used on fresh or already-copied maps).
+#[no_mangle]
 pub extern "C" fn jabr_map_put(p: i64, k: u64, v: u64, kd: i64) {
     let m = map_ref(p);
     let key = key_of(k, kd);
@@ -616,11 +657,13 @@ pub extern "C" fn jabr_map_put(p: i64, k: u64, v: u64, kd: i64) {
 }
 
 /// The position of a key, or -1.
+#[no_mangle]
 pub extern "C" fn jabr_map_find(p: i64, k: u64, kd: i64) -> i64 {
     map_ref(p).index.get(&key_of(k, kd)).map_or(-1, |i| *i as i64)
 }
 
 /// m[k]: a missing key is a runtime error (message `msg` shows the key).
+#[no_mangle]
 pub extern "C" fn jabr_map_get(p: i64, k: u64, kd: i64, msg: i64) -> u64 {
     let m = map_ref(p);
     match m.index.get(&key_of(k, kd)) {
@@ -636,11 +679,13 @@ pub extern "C" fn jabr_map_get(p: i64, k: u64, kd: i64, msg: i64) -> u64 {
     }
 }
 
+#[no_mangle]
 pub extern "C" fn jabr_map_val(p: i64, i: i64) -> u64 {
     map_ref(p).vals[i as usize]
 }
 
 /// Remove a key (in place, on a copy), keeping the order of the rest.
+#[no_mangle]
 pub extern "C" fn jabr_map_remove(p: i64, k: u64, kd: i64) {
     let m = map_ref(p);
     if let Some(i) = m.index.remove(&key_of(k, kd)) {
@@ -655,15 +700,18 @@ pub extern "C" fn jabr_map_remove(p: i64, k: u64, kd: i64) {
     }
 }
 
+#[no_mangle]
 pub extern "C" fn jabr_map_keys(p: i64, width: i64) -> i64 {
     make_list_w(map_ref(p).keys.clone(), width)
 }
 
+#[no_mangle]
 pub extern "C" fn jabr_map_values(p: i64, width: i64) -> i64 {
     make_list_w(map_ref(p).vals.clone(), width)
 }
 
 /// items(m): a list of (key, value) tuples.
+#[no_mangle]
 pub extern "C" fn jabr_map_items(p: i64) -> i64 {
     let m = map_ref(p);
     make_list(
@@ -683,6 +731,7 @@ pub extern "C" fn jabr_map_items(p: i64) -> i64 {
 }
 
 /// count_by: add one to the count for key k.
+#[no_mangle]
 pub extern "C" fn jabr_map_count_add(p: i64, k: u64, kd: i64) {
     let m = map_ref(p);
     match m.index.get(&key_of(k, kd)) {
@@ -692,6 +741,7 @@ pub extern "C" fn jabr_map_count_add(p: i64, k: u64, kd: i64) {
 }
 
 /// group_by: add item x to the list for key k.
+#[no_mangle]
 pub extern "C" fn jabr_map_group_add(p: i64, k: u64, kd: i64, x: u64, width: i64) {
     let m = map_ref(p);
     let list = match m.index.get(&key_of(k, kd)) {
@@ -755,6 +805,7 @@ fn boxed(tag: i64, field: u64) -> i64 {
 }
 
 /// read_line(): the next line of input, or none at the end.
+#[no_mangle]
 pub extern "C" fn jabr_read_line() -> i64 {
     let mut line = String::new();
     match std::io::stdin().read_line(&mut line) {
@@ -773,6 +824,7 @@ fn io_err(e: std::io::Error, path: &str) -> i64 {
     boxed(1, boxed(tag, make_str(text) as u64) as u64)
 }
 
+#[no_mangle]
 pub extern "C" fn jabr_read_file(path: i64) -> i64 {
     let p = str_ref(path);
     match std::fs::read_to_string(p) {
@@ -781,6 +833,7 @@ pub extern "C" fn jabr_read_file(path: i64) -> i64 {
     }
 }
 
+#[no_mangle]
 pub extern "C" fn jabr_write_file(path: i64, text: i64) -> i64 {
     let p = str_ref(path);
     match std::fs::write(p, str_ref(text)) {
@@ -938,31 +991,39 @@ fn out(s: &str) {
     let _ = std::io::stdout().lock().write_all(s.as_bytes());
 }
 
+#[no_mangle]
 pub extern "C" fn jabr_print_int(v: i64) {
     out(&v.to_string());
 }
+#[no_mangle]
 pub extern "C" fn jabr_print_float(v: f64) {
     out(&py_repr(v));
 }
+#[no_mangle]
 pub extern "C" fn jabr_print_bool(v: i8) {
     out(if v != 0 { "true" } else { "false" });
 }
+#[no_mangle]
 pub extern "C" fn jabr_print_none() {
     out("none");
 }
+#[no_mangle]
 pub extern "C" fn jabr_print_str(p: *const u8, n: i64) {
     let bytes = unsafe { std::slice::from_raw_parts(p, n as usize) };
     let _ = std::io::stdout().lock().write_all(bytes);
 }
 /// Print a string or list value (strings at the top level print without quotes).
+#[no_mangle]
 pub extern "C" fn jabr_print_val(bits: u64, d: i64) {
     let mut s = String::new();
     show_bits(bits, d, false, &mut s);
     out(&s);
 }
+#[no_mangle]
 pub extern "C" fn jabr_print_sep() {
     out(" ");
 }
+#[no_mangle]
 pub extern "C" fn jabr_print_end() {
     out("\n");
 }
@@ -983,19 +1044,24 @@ fn fail_index(msg: i64, i: i64, len: i64) -> ! {
     fail_with(msg, vec![i.to_string(), len.to_string()])
 }
 
+#[no_mangle]
 pub extern "C" fn jabr_fail(i: i64) {
     fail_with(i, vec![])
 }
+#[no_mangle]
 pub extern "C" fn jabr_fail_int(i: i64, v: i64) {
     fail_with(i, vec![v.to_string()])
 }
+#[no_mangle]
 pub extern "C" fn jabr_fail_float(i: i64, v: f64) {
     fail_with(i, vec![py_repr(v)])
 }
+#[no_mangle]
 pub extern "C" fn jabr_fail_bool(i: i64, v: i8) {
     fail_with(i, vec![if v != 0 { "true".into() } else { "false".into() }])
 }
 /// Show any value (by descriptor) in a message, the way the interpreter's short() does.
+#[no_mangle]
 pub extern "C" fn jabr_fail_val(i: i64, bits: u64, d: i64) {
     let mut s = String::new();
     show_bits(bits, d, true, &mut s);
@@ -1004,17 +1070,20 @@ pub extern "C" fn jabr_fail_val(i: i64, bits: u64, d: i64) {
     }
     fail_with(i, vec![s])
 }
+#[no_mangle]
 pub extern "C" fn jabr_fail_index(i: i64, idx: i64, len: i64) {
     fail_index(i, idx, len)
 }
 
 // ---------- math ----------
 
+#[no_mangle]
 pub extern "C" fn jabr_now() -> f64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
 }
 
 /// Python's float modulo: the result has the sign of the divisor.
+#[no_mangle]
 pub extern "C" fn jabr_fmod(a: f64, b: f64) -> f64 {
     let r = a % b;
     if r != 0.0 && ((r < 0.0) != (b < 0.0)) {
@@ -1024,11 +1093,13 @@ pub extern "C" fn jabr_fmod(a: f64, b: f64) -> f64 {
     }
 }
 
+#[no_mangle]
 pub extern "C" fn jabr_pow_float(a: f64, b: f64) -> f64 {
     a.powf(b)
 }
 
 /// int ** int with e >= 0; overflow is a runtime error (message id `msg`).
+#[no_mangle]
 pub extern "C" fn jabr_pow_int(b: i64, e: i64, msg: i64) -> i64 {
     let r = u32::try_from(e).ok().and_then(|e| b.checked_pow(e)).or(match b {
         0 | 1 => Some(b),
@@ -1156,5 +1227,122 @@ mod tests {
         ] {
             assert_eq!(py_repr(f), s);
         }
+    }
+}
+
+// ---------- starting a program ----------
+
+/// Run compiled code: on a thread with a large stack (for deep recursion), with the collector
+/// scanning that thread's stack. Used by `jabr run` (JIT) and by built executables.
+pub fn run_program(code: extern "C" fn()) {
+    let handle = std::thread::Builder::new()
+        .stack_size(1 << 30)
+        .spawn(move || {
+            // the collector scans this thread's stack from here down
+            let top = 0usize;
+            crate::gc::STACK_TOP.store(&top as *const usize as usize, std::sync::atomic::Ordering::Relaxed);
+            std::hint::black_box(&top);
+            code();
+            crate::gc::report();
+        })
+        .expect("start program thread");
+    let _ = handle.join();
+    let _ = std::io::stdout().flush();
+}
+
+/// Entry point of an executable built ahead of time: `main` in the program's object file calls
+/// this with the program's top-level function and its tables (see encode_tables).
+#[no_mangle]
+pub extern "C" fn jabr_rt_start(code: extern "C" fn(), tables: *const u8, len: usize) -> i32 {
+    let bytes = unsafe { std::slice::from_raw_parts(tables, len) };
+    let (messages, descs) = decode_tables(bytes);
+    let _ = MESSAGES.set(messages);
+    let _ = DESCS.set(descs);
+    run_program(code);
+    0
+}
+
+/// The runtime error messages and type descriptions, as bytes to embed in an object file.
+pub fn encode_tables(messages: &[String], descs: &[ObjDesc]) -> Vec<u8> {
+    fn num(out: &mut Vec<u8>, n: u64) {
+        out.extend_from_slice(&n.to_le_bytes());
+    }
+    fn text(out: &mut Vec<u8>, s: &str) {
+        num(out, s.len() as u64);
+        out.extend_from_slice(s.as_bytes());
+    }
+    let mut out = vec![];
+    num(&mut out, messages.len() as u64);
+    for m in messages {
+        text(&mut out, m);
+    }
+    num(&mut out, descs.len() as u64);
+    for d in descs {
+        text(&mut out, &d.name);
+        num(&mut out, d.style as u64);
+        num(&mut out, d.variants.len() as u64);
+        for (name, fields, field_descs) in &d.variants {
+            text(&mut out, name);
+            num(&mut out, fields.len() as u64);
+            for f in fields {
+                text(&mut out, f);
+            }
+            num(&mut out, field_descs.len() as u64);
+            for fd in field_descs {
+                num(&mut out, *fd as u64);
+            }
+        }
+    }
+    out
+}
+
+pub fn decode_tables(bytes: &[u8]) -> (Vec<String>, Vec<ObjDesc>) {
+    let mut at = 0usize;
+    fn take_text(bytes: &[u8], at: &mut usize) -> String {
+        let n = u64::from_le_bytes(bytes[*at..*at + 8].try_into().unwrap()) as usize;
+        *at += 8;
+        let s = String::from_utf8_lossy(&bytes[*at..*at + n]).into_owned();
+        *at += n;
+        s
+    }
+    fn take_num(bytes: &[u8], at: &mut usize) -> u64 {
+        let n = u64::from_le_bytes(bytes[*at..*at + 8].try_into().unwrap());
+        *at += 8;
+        n
+    }
+    let messages = (0..take_num(bytes, &mut at)).map(|_| take_text(bytes, &mut at)).collect();
+    let mut descs = vec![];
+    for _ in 0..take_num(bytes, &mut at) {
+        let name = take_text(bytes, &mut at);
+        let style = take_num(bytes, &mut at) as u8;
+        let mut variants = vec![];
+        for _ in 0..take_num(bytes, &mut at) {
+            let vname = take_text(bytes, &mut at);
+            let fields = (0..take_num(bytes, &mut at)).map(|_| take_text(bytes, &mut at)).collect();
+            let field_descs = (0..take_num(bytes, &mut at)).map(|_| take_num(bytes, &mut at) as i64).collect();
+            variants.push((vname, fields, field_descs));
+        }
+        descs.push(ObjDesc { name, style, variants });
+    }
+    (messages, descs)
+}
+
+#[cfg(test)]
+mod table_tests {
+    use super::*;
+
+    #[test]
+    fn tables_round_trip() {
+        let messages = vec!["index \u{1} is out of range".to_string(), String::new(), "é ✓".to_string()];
+        let descs = vec![
+            ObjDesc { name: "Shape".into(), style: 0, variants: vec![("Circle".into(), vec!["r".into()], vec![2]), ("Dot".into(), vec![], vec![])] },
+            ObjDesc { name: String::new(), style: 3, variants: vec![(String::new(), vec![], vec![4, -1, 1 << 40])] },
+        ];
+        let (m2, d2) = decode_tables(&encode_tables(&messages, &descs));
+        assert_eq!(m2, messages);
+        assert_eq!(d2.len(), 2);
+        assert_eq!(d2[0].name, "Shape");
+        assert_eq!(d2[0].variants, descs[0].variants);
+        assert_eq!((d2[1].style, &d2[1].variants), (3, &descs[1].variants));
     }
 }

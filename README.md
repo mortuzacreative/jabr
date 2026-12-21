@@ -25,7 +25,7 @@ Without the launcher: `python -m jabr run FILE` from this folder.
 | Command | What it does |
 |---|---|
 | `jabr run FILE` | Runs top-level code, then `main()` if it exists |
-| `jabr test FILE` | Runs the file's `test` blocks |
+| `jabr test FILE` | Runs the file's `test` blocks, then tests contracts with random inputs |
 | `jabr check FILE` | Type-checks and proves contracts, without running |
 | `jabr prove FILE` | Lists every contract as proven, failing, or left to runtime |
 | `--json` | Errors and test results as JSON, for editors and AI agents |
@@ -43,7 +43,7 @@ cargo build --release
 .\target\release\jabr.exe run ..\examples\fib.jabr
 ```
 
-**Standalone executables:** `jabr build app.jabr` writes `app.exe`, a single file that runs on any Windows machine with nothing installed (no Python, no Jabr). It checks and compiles the program at build time, so every error shows up then. The file is the native runtime (about 9.7 MB) with the program embedded. It compiles the program to machine code when it starts, which takes about 75 ms in total for a small program.
+**Standalone executables:** `jabr build app.jabr` writes `app.exe`, a single file that runs on any Windows machine with nothing installed (no Python, no Jabr). The program is compiled ahead of time: Cranelift writes its machine code to an object file, which is linked with the runtime library (`jabrc/rt`, built as `libjabr_rt.a`). The result is about 1 MB and starts in about 17 ms, including process start. Its speed matches `jabr run` (fib 31 ms, sieve 82 ms). Every error shows up at build time. The `.exe` doesn't contain the program's source, except the lines quoted in its runtime error messages. Building needs the Rust GNU toolchain on the build machine, for its linker; the `.exe` doesn't. `jabr build --embed` makes the older kind instead: the 10 MB toolchain with the source inside, compiled when it starts, which needs no linker.
 
 ```powershell
 .\target\release\jabr.exe build ..\examples\shapes.jabr -o shapes.exe
@@ -123,6 +123,19 @@ contracts.jabr:16:55: error[E0301]: requires failed for fn withdraw: amt <= acct
 
 A proven `ensures` is no longer checked at runtime. Contracts the prover can't decide (strings, lists, floats, loops) stay as runtime checks. Without Z3, everything is checked at runtime as before.
 
+## Contract tests with random inputs
+
+`jabr test` also tests every contract the prover couldn't settle. It calls each pure function (one with no `uses`) that has an `ensures` or a refinement-typed result with 100 random inputs. The inputs are built from the parameter types: records, sum types, lists, maps, optionals and refinement types too. Inputs that break `requires` are skipped. The test fails if an `ensures` is false, if the result doesn't fit the return type, or if the call fails another way, such as integer overflow. The failing input is shrunk to a small one before it's shown. The first run found a real bug in `examples/orders.jabr`: nothing stopped prices from being negative, so `ensures result >= 0.0` could fail.
+
+```
+FAIL  contracts of fn total  (examples/orders.jabr:6)
+      examples/orders.jabr:7:18: error[E0302]: ensures failed for fn total: result >= 0.0
+        input: o = Order(id: 0, items: [Item(name: "", price: -0.01, qty: 1)], paid: false)
+        result: -0.01
+```
+
+With prices typed as `type Price = float where it >= 0.0`, it passes: `PASS  contracts of fn total (100 random inputs)`. Inputs are random but repeatable (the sequence depends only on the function's name). A call that takes more than 0.1 s, or recurses deeper than the interpreter allows, is skipped, and later inputs are kept smaller. Functions with function-typed, `any` or `bytes` parameters aren't tested.
+
 Example of errors found before running:
 
 ```
@@ -143,11 +156,13 @@ demo.jabr:13:36: error[E0401]: return value of fn labels: expected [str], got [i
 | `jabr/checker.py` | Static effect checks |
 | `jabr/typecheck.py` | Static type checker: inference, exhaustive match, none checks |
 | `jabr/prove.py` | Contract proofs with Z3 |
+| `jabr/props.py` | Contract tests with random inputs (run by `jabr test`) |
 | `jabr/interp.py` | Evaluator with type, contract and effect checks |
 | `jabr/stdlib.py` | Built-in functions |
 | `examples/` | Example programs, each with tests |
 | `tests/` | Interpreter test suite: `python -m unittest discover tests` |
-| `jabrc/` | Native toolchain in Rust: `jabr check`, and `jabr run` via Cranelift |
+| `jabrc/` | Native toolchain in Rust: `jabr check`, `jabr run` via Cranelift, and `jabr build` |
+| `jabrc/rt/` | Runtime of native programs (values, builtins, garbage collector), also built as `libjabr_rt.a` |
 | `tests/compare_native.py` | Checks the native and Python checkers agree |
 | `tests/compare_native_run.py`, `tests/native/` | Checks native code and the interpreter give the same results |
 | `bench/` | Speed benchmarks of other languages |

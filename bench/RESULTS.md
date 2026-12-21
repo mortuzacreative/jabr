@@ -23,6 +23,10 @@ Machine: Windows 11, 16 logical cores. Median of 3 runs, in milliseconds. Lower 
 - Memory (2026-12-21): `bench\churn.jabr` allocates 411 MB of short-lived strings and lists in total.
   Native peak memory: 1,109 MB with the garbage collector off (`JABR_GC_OFF=1`), 222 MB with it on.
   Timings on this machine varied by up to 50% between identical runs during this session.
+- Built executables (2026-12-21): `jabr build bench\fib.jabr` compiles ahead of time to a 1 MB `.exe` with the same
+  speed as `jabr run` (fib 31 ms, sieve 82 ms). Functions are aligned to 64 bytes; without that, the built sieve
+  took 100 ms against 82 ms under the JIT, because of where a hot loop happened to sit in memory.
+  `examples\shapes.jabr` built takes 17 ms from process start to exit (31 ms with `--embed`, which compiles at start).
 - JIT languages were warmed up before timing; Python has no JIT.
 - C, C++, Rust and Go were not measured: no compiler for them is installed on this machine.
 

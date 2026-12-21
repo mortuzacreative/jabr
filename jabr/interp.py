@@ -3,6 +3,7 @@
 import difflib
 import os
 import sys
+import time
 
 from .checker import check_module
 from .errors import JabrError
@@ -52,6 +53,10 @@ HINTS = {
 class ReturnSig(Exception):
     def __init__(self, value):
         self.value = value
+
+
+class TimeoutSig(Exception):
+    """Raised when Interp.deadline passes (used by property tests to skip slow inputs)."""
 
 
 class PropagateSig(Exception):
@@ -138,6 +143,7 @@ class Interp:
         self.ctor_names = {"Ok", "Err"}
         self.globals = Env()
         self.prelude_types = {}
+        self.deadline = None  # time.monotonic() value after which calls and loops stop
         self._disp = {}
         from . import stdlib
         stdlib.install(self)
@@ -746,6 +752,8 @@ class Interp:
                 raise err_at(n.cond, f"a while condition must be a bool, got {kind(c)}", "E0407")
             if not c:
                 return None
+            if self.deadline is not None and time.monotonic() > self.deadline:
+                raise TimeoutSig()
             self.eval(n.body, env)
 
     def ev_Return(self, n, env):
@@ -833,6 +841,8 @@ class Interp:
         env = Env(m.env)
         for p, v in zip(d.params, vals):
             env.vars[p.name] = self.check(v, p.type, m, f"argument '{p.name}' of {d.name}", node)
+        if self.deadline is not None and time.monotonic() > self.deadline:
+            raise TimeoutSig()
         if self.depth >= MAX_DEPTH:
             raise err_at(node, f"stack overflow: more than {MAX_DEPTH} nested calls (in fn {d.name})", "E0711",
                          fix="check that the recursion reaches its base case")

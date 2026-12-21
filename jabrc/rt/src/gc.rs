@@ -20,6 +20,7 @@ use std::cell::RefCell;
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 
 /// Set to 1 when a collection is due; compiled code checks it at every safe point.
+#[export_name = "jabr_gc_flag"]
 pub static GC_FLAG: AtomicI64 = AtomicI64::new(0);
 
 /// Address near the top of the program thread's stack (set when the program starts).
@@ -77,6 +78,7 @@ pub fn register(p: i64, kind: Kind, bytes: usize) {
 }
 
 /// Called from a safe point in compiled code when GC_FLAG is set.
+#[no_mangle]
 pub extern "C" fn jabr_gc_poll() {
     GC_FLAG.store(0, Ordering::Relaxed);
     collect_with_registers();

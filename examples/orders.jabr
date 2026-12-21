@@ -1,6 +1,7 @@
 # The full example from SPEC.md section 17 (without the network call).
 type Pos = int where it > 0
-type Item = {name: str, price: float, qty: Pos}
+type Price = float where it >= 0.0
+type Item = {name: str, price: Price, qty: Pos}
 type Order = {id: int, items: [Item], paid: bool}
 
 fn total(o: Order) -> float

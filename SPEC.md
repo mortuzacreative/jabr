@@ -210,6 +210,8 @@ Contracts are checked in three tiers, strongest first:
 
 Tier 1 is implemented (`jabr/prove.py`, `jabr prove FILE`). It reasons about `int` and `bool` values, records of them, arithmetic, comparisons, `and`/`or`/`not`, `if`, `with`, `let`, early-`return` guards, and `abs`/`min`/`max`. A call's result is assumed to satisfy the callee's `ensures`, so proofs work function by function. Floats are left to runtime, because Z3's real numbers don't round like machine floats. A counterexample inside a loop, `match` arm or lambda is not reported as an error, since a condition the prover can't see might rule it out; those contracts stay at runtime.
 
+Tier 2 is implemented too (`jabr/props.py`, run by `jabr test`). Each pure function with an `ensures` the prover didn't prove, or with a refinement-typed result, gets 100 random inputs built from its parameter types. Inputs that break `requires` are skipped. A false `ensures`, a result that doesn't fit the return type, or any other runtime error (overflow, division by zero, a callee's `requires`) fails the test. The input is then shrunk and reported with the error.
+
 ---
 
 ## 11. Tests
@@ -314,8 +316,8 @@ source ──► lexer ──► parser ──► AST ──► name resolution
 | 0 | **Token benchmark:** 10 programs in Python vs Jabr, counted with a real tokenizer. Go/no-go. — **Run:** Jabr used 6% fewer tokens, then 11% after adding `count_by`, `is_digits` and descending sorts (target was 20–40%). Against Python with the same safety checks, Jabr uses **21% fewer tokens**. See `bench/tokens/ANALYSIS.md`. |
 | 1 | Lexer, parser, interpreter, `jabr run` — **done** as a Python reference interpreter (`jabr/`). Includes runtime type, contract and refinement checks, static effect checks, `jabr test`, and `--json` errors. |
 | 2 | Type inference, effects, `jabr check --json` — **done** (`jabr/typecheck.py`): local type inference with unification, exhaustive `match`, and optional/none checks, all before running. |
-| 3 | Contracts with Z3 + generated property tests — **Z3 proofs done** (`jabr prove`); generated property tests not started. |
-| 4 | Cranelift native backend — **started:** the Rust front end (`jabrc/`: lexer, parser, type checker, effects, modules) runs `jabr check` natively, with results identical to the Python version on 89 programs. **Cranelift JIT code generation started:** `jabr run` compiles int/float/bool/str and lists, functions, loops, contracts and inlined pipelines to machine code; fib(32) runs in about 31 ms and a 10M sieve in about 85 ms (bool lists use a byte per item; list checks are hoisted out of loops that allocate nothing). Records, tuples, sum types, `match`, optionals, results and maps are native too; every example and benchmark program runs natively. Memory is reclaimed by a conservative garbage collector, and `jabr build` writes self-contained executables (runtime plus embedded program). Next: property-based tests for contracts, then ahead-of-time object files. |
+| 3 | Contracts with Z3 + generated property tests — **done:** Z3 proofs (`jabr prove`), and random-input contract tests with shrinking in `jabr test` (`jabr/props.py`). |
+| 4 | Cranelift native backend — **started:** the Rust front end (`jabrc/`: lexer, parser, type checker, effects, modules) runs `jabr check` natively, with results identical to the Python version on 89 programs. **Cranelift JIT code generation started:** `jabr run` compiles int/float/bool/str and lists, functions, loops, contracts and inlined pipelines to machine code; fib(32) runs in about 31 ms and a 10M sieve in about 85 ms (bool lists use a byte per item; list checks are hoisted out of loops that allocate nothing). Records, tuples, sum types, `match`, optionals, results and maps are native too; every example and benchmark program runs natively. Memory is reclaimed by a conservative garbage collector. `jabr build` compiles ahead of time: Cranelift writes an object file, linked with the runtime library into a 1 MB executable that starts in about 17 ms. Next: modules and stored lambdas in native code, then `jabr test` natively. |
 | 5 | LSP, formatter (`jabr fmt`, one canonical style), package manager |
 | 6 | LLVM release backend, WebAssembly target |
 
@@ -326,7 +328,8 @@ source ──► lexer ──► parser ──► AST ──► name resolution
 ```
 use std.http
 
-type Item = {name: str, price: float, qty: Pos}
+type Price = float where it >= 0.0
+type Item = {name: str, price: Price, qty: Pos}
 type Order = {id: int, items: [Item], paid: bool}
 
 fn total(o: Order) -> float

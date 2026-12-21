@@ -1,0 +1,12 @@
+[package]
+name = "jabr_rt"
+version = "0.1.0"
+edition = "2021"
+description = "Runtime for native Jabr programs: values, builtins and the garbage collector"
+license = "MIT"
+
+[lib]
+path = "src/lib.rs"
+# rlib: linked into the jabr toolchain (for `jabr run`); staticlib: linked into
+# executables that `jabr build` compiles ahead of time.
+crate-type = ["rlib", "staticlib"]

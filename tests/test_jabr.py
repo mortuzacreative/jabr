@@ -620,5 +620,70 @@ class Cli(unittest.TestCase):
             self.assertIn("E0711", r.stderr)
 
 
+
+class Props(unittest.TestCase):
+    """`jabr test` checks contracts with random inputs (jabr/props.py)."""
+
+    def run_test(self, src):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "t.jabr")
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(src)
+            r = cli("test", path, "--json")
+            return json.loads(r.stdout)
+
+    def test_broken_ensures_gives_a_shrunk_counterexample(self):
+        data = self.run_test(
+            "type Shape = Circle(r: float) | Rect(w: float, h: float)\n"
+            "fn area(s: Shape) -> float\n"
+            "  ensures result >= 0.0\n"
+            "  = match s\n"
+            "    Circle(r) -> 3.14 * r * r\n"
+            "    Rect(w, h) -> w * h\n")
+        self.assertEqual(data["failed"], 1)
+        e = data["tests"][0]["error"]
+        self.assertEqual(e["code"], "E0302")
+        self.assertEqual(e["input"], {"s": "Rect(w: 1.0, h: -1.0)"})
+        self.assertEqual(e["result"], "-1.0")
+
+    def test_crash_on_an_allowed_input_fails(self):
+        data = self.run_test("fn per(total: int, n: int) -> int\n  ensures result <= total\n  = total % n\n")
+        e = data["tests"][0]["error"]
+        self.assertEqual((e["code"], e["input"]), ("E0707", {"total": "0", "n": "0"}))
+
+    def test_requires_rules_inputs_out(self):
+        data = self.run_test(
+            "fn rem(a: int, b: int) -> int\n"
+            "  requires b != 0\n"
+            "  ensures abs(result) < abs(b)\n"
+            "  = a % b\n")
+        self.assertEqual(data["failed"], 0, data)
+
+    def test_refined_return_type_is_checked(self):
+        data = self.run_test(
+            "type Name = str where len(it) > 0\n"
+            "fn shout(s: Name) -> Name = s.upper\n"
+            "fn tidy(s: str) -> Name = s.trim\n")
+        names = [t["name"] for t in data["tests"]]
+        self.assertTrue(names[0].startswith("contracts of fn shout ("), names)
+        self.assertEqual(data["tests"][1]["error"]["input"], {"s": '""'})
+        self.assertEqual(data["failed"], 1)
+
+    def test_effects_and_function_parameters_are_skipped(self):
+        data = self.run_test(
+            "fn shout(s: str) -> str uses io\n  ensures len(result) >= len(s)\n  = s.upper\n"
+            "fn twice(f: int -> int, x: int) -> int\n  ensures result != 7\n  = f(f(x))\n")
+        self.assertEqual(data["tests"], [])
+
+    def test_runs_are_repeatable(self):
+        src = "fn avg(xs: [float]) -> float\n  ensures result <= 100.0\n  = (xs | sum) / 2.0\n"
+        a, b = self.run_test(src), self.run_test(src)
+        for data in (a, b):
+            for t in data["tests"]:
+                t.get("error", {}).pop("file", None)  # each run has its own temp folder
+        self.assertEqual(a, b)
+        self.assertEqual(a["failed"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()

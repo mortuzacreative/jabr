@@ -17,7 +17,9 @@ use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{types, AbiParam, BlockArg, FuncRef, InstBuilder, MemFlags, Signature, TrapCode, Type, Value};
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
+use cranelift_codegen::isa::OwnedTargetIsa;
 use cranelift_jit::{JITBuilder, JITModule};
+use cranelift_object::{ObjectBuilder, ObjectModule};
 use cranelift_module::{default_libcall_names, DataDescription, DataId, FuncId, Linkage, Module};
 
 use crate::ast::*;
@@ -144,10 +146,10 @@ struct FnInfo {
     def: Rc<FnDef>,
 }
 
-struct Cx<'p> {
+struct Cx<'p, M: Module> {
     p: &'p Program,
     mid: usize,
-    module: JITModule,
+    module: M,
     fns: HashMap<String, Rc<FnInfo>>,
     rt: HashMap<&'static str, FuncId>,
     depth: DataId,
@@ -160,7 +162,7 @@ struct Cx<'p> {
     desc_index: HashMap<String, usize>,
 }
 
-impl<'p> Cx<'p> {
+impl<'p, M: Module> Cx<'p, M> {
     /// Type descriptor passed to the runtime: low 3 bits = kind, the rest says more.
     fn desc(&mut self, t: &NT) -> i64 {
         match t {
@@ -418,8 +420,8 @@ fn range_call(e: &Expr) -> Option<&[Expr]> {
     }
 }
 
-struct Gen<'a, 'p> {
-    cx: &'a mut Cx<'p>,
+struct Gen<'a, 'p, M: Module> {
+    cx: &'a mut Cx<'p, M>,
     b: FunctionBuilder<'a>,
     scopes: Vec<HashMap<String, (Variable, NT, bool)>>,
     info: Option<Rc<FnInfo>>,
@@ -430,7 +432,7 @@ struct Gen<'a, 'p> {
     hoisted: HashMap<String, (Value, Value, NT)>,
 }
 
-impl<'a, 'p> Gen<'a, 'p> {
+impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
     fn unsupported<X>(&mut self, line: usize, col: usize, what: &str) -> R<X> {
         self.cx.errors.push(
             JabrError::new(format!("the native backend doesn't support {} yet", what), line, col, "E0801")
@@ -796,7 +798,7 @@ impl<'a, 'p> Gen<'a, 'p> {
                 } else if let Some((_, t, _)) = self.lookup(n) {
                     t
                 } else if let Some((ti, _)) = self.cx.ctor(n) {
-                    if Cx::is_record(&ti) {
+                    if Cx::<M>::is_record(&ti) {
                         return self.unsupported(e.line, e.col, "using a constructor as a value");
                     }
                     NT::Sum(ti)
@@ -939,7 +941,7 @@ impl<'a, 'p> Gen<'a, 'p> {
             return Ok(info.ret.clone());
         }
         if let Some((ti, _)) = self.cx.ctor(name) {
-            return Ok(if Cx::is_record(&ti) { NT::Rec(ti) } else { NT::Sum(ti) });
+            return Ok(if Cx::<M>::is_record(&ti) { NT::Rec(ti) } else { NT::Sum(ti) });
         }
         if PIPELINE.contains(&name) {
             // the function argument's result type depends on the list's item type
@@ -1205,7 +1207,7 @@ impl<'a, 'p> Gen<'a, 'p> {
                 Some((var, t, _)) => Ok((Some(self.b.use_var(var)), t)),
                 None if self.cx.ctor(n).is_some() => {
                     let (ti, vidx) = self.cx.ctor(n).unwrap();
-                    if Cx::is_record(&ti) {
+                    if Cx::<M>::is_record(&ti) {
                         return self.unsupported(e.line, e.col, "using a constructor as a value");
                     }
                     let n_slots = self.cx.slots(&ti);
@@ -1535,7 +1537,7 @@ impl<'a, 'p> Gen<'a, 'p> {
                 let Some(fields) = self.cx.variant_fields(&ti, vidx) else {
                     return self.unsupported(pat.line, pat.col, "a type with these field types");
                 };
-                if !Cx::is_record(&ti) {
+                if !Cx::<M>::is_record(&ti) {
                     let tag = self.b.ins().load(types::I64, MemFlags::trusted(), v, 0);
                     let ok = self.b.ins().icmp_imm(IntCC::Equal, tag, vidx as i64);
                     let inner = self.b.create_block();
@@ -2635,7 +2637,7 @@ impl<'a, 'p> Gen<'a, 'p> {
         for (i, (v, (_, ft, _))) in vals.iter().zip(fields.iter()).enumerate() {
             self.obj_set(o, i, *v, ft);
         }
-        Ok((Some(o), if Cx::is_record(ti) { NT::Rec(ti.clone()) } else { NT::Sum(ti.clone()) }))
+        Ok((Some(o), if Cx::<M>::is_record(ti) { NT::Rec(ti.clone()) } else { NT::Sum(ti.clone()) }))
     }
 
     fn check_refines(&mut self, refines: &[Refine], v: Value, t: &NT, what: &str, line: usize, col: usize) -> R<()> {
@@ -3417,7 +3419,7 @@ pub struct Native {
     descs: Vec<rt::ObjDesc>,
 }
 
-fn signature(module: &JITModule, params: &[NT], ret: &NT) -> Signature {
+fn signature(module: &impl Module, params: &[NT], ret: &NT) -> Signature {
     let mut sig = module.make_signature();
     for p in params {
         sig.params.push(AbiParam::new(clif(p)));
@@ -3429,23 +3431,90 @@ fn signature(module: &JITModule, params: &[NT], ret: &NT) -> Signature {
 }
 
 /// Compile the main module to machine code. Returns every reason it can't be compiled natively.
-pub fn compile(p: &Program, mid: usize) -> Result<Native, Vec<JabrError>> {
-    let m = &p.modules[mid];
+/// Machine code for this CPU.
+fn host_isa() -> OwnedTargetIsa {
     let mut flags = settings::builder();
     flags.set("use_colocated_libcalls", "false").unwrap();
     flags.set("is_pic", "false").unwrap();
     flags.set("opt_level", "speed").unwrap();
-    let isa = cranelift_native::builder()
+    flags.set("log2_min_function_alignment", "6").unwrap(); // 64-byte aligned functions: steadier timings
+    cranelift_native::builder()
         .expect("this CPU is supported by Cranelift")
         .finish(settings::Flags::new(flags))
-        .expect("valid Cranelift settings");
-    let mut jb = JITBuilder::with_isa(isa, default_libcall_names());
-    let table = rt::functions();
-    for (name, ptr, _, _) in &table {
+        .expect("valid Cranelift settings")
+}
+
+/// Compile a program to machine code in memory, for `jabr run`.
+pub fn compile(p: &Program, mid: usize) -> Result<Native, Vec<JabrError>> {
+    let mut jb = JITBuilder::with_isa(host_isa(), default_libcall_names());
+    for (name, ptr, _, _) in &rt::functions() {
         jb.symbol(*name, *ptr);
     }
     jb.symbol("jabr_gc_flag", crate::gc::GC_FLAG.as_ptr() as *const u8);
-    let mut module = JITModule::new(jb);
+    let g = generate(p, mid, JITModule::new(jb))?;
+    let mut module = g.module;
+    module.finalize_definitions().expect("finalize native code");
+    Ok(Native { module, main: g.main, messages: g.messages, descs: g.descs })
+}
+
+/// Compile a program ahead of time to an object file, for `jabr build`. The object defines
+/// `main`, which hands the program and its tables (error messages, type descriptions) to
+/// `jabr_rt_start` in the runtime library; the linker resolves runtime functions by name.
+pub fn compile_object(p: &Program, mid: usize) -> Result<Vec<u8>, Vec<JabrError>> {
+    let builder = ObjectBuilder::new(host_isa(), "jabr_program", default_libcall_names()).expect("object builder");
+    let g = generate(p, mid, ObjectModule::new(builder))?;
+    let mut module = g.module;
+    let tables = rt::encode_tables(&g.messages, &g.descs);
+    let tables_len = tables.len() as i64;
+    let tables_id = module.declare_data("jabr_tables", Linkage::Local, false, false).expect("declare tables");
+    let mut dd = DataDescription::new();
+    dd.define(tables.into_boxed_slice());
+    module.define_data(tables_id, &dd).expect("define tables");
+
+    let mut start_sig = module.make_signature();
+    start_sig.params.extend([AbiParam::new(types::I64), AbiParam::new(types::I64), AbiParam::new(types::I64)]);
+    start_sig.returns.push(AbiParam::new(types::I32));
+    let start = module.declare_function("jabr_rt_start", Linkage::Import, &start_sig).expect("declare start");
+    let mut main_sig = module.make_signature();
+    main_sig.params.extend([AbiParam::new(types::I32), AbiParam::new(types::I64)]);
+    main_sig.returns.push(AbiParam::new(types::I32));
+    let main = module.declare_function("main", Linkage::Export, &main_sig).expect("declare main");
+
+    let mut ctx = module.make_context();
+    ctx.func.signature = main_sig;
+    let mut fctx = FunctionBuilderContext::new();
+    {
+        let mut b = FunctionBuilder::new(&mut ctx.func, &mut fctx);
+        let entry = b.create_block();
+        b.append_block_params_for_function_params(entry);
+        b.switch_to_block(entry);
+        let start_ref = module.declare_func_in_func(start, b.func);
+        let prog_ref = module.declare_func_in_func(g.main, b.func);
+        let tables_gv = module.declare_data_in_func(tables_id, b.func);
+        let prog = b.ins().func_addr(types::I64, prog_ref);
+        let tables_addr = b.ins().global_value(types::I64, tables_gv);
+        let len = b.ins().iconst(types::I64, tables_len);
+        let call = b.ins().call(start_ref, &[prog, tables_addr, len]);
+        let code = b.inst_results(call)[0];
+        b.ins().return_(&[code]);
+        b.seal_all_blocks();
+        b.finalize();
+    }
+    module.define_function(main, &mut ctx).expect("define main");
+    Ok(module.finish().emit().expect("write object file"))
+}
+
+/// The output of code generation, before it's finalized in memory or written to a file.
+struct Generated<M: Module> {
+    module: M,
+    main: FuncId,
+    messages: Vec<String>,
+    descs: Vec<rt::ObjDesc>,
+}
+
+fn generate<M: Module>(p: &Program, mid: usize, mut module: M) -> Result<Generated<M>, Vec<JabrError>> {
+    let m = &p.modules[mid];
+    let table = rt::functions();
     let machine = |a: &rt::A| match a {
         rt::A::I => types::I64,
         rt::A::F => types::F64,
@@ -3680,31 +3749,17 @@ pub fn compile(p: &Program, mid: usize) -> Result<Native, Vec<JabrError>> {
         let file = cx.file.clone();
         return Err(with_file(cx.errors, &file));
     }
-    cx.module.finalize_definitions().expect("finalize native code");
-    Ok(Native { module: cx.module, main: main_id, messages: cx.messages, descs: cx.descs })
+    Ok(Generated { module: cx.module, main: main_id, messages: cx.messages, descs: cx.descs })
 }
 
 impl Native {
-    /// Run the compiled program on a thread with a large stack (for deep recursion).
+    /// Run the compiled program (on a thread with a large stack, for deep recursion).
     pub fn run(mut self) {
-        let _ = rt::MESSAGES.set(self.messages.clone());
+        let _ = rt::MESSAGES.set(std::mem::take(&mut self.messages));
         let _ = rt::DESCS.set(std::mem::take(&mut self.descs));
-        let code = self.module.get_finalized_function(self.main) as usize;
-        let handle = std::thread::Builder::new()
-            .stack_size(1 << 30)
-            .spawn(move || {
-                // the collector scans this thread's stack from here down
-                let top = 0usize;
-                crate::gc::STACK_TOP.store(&top as *const usize as usize, std::sync::atomic::Ordering::Relaxed);
-                std::hint::black_box(&top);
-                let f: extern "C" fn() = unsafe { std::mem::transmute(code as *const u8) };
-                f();
-                crate::gc::report();
-            })
-            .expect("start program thread");
-        let _ = handle.join();
-        use std::io::Write;
-        let _ = std::io::stdout().flush();
+        let code = self.module.get_finalized_function(self.main);
+        let f: extern "C" fn() = unsafe { std::mem::transmute(code) };
+        rt::run_program(f);
         drop(self.module);
     }
 }
