@@ -1,0 +1,6 @@
+fn check(x: int) -> int
+  assert(x < 10, "x must stay below 10")
+  x
+
+print(check(3))
+print(check(12))

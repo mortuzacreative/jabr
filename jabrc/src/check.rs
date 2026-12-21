@@ -631,7 +631,7 @@ impl<'p> Checker<'p> {
 
         for item in &items {
             if let Item::Type(d) = item {
-                if let TypeDefKind::Alias(base, Some(refine)) = &d.kind {
+                if let TypeDefKind::Alias(base, Some((refine, _))) = &d.kind {
                     let sc = Scope::new(Some(&mod_scope));
                     let bt = self.ty(base, Some(self.mid));
                     sc.set("it", bt, false);
@@ -673,7 +673,7 @@ impl<'p> Checker<'p> {
         }
         self.ret = Some(ft.ret.clone());
         self.fn_name = Some(d.name.clone());
-        for e in &d.requires {
+        for (e, _) in &d.requires {
             self.check_bool(e, &sc, "requires", "E0304");
         }
         if !d.ensures.is_empty() {
@@ -681,7 +681,7 @@ impl<'p> Checker<'p> {
             let r = self.prune(&ft.ret);
             let rt = if let Ty::Res(ok, _) = r { *ok } else { r };
             rsc.set("result", rt, false);
-            for e in &d.ensures {
+            for (e, _) in &d.ensures {
                 self.check_bool(e, &rsc, "ensures", "E0304");
             }
         }

@@ -1,0 +1,17 @@
+# Contracts and refinement types, checked at runtime natively.
+type Pos = int where it > 0
+type Percent = float where 0.0 <= it and it <= 100.0
+
+fn withdraw(balance: int, amt: Pos) -> int
+  requires amt <= balance
+  ensures result == balance - amt
+  = balance - amt
+
+fn clamp(x: int) -> int
+  ensures 0 <= result and result <= 100
+  = max(0, min(x, 100))
+
+fn scale(p: Percent) -> float = p / 100.0
+
+fn main() uses io
+  print(withdraw(100, 30), clamp(250), clamp(-4), scale(42.5))

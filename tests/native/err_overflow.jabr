@@ -1,0 +1,6 @@
+fn grow(x: int) -> int = x * 1000
+
+var n = 7
+for _ in range(10)
+  n = grow(n)
+  print(n)

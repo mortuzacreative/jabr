@@ -1,0 +1,8 @@
+type Pos = int where it > 0
+
+fn half(n: Pos) -> int = div(n, 2)
+
+fn step(x: int) -> int = half(x - 5)
+
+print(step(9))
+print(step(3))

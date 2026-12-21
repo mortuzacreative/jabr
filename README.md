@@ -30,19 +30,24 @@ Without the launcher: `python -m jabr run FILE` from this folder.
 | `jabr prove FILE` | Lists every contract as proven, failing, or left to runtime |
 | `--json` | Errors and test results as JSON, for editors and AI agents |
 
-## Native checker (no Python needed)
+## Native toolchain (no Python needed)
 
-`jabrc/` is the start of the native Jabr toolchain, written in Rust with no third-party libraries. It already does `jabr check`: the full lexer, parser, type checker, effect checks and module loading. It's about 10× faster than the Python checker.
+`jabrc/` is the native Jabr toolchain, written in Rust. It does two things:
+
+- **`jabr check`**: the full lexer, parser, type checker, effect checks and module loading, with no third-party libraries. It gives **exactly the same errors** as the Python version on every example, benchmark and test program (89 programs, 41 with errors; see `python tests/compare_native.py`). It's about 10× faster than the Python checker.
+- **`jabr run`**: compiles the program to machine code with [Cranelift](https://cranelift.dev) and runs it. Recursive fib(32) takes 38 ms, in the same range as Node.js, and about 1,600× faster than the Python interpreter. Every safety check stays on: 64-bit overflow, division by zero, `requires` / `ensures`, refinement types and stack overflow.
 
 ```powershell
 cd jabrc
 cargo build --release
-.\target\release\jabr.exe check ..\examples\bank.jabr
+.\target\release\jabr.exe run ..\examples\fib.jabr
 ```
 
-It gives **exactly the same errors** as the Python version on every example, benchmark and test program (89 programs, 41 with errors). Check that yourself with `python tests/compare_native.py`.
+Native code covers the numeric core of the language for now: `int`, `float` and `bool`, functions and recursion, `let` / `var`, `if`, `while`, `for x in range(...)`, `print` (with string interpolation), math builtins and contracts. Programs that use lists, records, strings as values, `match` or modules get a clear "not supported natively yet" error (E0801) and still run with `python -m jabr run`. `python tests/compare_native_run.py` checks that native code and the interpreter give the same output and the same errors.
 
-Not native yet: running programs, `jabr test` and contract proofs. Those still use `python -m jabr`. Native code generation (Cranelift) is the next phase.
+Building on Windows uses the Rust GNU toolchain (`stable-x86_64-pc-windows-gnu`). Cranelift is pinned to 0.125 because newer releases need `dlltool`, which that toolchain doesn't ship in usable form.
+
+Not native yet: lists, records and strings as values, `jabr test`, contract proofs (Z3), and standalone `.exe` output.
 
 ## A taste
 
@@ -133,8 +138,9 @@ demo.jabr:13:36: error[E0401]: return value of fn labels: expected [str], got [i
 | `jabr/stdlib.py` | Built-in functions |
 | `examples/` | Example programs, each with tests |
 | `tests/` | Interpreter test suite: `python -m unittest discover tests` |
-| `jabrc/` | Native front end in Rust (`jabr check`) |
+| `jabrc/` | Native toolchain in Rust: `jabr check`, and `jabr run` via Cranelift |
 | `tests/compare_native.py` | Checks the native and Python checkers agree |
+| `tests/compare_native_run.py`, `tests/native/` | Checks native code and the interpreter give the same results |
 | `bench/` | Speed benchmarks of other languages |
 
 ## License

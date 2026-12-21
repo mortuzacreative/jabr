@@ -1,0 +1,7 @@
+# Same benchmark as bench.py / bench.js / Bench.java: recursive fib(32), time in ms.
+fn fib(n: int) -> int =
+  if n < 2 then n else fib(n - 1) + fib(n - 2)
+
+let start = now()
+let r = fib(32)
+print("fib {r} {round((now() - start) * 1000.0)}")

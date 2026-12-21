@@ -171,8 +171,8 @@ pub struct FnDef {
     pub params: Vec<Param>,
     pub ret: Option<TypeExpr>,
     pub effects: Vec<String>,
-    pub requires: Vec<Expr>,
-    pub ensures: Vec<Expr>,
+    pub requires: Vec<(Expr, String)>,
+    pub ensures: Vec<(Expr, String)>,
     pub body: Expr,
     pub is_pub: bool,
     pub line: usize,
@@ -183,7 +183,7 @@ pub struct FnDef {
 pub enum TypeDefKind {
     Record(Vec<(String, TypeExpr)>),
     Sum(Vec<(String, Vec<(String, TypeExpr)>)>),
-    Alias(TypeExpr, Option<Expr>),
+    Alias(TypeExpr, Option<(Expr, String)>),
 }
 
 #[derive(Debug)]

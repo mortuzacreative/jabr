@@ -26,7 +26,7 @@ pub fn builtin_effects(name: &str) -> &'static [&'static str] {
 pub enum TiKind {
     Record(Vec<(String, TypeExpr)>),
     Sum(Vec<(String, Vec<(String, TypeExpr)>)>),
-    Alias(TypeExpr, Option<Expr>),
+    Alias(TypeExpr, Option<(Expr, String)>),
 }
 
 #[derive(Debug)]
@@ -341,7 +341,7 @@ pub fn check_effects(p: &Program, id: usize) -> Vec<JabrError> {
             );
         };
         d.body.walk(&mut visit);
-        for e in d.requires.iter().chain(d.ensures.iter()) {
+        for (e, _) in d.requires.iter().chain(d.ensures.iter()) {
             e.walk(&mut visit);
         }
     }

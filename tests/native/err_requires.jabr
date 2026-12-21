@@ -1,0 +1,8 @@
+fn withdraw(balance: int, amt: int) -> int
+  requires amt <= balance
+  = balance - amt
+
+fn pay_all(balance: int) -> int = withdraw(balance, balance + 1)
+
+print(withdraw(10, 3))
+print(pay_all(10))

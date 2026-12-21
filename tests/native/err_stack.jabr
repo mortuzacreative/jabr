@@ -1,0 +1,3 @@
+fn forever(n: int) -> int = forever(n + 1) + 1
+
+print(forever(0))

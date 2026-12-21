@@ -1,0 +1,11 @@
+# Arithmetic, number formatting and math builtins.
+print(1 + 2 * 3, 7 / 2, div(7, 2), div(-7, 2), 7 % 3, -7 % 3, 7 % -3, -2 * 3)
+print(7.5 % 2, -7.5 % 2, 2 == 2 or false)
+print(0.1 + 0.2, 1.0 / 3.0, 1e16, 1e15, 0.00001, 0.0001, 123456789.0, -2.5)
+print(1.5e300 * 10.0, 2880067194370816120.0)
+print(pow(2, 10), pow(2.0, 0.5), pow(3, 0), sqrt(16), sqrt(2.0))
+print(floor(2.7), ceil(2.1), floor(-2.5), round(2.5), round(3.5), round(-0.5), int(-2.7), float(3))
+print(abs(-5), abs(-2.5), min(3, 9), max(3.0, 9.5), min(-1.5, 2.0))
+let big = 9223372036854775807
+print(big, -big - 1)
+print(3 > 2, 2.5 <= 2, 1 == 1.0, 3 != 4)

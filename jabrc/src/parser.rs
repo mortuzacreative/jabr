@@ -13,13 +13,13 @@ const ASSIGN_OPS: [&str; 5] = ["=", "+=", "-=", "*=", "/="];
 
 pub fn parse_source(src: &str) -> R<Vec<Item>> {
     let toks = Lexer::new(src, 1, 1, false).tokenize()?;
-    Parser::new(toks).parse_module()
+    Parser::new(toks, src).parse_module()
 }
 
 /// Parse a type written as text, e.g. a builtin signature "([a], a -> b) -> [b]".
 pub fn parse_type_text(src: &str) -> R<TypeExpr> {
     let toks = Lexer::new(src, 1, 1, false).tokenize()?;
-    Parser::new(toks).parse_type()
+    Parser::new(toks, src).parse_type()
 }
 
 fn upper_first(s: &str) -> bool {
@@ -29,11 +29,19 @@ fn upper_first(s: &str) -> bool {
 pub struct Parser {
     t: Vec<Token>,
     i: usize,
+    src: Vec<char>,
 }
 
 impl Parser {
-    pub fn new(t: Vec<Token>) -> Self {
-        Parser { t, i: 0 }
+    pub fn new(t: Vec<Token>, src: &str) -> Self {
+        let src = src.replace("\r\n", "\n").replace('\r', "\n");
+        Parser { t, i: 0, src: src.chars().collect() }
+    }
+
+    /// Source text from a token's start to the end of the previous token (for contract messages).
+    fn text_from(&self, start: usize) -> String {
+        let end = self.prev().map_or(start, |t| t.end).max(start).min(self.src.len());
+        self.src[start.min(end)..end].iter().collect::<String>().trim().to_string()
     }
 
     // ---------- token helpers ----------
@@ -234,11 +242,13 @@ impl Parser {
             while self.at_kw("requires") || self.at_kw("ensures") {
                 let is_req = self.advance().is_kw("requires");
                 loop {
+                    let start = self.peek(0).pos;
                     let e = self.parse_expr()?;
+                    let text = self.text_from(start);
                     if is_req {
-                        requires.push(e);
+                        requires.push((e, text));
                     } else {
-                        ensures.push(e);
+                        ensures.push((e, text));
                     }
                     if !self.accept_op(",") {
                         break;
@@ -308,7 +318,13 @@ impl Parser {
             }
         }
         let base = self.parse_type()?;
-        let refine = if self.accept_kw("where") { Some(self.parse_expr()?) } else { None };
+        let refine = if self.accept_kw("where") {
+            let start = self.peek(0).pos;
+            let e = self.parse_expr()?;
+            Some((e, self.text_from(start)))
+        } else {
+            None
+        };
         Ok(mk(TypeDefKind::Alias(base, refine)))
     }
 
@@ -1034,7 +1050,7 @@ impl Parser {
                 RawPart::Text(t) => out.push(StrPart::Text(t.clone())),
                 RawPart::Code(src, line, col) => {
                     let toks = Lexer::new(src, *line, *col, true).tokenize()?;
-                    let mut sub = Parser::new(toks);
+                    let mut sub = Parser::new(toks, src);
                     let e = sub.parse_expr()?;
                     if !sub.at_eof() {
                         return Err(sub.err_here(

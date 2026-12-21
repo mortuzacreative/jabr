@@ -10,6 +10,11 @@ name = "jabr"
 path = "src/main.rs"
 
 [dependencies]
+cranelift-codegen = "0.125"
+cranelift-frontend = "0.125"
+cranelift-jit = "0.125"
+cranelift-module = "0.125"
+cranelift-native = "0.125"
 
 [profile.release]
 opt-level = 3

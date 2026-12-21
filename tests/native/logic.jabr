@@ -1,0 +1,15 @@
+# Booleans, short-circuit evaluation, if as an expression, dot calls and pipes.
+fn loud(x: bool) -> bool uses io
+  print("checked {x}")
+  x
+
+fn double(x: int) -> int = x * 2
+fn add(a: int, b: int) -> int = a + b
+
+let a = loud(false) and loud(true)
+let b = loud(true) or loud(false)
+print(a, b, not a)
+let level = if 5 > 3 then 1.5 else 2
+print(level)
+print(5.double, 3 | add 4, 10 | double | add 1)
+print(add(b: 1, a: 2))

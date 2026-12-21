@@ -1,0 +1,4 @@
+fn ratio(a: int, b: int) -> float = a / b
+
+print(ratio(1, 4))
+print(ratio(1, 0))
