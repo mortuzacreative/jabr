@@ -39,6 +39,7 @@ print(label(first([5])), label(none), safe_div(7, 2), safe_div(1, 0))
 let xs = [10, 20]
 print(first(xs), last(xs), get(xs, 1), get(xs, 5), get("abc", 0), first(xs) == 10, last(xs) == none)
 print(Ok(3) == Ok(3), parse("1") == Ok(1), unwrap_or(get(xs, 9), 0) + 1)
+
 match read_file("no_such_file.txt")
   Ok(text) -> print(text)
   Err(e) -> print("could not read: {e}")

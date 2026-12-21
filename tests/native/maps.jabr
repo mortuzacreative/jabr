@@ -19,8 +19,10 @@ print(ages, older, remove(older, "ada"), ages == {"bob": 25, "ada": 36})
 var m = ages
 m["ada"] = 37
 print(m, ages)
+
 for (name, age) in ages
   print(name, age)
+
 print(tally(["b", "a", "b", "c", "b"]))
 print(["ant", "bee", "ape"] | group_by (w -> w.chars | first))
 print([3, 1, 3, 3] | count_by, ["x", "yy", "zz"] | count_by .len)

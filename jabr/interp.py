@@ -23,7 +23,13 @@ from .values import (
 INT_MIN, INT_MAX = -(2 ** 63), 2 ** 63 - 1
 MAX_DEPTH = 3000
 PRIMITIVE_TYPES = {"int", "float", "bool", "str", "bytes", "none", "any"}
-PRELUDE = "pub type IoErr = NotFound(path: str) | Denied(path: str) | IoFailed(msg: str)\n"
+PRELUDE = (
+    "pub type IoErr = NotFound(path: str) | Denied(path: str) | IoFailed(msg: str)\n"
+    "pub type Json = JNull | JBool(value: bool) | JNum(value: float) | JStr(value: str)"
+    " | JList(items: [Json]) | JObj(fields: {str: Json})\n"
+    "pub type JsonErr = BadJson(msg: str, pos: int)\n"
+    "pub type HttpErr = HttpFailed(msg: str) | HttpStatus(code: int, body: str)\n"
+)
 
 # Names that AI models (and people) often reach for, with the Jabr way to say them.
 HINTS = {
@@ -144,6 +150,7 @@ class Interp:
         self.globals = Env()
         self.prelude_types = {}
         self.deadline = None  # time.monotonic() value after which calls and loops stop
+        self.program_args = []  # what args() gives: `jabr run FILE these words`
         self._disp = {}
         from . import stdlib
         stdlib.install(self)

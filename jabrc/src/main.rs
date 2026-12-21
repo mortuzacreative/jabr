@@ -10,6 +10,7 @@ mod check;
 mod codegen;
 mod embed;
 mod error;
+mod fmt;
 mod lexer;
 mod link;
 mod parser;
@@ -27,14 +28,16 @@ fn usage() -> String {
         "Jabr {} (native toolchain)\n\n\
          usage:\n  \
          jabr check FILE    parse and type-check a file without running it\n  \
-         jabr run FILE      compile to machine code and run\n  \
+         jabr run FILE [ARGS...]   compile to machine code and run; args() gives ARGS\n  \
          jabr build FILE [-o OUT.exe] [--embed]   write a self-contained executable\n  \
+         jabr test FILE     run the file's `test` blocks\n  \
+         jabr fmt FILE... [--check]   rewrite files in the canonical layout\n  \
          jabr version\n\n\
          options:\n  \
          --json             print errors as JSON (for tools and AI agents)\n  \
          --embed            build: embed the program and compile it when it starts,\n                     \
          instead of compiling it now (needs no linker)\n\n\
-         Testing and contract proofs: python -m jabr test|prove FILE\n",
+         Contract proofs, and contract tests with random inputs: python -m jabr prove|test FILE\n",
         VERSION
     )
 }
@@ -54,6 +57,7 @@ fn report(errors: &[JabrError], p: &Program, json: bool) {
 fn main() {
     // an executable made by `jabr build` runs its embedded program
     if let Some((name, src)) = embed::embedded() {
+        let _ = rt::PROGRAM_ARGS.set(std::env::args().skip(1).collect());
         std::process::exit(run_source(&src, &name, false));
     }
     let mut args: Vec<String> = std::env::args().skip(1).collect();
@@ -71,12 +75,17 @@ fn main() {
             0
         }
         Some("check") if args.len() == 2 => check(&args[1], json),
-        Some("run") if args.len() == 2 => run(&args[1], json),
+        Some("fmt") if args.len() >= 2 => format_files(&args[1..], json),
+        Some("run") if args.len() >= 2 => {
+            let _ = rt::PROGRAM_ARGS.set(args[2..].to_vec()); // what args() gives
+            run(&args[1], json)
+        }
         Some("build") if args.len() == 2 || (args.len() == 4 && args[2] == "-o") => {
             build(&args[1], args.get(3).map(|s| s.as_str()), embed_mode, json)
         }
-        Some(cmd @ ("test" | "prove")) => {
-            eprintln!("the native jabr supports `check` and `run` so far; use `python -m jabr {}`", cmd);
+        Some("test") if args.len() == 2 => test(&args[1], json),
+        Some("prove") => {
+            eprintln!("contract proofs (Z3) aren't native yet; use `python -m jabr prove FILE`");
             2
         }
         _ => {
@@ -183,6 +192,156 @@ fn build(path: &str, out: Option<&str>, embed_mode: bool, json: bool) -> i32 {
             eprintln!("jabr: {}", e);
             2
         }
+    }
+}
+
+/// `jabr fmt FILE...`: rewrite each file in the canonical layout. With --check, change nothing
+/// and list the files that aren't formatted (exit 1 if there are any).
+fn format_files(args: &[String], json: bool) -> i32 {
+    let check_only = args.iter().any(|a| a == "--check");
+    let mut code = 0;
+    let mut changed = vec![];
+    for path in args.iter().filter(|a| *a != "--check") {
+        let src = match read(path) {
+            Ok(s) => s,
+            Err(c) => return c,
+        };
+        match fmt::format(&src) {
+            Err(mut e) => {
+                e.file = Some(path.clone());
+                let mut p = Program::new();
+                p.sources.insert(path.clone(), src.clone());
+                report(&[e], &p, json);
+                code = 1;
+            }
+            Ok(out) => {
+                if out != src.replace("\r\n", "\n") {
+                    changed.push(path.clone());
+                    if !check_only {
+                        if let Err(e) = std::fs::write(path, &out) {
+                            eprintln!("jabr: can't write {}: {}", path, e);
+                            return 2;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if json {
+        let items: Vec<String> = changed.iter().map(|c| error::json_str(c)).collect();
+        println!("{{\"ok\": {}, \"changed\": [{}]}}", code == 0 && (!check_only || changed.is_empty()), items.join(", "));
+    } else {
+        for c in &changed {
+            println!("{} {}", if check_only { "not formatted:" } else { "formatted" }, c);
+        }
+    }
+    if check_only && !changed.is_empty() {
+        code = 1;
+    }
+    code
+}
+
+/// `jabr test FILE`: run each `test` block in a child process (`jabr test FILE` again, with
+/// JABR_TEST_RUN=i), so a runtime error in one test is a failure of that test only. Prints what
+/// the tests printed, then the results, in the same form as the interpreter.
+fn test(path: &str, json: bool) -> i32 {
+    let src = match read(path) {
+        Ok(s) => s,
+        Err(code) => return code,
+    };
+    let (p, mid) = match load(&src, path, json) {
+        Ok(x) => x,
+        Err(code) => return code,
+    };
+    if let Ok(i) = std::env::var("JABR_TEST_RUN") {
+        // the child: one test
+        let i: usize = i.parse().unwrap_or(0);
+        return match codegen::compile_test(&p, mid, i) {
+            Ok(native) => {
+                native.run();
+                0
+            }
+            Err(errors) => {
+                report(&errors, &p, false);
+                1
+            }
+        };
+    }
+    let tests = p.modules[mid].tests.clone();
+    let exe = match std::env::current_exe() {
+        Ok(e) => e,
+        Err(e) => {
+            eprintln!("jabr: can't find the jabr executable: {}", e);
+            return 2;
+        }
+    };
+    let mut results: Vec<(String, usize, Result<(), String>)> = vec![];
+    for (i, t) in tests.iter().enumerate() {
+        let out = std::process::Command::new(&exe)
+            .args(["test", path])
+            .env("JABR_TEST_RUN", i.to_string())
+            .stdin(std::process::Stdio::null())
+            .output();
+        let out = match out {
+            Ok(o) => o,
+            Err(e) => {
+                eprintln!("jabr: can't run a test: {}", e);
+                return 2;
+            }
+        };
+        let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+        let mut verdict: Option<Result<(), String>> = None;
+        let mut printed = String::new();
+        for line in stdout.split_inclusive('\n') {
+            if let Some(rest) = line.trim_end_matches('\n').strip_prefix(rt::TEST_MARK) {
+                verdict = Some(match rest.strip_prefix("FAIL ") {
+                    Some(msg) => Err(msg.replace("\\n", "\n")),
+                    None => Ok(()),
+                });
+                printed.pop(); // the blank line printed before the marker
+            } else {
+                printed.push_str(line);
+            }
+        }
+        print!("{}", printed);
+        let verdict = verdict.unwrap_or_else(|| {
+            let err = String::from_utf8_lossy(&out.stderr).replace("\r\n", "\n");
+            Err(err.trim_end().to_string())
+        });
+        results.push((t.name.clone(), t.line, verdict));
+    }
+    let passed = results.iter().filter(|r| r.2.is_ok()).count();
+    let failed = results.len() - passed;
+    if json {
+        let items: Vec<String> = results
+            .iter()
+            .map(|(name, line, r)| {
+                let mut s = format!("{{\"name\": {}, \"line\": {}, \"ok\": {}", error::json_str(name), line, r.is_ok());
+                if let Err(msg) = r {
+                    s.push_str(&format!(", \"error\": {{\"msg\": {}}}", error::json_str(msg)));
+                }
+                s + "}"
+            })
+            .collect();
+        println!("{{\"ok\": {}, \"passed\": {}, \"failed\": {}, \"tests\": [{}]}}", failed == 0, passed, failed, items.join(", "));
+    } else {
+        for (name, line, r) in &results {
+            match r {
+                Ok(()) => println!("PASS  {}", name),
+                Err(msg) => {
+                    println!("FAIL  {}  ({}:{})", name, path, line);
+                    for l in msg.split('\n') {
+                        println!("      {}", l);
+                    }
+                }
+            }
+        }
+        println!("\n{} passed, {} failed", passed, failed);
+    }
+    if failed == 0 {
+        0
+    } else {
+        1
     }
 }
 

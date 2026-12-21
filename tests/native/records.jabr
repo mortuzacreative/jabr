@@ -24,6 +24,8 @@ print(items | map cost | sum, items | map .name, items | sort_by .price | map .q
 let pair = (3, "three")
 let (n, word) = pair
 print(pair, swap(pair), n, word, pair.0 + 1, pair[1])
+
 for (k, v) in [(1, "a"), (2, "b")]
   print(k, v)
+
 print([(2, "b"), (1, "z"), (2, "a")] | sort, (1, 2) < (1, 3), (1,))

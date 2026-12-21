@@ -130,6 +130,11 @@ class ModT(Ty):
 SIGS = {
     "read_line": ["() -> str?"], "now": ["() -> float"], "random": ["() -> float"],
     "read_file": ["(str) -> str ! IoErr"], "write_file": ["(str, str) -> none ! IoErr"],
+    "append_file": ["(str, str) -> none ! IoErr"], "file_exists": ["(str) -> bool"],
+    "list_dir": ["(str) -> [str] ! IoErr"], "args": ["() -> [str]"], "env": ["(str) -> str?"],
+    "parse_json": ["(str) -> Json ! JsonErr"], "to_json": ["(Json) -> str"],
+    "json_get": ["(Json, str) -> Json"],
+    "http_get": ["(str) -> str ! HttpErr"], "http_post": ["(str, str) -> str ! HttpErr"],
     "str": ["(a) -> str"], "int": ["(a) -> int"], "float": ["(a) -> float"], "type_of": ["(a) -> str"],
     "len": ["(a) -> int"],
     "range": ["(int) -> [int]", "(int, int) -> [int]", "(int, int, int) -> [int]"],
@@ -439,9 +444,18 @@ class Checker:
                 return None
             other = self.prune(other) if other is not None else None
             if type(other) is FnT:
-                for _, s in sigs:
-                    if len(s.params) == len(other.params):
+                # an overloaded builtin passed as a function (`map unwrap`): the first form
+                # whose parameters fit, else the first with the right number of parameters
+                same = [s for _, s in sigs if len(s.params) == len(other.params)]
+                for s in same:
+                    snap = self.snapshot()
+                    f = self.sig_fn(s)
+                    if all(self.unify(p, q) for p, q in zip(f.params, other.params)):
+                        self.restore(snap)
                         return self.sig_fn(s)
+                    self.restore(snap)
+                if same:
+                    return self.sig_fn(same[0])
             return self.sig_fn(sigs[0][1])
         return None
 

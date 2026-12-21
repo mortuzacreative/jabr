@@ -1,0 +1,31 @@
+# JSON: parse_json, to_json, json_get and the Json type.
+fn field(j: Json, key: str) -> str =
+  match json_get(j, key)
+    JStr(s) -> s
+    JNum(n) -> str(n)
+    JList(items) -> "{len(items)} items"
+    JNull -> "missing"
+    other -> to_json(other)
+
+fn total(j: Json) -> float =
+  match j
+    JNum(n) -> n
+    JList(items) -> items | map total | sum
+    JObj(fields) -> values(fields) | map total | sum
+    _ -> 0.0
+
+let text = "\{\"name\": \"Ada\", \"age\": 36, \"tags\": [\"x\", true, null, 1.5e2, -0.25], \"name\": \"Ada L\", \"esc\": \"a\\nb\\u00e9\\ud83d\\ude00\"\}"
+
+match parse_json(text)
+  Ok(j) -> print(to_json(j), field(j, "name"), field(j, "age"), field(j, "tags"), field(j, "zip"), total(j))
+  Err(e) -> print("bad", e)
+
+for t in ["", "[1,]", "\{\"a\" 1\}", "[1] x", "\"abc", "01", "-", "\{1:2\}", "[1e5, 1E-2, 0.5]", "\"\\q\"", " [ ] ", "\{\}", "\"\\u12\"", "[1 2]", "\{\"a\":1,\}"]
+  print(t, parse_json(t))
+
+let built = JObj({"k": JList([JNum(1.0), JNum(0.1), JNum(1e20), JNum(-0.0), JStr("q\"\\\t")]), "n": JNull, "b": JBool(false)})
+print(to_json(built), built)
+
+match parse_json(to_json(built))
+  Ok(again) -> print(again == built)
+  Err(e) -> print(e)

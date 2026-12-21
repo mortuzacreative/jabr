@@ -1,0 +1,16 @@
+# Files, folders and the environment: write_file, append_file, read_file, file_exists, list_dir, env, args.
+fn main() -> none uses fs, io
+  let dir = unwrap_or(env("TEMP"), unwrap_or(env("TMPDIR"), "."))
+  let path = "{dir}/jabr_stdlib_test.txt"
+  match write_file(path, "one\n")
+    Ok(_) -> print("written")
+    Err(e) -> print("write failed", e)
+  match append_file(path, "two\n")
+    Ok(_) -> print("appended")
+    Err(e) -> print("append failed", e)
+  match read_file(path)
+    Ok(text) -> print(text.lines, file_exists(path))
+    Err(e) -> print("read failed", e)
+  print(file_exists("{dir}/no_such_file_here.txt"), read_file("{dir}/no_such_file_here.txt"))
+  print(list_dir("tests/native/mods"), list_dir("tests/native/no_such_folder"))
+  print(args(), env("JABR_SURELY_UNSET_VARIABLE"))

@@ -1178,6 +1178,17 @@ pub fn functions() -> Vec<(&'static str, *const u8, Vec<A>, Option<A>)> {
         f!(jabr_str_to_int, [I, I], Some(I)),
         f!(jabr_str_to_float, [I, I], Some(F)),
         f!(jabr_list_new, [I, I], Some(I)),
+        f!(jabr_test_result, [B, I, I, I, I], None),
+        f!(jabr_append_file, [I, I], Some(I)),
+        f!(jabr_file_exists, [I], Some(B)),
+        f!(jabr_list_dir, [I], Some(I)),
+        f!(jabr_args, [], Some(I)),
+        f!(jabr_env, [I], Some(I)),
+        f!(jabr_parse_json, [I], Some(I)),
+        f!(jabr_to_json, [I], Some(I)),
+        f!(jabr_json_get, [I, I], Some(I)),
+        f!(jabr_http_get, [I], Some(I)),
+        f!(jabr_http_post, [I, I], Some(I)),
         f!(jabr_list_push, [I, I, I], None),
         f!(jabr_list_copy, [I], Some(I)),
         f!(jabr_list_concat, [I, I, I], Some(I)),
@@ -1262,6 +1273,7 @@ pub fn run_program(code: extern "C" fn()) {
 /// this with the program's top-level function and its tables (see encode_tables).
 #[no_mangle]
 pub extern "C" fn jabr_rt_start(code: extern "C" fn(), tables: *const u8, len: usize) -> i32 {
+    let _ = PROGRAM_ARGS.set(std::env::args().skip(1).collect());
     let bytes = unsafe { std::slice::from_raw_parts(tables, len) };
     let (messages, descs) = decode_tables(bytes);
     let _ = MESSAGES.set(messages);
@@ -1353,4 +1365,575 @@ mod table_tests {
         assert_eq!(d2[0].variants, descs[0].variants);
         assert_eq!((d2[1].style, &d2[1].variants), (3, &descs[1].variants));
     }
+}
+
+// ---------- files, program arguments and environment ----------
+
+/// What args() gives: set by `jabr run FILE ARGS...` or from an executable's command line.
+pub static PROGRAM_ARGS: OnceLock<Vec<String>> = OnceLock::new();
+
+#[no_mangle]
+pub extern "C" fn jabr_append_file(path: i64, text: i64) -> i64 {
+    use std::io::Write as _;
+    let p = str_ref(path);
+    let res = std::fs::OpenOptions::new().append(true).create(true).open(p).and_then(|mut f| f.write_all(str_ref(text).as_bytes()));
+    match res {
+        Ok(()) => boxed(0, 0),
+        Err(e) => io_err(e, p),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn jabr_file_exists(path: i64) -> i8 {
+    std::path::Path::new(str_ref(path)).exists() as i8
+}
+
+/// The names in a folder, sorted (as the interpreter's sorted(os.listdir(path))).
+#[no_mangle]
+pub extern "C" fn jabr_list_dir(path: i64) -> i64 {
+    let p = str_ref(path);
+    match std::fs::read_dir(p) {
+        Ok(entries) => {
+            let mut names: Vec<String> = entries.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+            names.sort();
+            boxed(0, str_list(names) as u64)
+        }
+        Err(e) => io_err(e, p),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn jabr_args() -> i64 {
+    str_list(PROGRAM_ARGS.get().cloned().unwrap_or_default())
+}
+
+#[no_mangle]
+pub extern "C" fn jabr_env(name: i64) -> i64 {
+    match std::env::var(str_ref(name)) {
+        Ok(v) => boxed(0, make_str(v) as u64),
+        Err(_) => 0,
+    }
+}
+
+// ---------- JSON (the same rules and messages as jabr/jsonlib.py) ----------
+//
+// Json = JNull | JBool(value) | JNum(value) | JStr(value) | JList(items) | JObj(fields):
+// objects with tags 0..5 and one field slot (the type's largest variant has one field).
+
+const J_NULL: i64 = 0;
+const J_BOOL: i64 = 1;
+const J_NUM: i64 = 2;
+const J_STR: i64 = 3;
+const J_LIST: i64 = 4;
+const J_OBJ: i64 = 5;
+
+fn json_val(tag: i64, field: u64) -> u64 {
+    let p = jabr_obj_new(tag, 1);
+    unsafe { *(p as *mut u64).add(2) = field };
+    p as u64
+}
+
+struct JsonParser {
+    s: Vec<char>,
+    i: usize,
+}
+
+type JResult<T> = Result<T, (String, usize)>;
+
+impl JsonParser {
+    fn ws(&mut self) {
+        while self.i < self.s.len() && matches!(self.s[self.i], ' ' | '\t' | '\n' | '\r') {
+            self.i += 1;
+        }
+    }
+    fn peek(&self) -> Option<char> {
+        self.s.get(self.i).copied()
+    }
+    fn digit(&self) -> bool {
+        matches!(self.peek(), Some(c) if c.is_ascii_digit())
+    }
+    fn starts(&self, word: &str) -> bool {
+        let w: Vec<char> = word.chars().collect();
+        self.s.len() >= self.i + w.len() && self.s[self.i..self.i + w.len()] == w[..]
+    }
+    fn value(&mut self) -> JResult<u64> {
+        match self.peek() {
+            Some('{') => return self.obj(),
+            Some('[') => return self.arr(),
+            Some('"') => {
+                let s = self.string()?;
+                return Ok(json_val(J_STR, make_str(s) as u64));
+            }
+            _ => {}
+        }
+        for (word, tag, v) in [("null", J_NULL, 0u64), ("true", J_BOOL, 1), ("false", J_BOOL, 0)] {
+            if self.starts(word) {
+                self.i += word.len();
+                return Ok(json_val(tag, v));
+            }
+        }
+        if self.peek() == Some('-') || self.digit() {
+            let f = self.number()?;
+            return Ok(json_val(J_NUM, f.to_bits()));
+        }
+        Err(("expected a value".into(), self.i))
+    }
+    fn digits(&mut self) -> JResult<()> {
+        if !self.digit() {
+            return Err(("expected a digit".into(), self.i));
+        }
+        while self.digit() {
+            self.i += 1;
+        }
+        Ok(())
+    }
+    fn number(&mut self) -> JResult<f64> {
+        let start = self.i;
+        if self.peek() == Some('-') {
+            self.i += 1;
+        }
+        if self.peek() == Some('0') {
+            self.i += 1;
+        } else {
+            self.digits()?;
+        }
+        if self.peek() == Some('.') {
+            self.i += 1;
+            self.digits()?;
+        }
+        if matches!(self.peek(), Some('e' | 'E')) {
+            self.i += 1;
+            if matches!(self.peek(), Some('+' | '-')) {
+                self.i += 1;
+            }
+            self.digits()?;
+        }
+        let text: String = self.s[start..self.i].iter().collect();
+        Ok(text.parse::<f64>().unwrap_or(f64::NAN))
+    }
+    fn hex4(&self, at: usize) -> JResult<u32> {
+        let ok = at + 4 <= self.s.len() && self.s[at..at + 4].iter().all(|c| c.is_ascii_hexdigit());
+        if !ok {
+            return Err(("invalid \\u escape in a string".into(), at - 2));
+        }
+        let text: String = self.s[at..at + 4].iter().collect();
+        Ok(u32::from_str_radix(&text, 16).unwrap())
+    }
+    fn string(&mut self) -> JResult<String> {
+        let start = self.i;
+        self.i += 1;
+        let mut out = String::new();
+        loop {
+            let Some(c) = self.peek() else { return Err(("unterminated string".into(), start)) };
+            if c == '"' {
+                self.i += 1;
+                return Ok(out);
+            }
+            if (c as u32) < 0x20 {
+                return Err(("control character in a string".into(), self.i));
+            }
+            if c == '\\' {
+                let e = self.s.get(self.i + 1).copied();
+                let simple = match e {
+                    Some('"') => Some('"'),
+                    Some('\\') => Some('\\'),
+                    Some('/') => Some('/'),
+                    Some('b') => Some('\u{8}'),
+                    Some('f') => Some('\u{c}'),
+                    Some('n') => Some('\n'),
+                    Some('r') => Some('\r'),
+                    Some('t') => Some('\t'),
+                    _ => None,
+                };
+                if let Some(ch) = simple {
+                    out.push(ch);
+                    self.i += 2;
+                } else if e == Some('u') {
+                    let mut code = self.hex4(self.i + 2)?;
+                    self.i += 6;
+                    if (0xD800..0xDC00).contains(&code) && self.starts("\\u") {
+                        let low = self.hex4(self.i + 2)?;
+                        if (0xDC00..0xE000).contains(&low) {
+                            code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
+                            self.i += 6;
+                        }
+                    }
+                    out.push(char::from_u32(code).unwrap_or('\u{fffd}'));
+                } else {
+                    return Err(("invalid escape in a string".into(), self.i));
+                }
+                continue;
+            }
+            out.push(c);
+            self.i += 1;
+        }
+    }
+    fn arr(&mut self) -> JResult<u64> {
+        self.i += 1;
+        let mut items = vec![];
+        self.ws();
+        if self.peek() == Some(']') {
+            self.i += 1;
+            return Ok(json_val(J_LIST, make_list(items) as u64));
+        }
+        loop {
+            self.ws();
+            items.push(self.value()?);
+            self.ws();
+            match self.peek() {
+                Some(',') => self.i += 1,
+                Some(']') => {
+                    self.i += 1;
+                    return Ok(json_val(J_LIST, make_list(items) as u64));
+                }
+                _ => return Err(("expected ',' or ']'".into(), self.i)),
+            }
+        }
+    }
+    fn obj(&mut self) -> JResult<u64> {
+        self.i += 1;
+        let m = jabr_map_new();
+        self.ws();
+        if self.peek() == Some('}') {
+            self.i += 1;
+            return Ok(json_val(J_OBJ, m as u64));
+        }
+        loop {
+            self.ws();
+            if self.peek() != Some('"') {
+                return Err(("expected a string key".into(), self.i));
+            }
+            let key = self.string()?;
+            self.ws();
+            if self.peek() != Some(':') {
+                return Err(("expected ':'".into(), self.i));
+            }
+            self.i += 1;
+            self.ws();
+            let v = self.value()?;
+            jabr_map_put(m, make_str(key) as u64, v, 4); // a repeated key keeps its place
+            self.ws();
+            match self.peek() {
+                Some(',') => self.i += 1,
+                Some('}') => {
+                    self.i += 1;
+                    return Ok(json_val(J_OBJ, m as u64));
+                }
+                _ => return Err(("expected ',' or '}'".into(), self.i)),
+            }
+        }
+    }
+}
+
+/// parse_json(text): Ok(Json), or Err(BadJson(msg, pos)) with pos counting characters.
+#[no_mangle]
+pub extern "C" fn jabr_parse_json(text: i64) -> i64 {
+    let mut p = JsonParser { s: str_ref(text).chars().collect(), i: 0 };
+    p.ws();
+    let r = p.value().and_then(|v| {
+        p.ws();
+        if p.i < p.s.len() {
+            Err(("extra text after the JSON value".into(), p.i))
+        } else {
+            Ok(v)
+        }
+    });
+    match r {
+        Ok(v) => boxed(0, v),
+        Err((msg, pos)) => {
+            let e = jabr_obj_new(0, 2);
+            unsafe {
+                *(e as *mut u64).add(2) = make_str(msg) as u64;
+                *(e as *mut u64).add(3) = pos as u64;
+            }
+            boxed(1, e as u64)
+        }
+    }
+}
+
+fn json_quote(s: &str, out: &mut String) {
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{8}' => out.push_str("\\b"),
+            '\u{c}' => out.push_str("\\f"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+fn json_dump(v: u64, out: &mut String) {
+    let f = unsafe { *(v as *const u64).add(2) };
+    match obj_tag(v) as i64 {
+        J_NULL => out.push_str("null"),
+        J_BOOL => out.push_str(if f != 0 { "true" } else { "false" }),
+        J_NUM => {
+            let x = f64::from_bits(f);
+            if !x.is_finite() {
+                out.push_str("null"); // JSON has no NaN or infinity
+            } else if x == x.trunc() && x.abs() < 1e16 {
+                out.push_str(&(x as i64).to_string());
+            } else {
+                out.push_str(&py_repr(x));
+            }
+        }
+        J_STR => json_quote(str_ref(f as i64), out),
+        J_LIST => {
+            out.push('[');
+            for (i, x) in list_items(f as i64).iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                json_dump(*x, out);
+            }
+            out.push(']');
+        }
+        _ => {
+            let m = map_ref(f as i64);
+            out.push('{');
+            for (i, (k, x)) in m.keys.iter().zip(&m.vals).enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                json_quote(str_ref(*k as i64), out);
+                out.push(':');
+                json_dump(*x, out);
+            }
+            out.push('}');
+        }
+    }
+}
+
+/// to_json(j): compact JSON text, keys in their order.
+#[no_mangle]
+pub extern "C" fn jabr_to_json(v: i64) -> i64 {
+    let mut out = String::new();
+    json_dump(v as u64, &mut out);
+    make_str(out)
+}
+
+/// json_get(j, key): a field of a JSON object, or JNull when it's missing or j isn't an object.
+#[no_mangle]
+pub extern "C" fn jabr_json_get(v: i64, key: i64) -> i64 {
+    if obj_tag(v as u64) as i64 == J_OBJ {
+        let m = unsafe { *(v as *const u64).add(2) } as i64;
+        let i = jabr_map_find(m, key as u64, 4);
+        if i >= 0 {
+            return map_ref(m).vals[i as usize] as i64;
+        }
+    }
+    json_val(J_NULL, 0) as i64
+}
+
+// ---------- HTTP (WinHTTP, part of Windows) ----------
+
+fn http_err(tag: i64, a: u64, b: Option<u64>) -> i64 {
+    let e = jabr_obj_new(tag, 2);
+    unsafe {
+        *(e as *mut u64).add(2) = a;
+        *(e as *mut u64).add(3) = b.unwrap_or(0);
+    }
+    boxed(1, e as u64)
+}
+
+/// Ok(body) for a 2xx/3xx reply (redirects are followed), Err(HttpStatus(code, body)) for
+/// 4xx/5xx, Err(HttpFailed(msg)) when there's no reply.
+fn http(method: &str, url: &str, body: Option<&str>) -> i64 {
+    match winhttp::request(method, url, body) {
+        Ok((code, text)) if code < 400 => boxed(0, make_str(text) as u64),
+        Ok((code, text)) => http_err(1, code as u64, Some(make_str(text) as u64)),
+        Err(msg) => http_err(0, make_str(msg) as u64, None),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn jabr_http_get(url: i64) -> i64 {
+    http("GET", str_ref(url), None)
+}
+
+#[no_mangle]
+pub extern "C" fn jabr_http_post(url: i64, body: i64) -> i64 {
+    http("POST", str_ref(url), Some(str_ref(body)))
+}
+
+#[cfg(windows)]
+mod winhttp {
+    use std::ffi::c_void;
+    use std::ptr::{null, null_mut};
+
+    type H = *mut c_void;
+
+    #[repr(C)]
+    struct UrlComponents {
+        size: u32,
+        scheme: *mut u16,
+        scheme_len: u32,
+        n_scheme: i32,
+        host: *mut u16,
+        host_len: u32,
+        port: u16,
+        user: *mut u16,
+        user_len: u32,
+        password: *mut u16,
+        password_len: u32,
+        path: *mut u16,
+        path_len: u32,
+        extra: *mut u16,
+        extra_len: u32,
+    }
+
+    #[link(name = "winhttp")]
+    extern "system" {
+        fn WinHttpOpen(agent: *const u16, access: u32, proxy: *const u16, bypass: *const u16, flags: u32) -> H;
+        fn WinHttpCrackUrl(url: *const u16, len: u32, flags: u32, c: *mut UrlComponents) -> i32;
+        fn WinHttpConnect(s: H, host: *const u16, port: u16, reserved: u32) -> H;
+        fn WinHttpOpenRequest(c: H, verb: *const u16, path: *const u16, version: *const u16, referrer: *const u16, accept: *const *const u16, flags: u32) -> H;
+        fn WinHttpSetTimeouts(h: H, resolve: i32, connect: i32, send: i32, receive: i32) -> i32;
+        fn WinHttpSendRequest(r: H, headers: *const u16, headers_len: u32, body: *const c_void, body_len: u32, total: u32, ctx: usize) -> i32;
+        fn WinHttpReceiveResponse(r: H, reserved: *mut c_void) -> i32;
+        fn WinHttpQueryHeaders(r: H, level: u32, name: *const u16, buf: *mut c_void, len: *mut u32, index: *mut u32) -> i32;
+        fn WinHttpReadData(r: H, buf: *mut c_void, n: u32, read: *mut u32) -> i32;
+        fn WinHttpCloseHandle(h: H) -> i32;
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetLastError() -> u32;
+    }
+
+    const ACCESS_AUTOMATIC_PROXY: u32 = 4;
+    const FLAG_SECURE: u32 = 0x0080_0000;
+    const SCHEME_HTTPS: i32 = 2;
+    const QUERY_STATUS_CODE: u32 = 19;
+    const QUERY_FLAG_NUMBER: u32 = 0x2000_0000;
+
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    fn failed(what: &str) -> String {
+        let code = unsafe { GetLastError() };
+        let reason = match code {
+            12002 => "the request timed out",
+            12005 => "the URL is not valid",
+            12006 => "the URL scheme must be http or https",
+            12007 => "the server name could not be resolved",
+            12029 => "could not connect to the server",
+            12030 => "the connection was closed",
+            12175 => "a secure connection could not be made",
+            _ => "",
+        };
+        if reason.is_empty() {
+            format!("{} failed (WinHTTP error {})", what, code)
+        } else {
+            reason.to_string()
+        }
+    }
+
+    struct Handle(H);
+    impl Drop for Handle {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe { WinHttpCloseHandle(self.0) };
+            }
+        }
+    }
+
+    pub fn request(method: &str, url: &str, body: Option<&str>) -> Result<(u32, String), String> {
+        unsafe {
+            let wurl = wide(url);
+            let mut c: UrlComponents = std::mem::zeroed();
+            c.size = std::mem::size_of::<UrlComponents>() as u32;
+            c.scheme_len = u32::MAX;
+            c.host_len = u32::MAX;
+            c.path_len = u32::MAX;
+            c.extra_len = u32::MAX;
+            if WinHttpCrackUrl(wurl.as_ptr(), 0, 0, &mut c) == 0 {
+                return Err(failed("reading the URL"));
+            }
+            let host = String::from_utf16_lossy(std::slice::from_raw_parts(c.host, c.host_len as usize));
+            let mut path = String::from_utf16_lossy(std::slice::from_raw_parts(c.path, c.path_len as usize));
+            if c.extra_len > 0 {
+                path.push_str(&String::from_utf16_lossy(std::slice::from_raw_parts(c.extra, c.extra_len as usize)));
+            }
+            let session = Handle(WinHttpOpen(wide("jabr").as_ptr(), ACCESS_AUTOMATIC_PROXY, null(), null(), 0));
+            if session.0.is_null() {
+                return Err(failed("starting HTTP"));
+            }
+            WinHttpSetTimeouts(session.0, 30_000, 30_000, 30_000, 30_000);
+            let conn = Handle(WinHttpConnect(session.0, wide(&host).as_ptr(), c.port, 0));
+            if conn.0.is_null() {
+                return Err(failed("connecting"));
+            }
+            let flags = if c.n_scheme == SCHEME_HTTPS { FLAG_SECURE } else { 0 };
+            let req = Handle(WinHttpOpenRequest(conn.0, wide(method).as_ptr(), wide(&path).as_ptr(), null(), null(), null(), flags));
+            if req.0.is_null() {
+                return Err(failed("opening the request"));
+            }
+            let headers = wide("Content-Type: application/json\r\n");
+            let (hp, hl) = if body.is_some() { (headers.as_ptr(), u32::MAX) } else { (null(), 0) };
+            let bytes = body.map(|b| b.as_bytes().to_vec()).unwrap_or_default();
+            if WinHttpSendRequest(req.0, hp, hl, bytes.as_ptr() as *const c_void, bytes.len() as u32, bytes.len() as u32, 0) == 0 {
+                return Err(failed("sending the request"));
+            }
+            if WinHttpReceiveResponse(req.0, null_mut()) == 0 {
+                return Err(failed("reading the response"));
+            }
+            let mut code: u32 = 0;
+            let mut len = 4u32;
+            WinHttpQueryHeaders(req.0, QUERY_STATUS_CODE | QUERY_FLAG_NUMBER, null(), &mut code as *mut u32 as *mut c_void, &mut len, null_mut());
+            let mut data = vec![];
+            let mut buf = vec![0u8; 16384];
+            loop {
+                let mut got = 0u32;
+                if WinHttpReadData(req.0, buf.as_mut_ptr() as *mut c_void, buf.len() as u32, &mut got) == 0 {
+                    return Err(failed("reading the response"));
+                }
+                if got == 0 {
+                    break;
+                }
+                data.extend_from_slice(&buf[..got as usize]);
+            }
+            Ok((code, String::from_utf8_lossy(&data).into_owned()))
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod winhttp {
+    pub fn request(_method: &str, _url: &str, _body: Option<&str>) -> Result<(u32, String), String> {
+        Err("http_get and http_post are only native on Windows so far".into())
+    }
+}
+
+// ---------- tests ----------
+
+/// The marker line a test program prints for `jabr test` (which runs each test in a child
+/// process, so a runtime error in one test doesn't stop the others).
+pub const TEST_MARK: &str = "\u{1}JABR_TEST ";
+
+/// The result of a test's last line. For `a == b`: ok, and both values with their type
+/// descriptors (to show them when they differ); for a bool line: ok and zeros.
+#[no_mangle]
+pub extern "C" fn jabr_test_result(ok: i8, left: u64, left_d: i64, right: u64, right_d: i64) {
+    let line = if ok != 0 {
+        "PASS".to_string()
+    } else if left_d == 0 {
+        "FAIL the last expression was false, expected true".to_string()
+    } else {
+        let (mut l, mut r) = (String::new(), String::new());
+        show_bits(left, left_d, true, &mut l);
+        show_bits(right, right_d, true, &mut r);
+        format!("FAIL expected {}, got {}", r, l)
+    };
+    let mut out = std::io::stdout();
+    let _ = writeln!(out, "\n{}{}", TEST_MARK, line.replace('\n', "\\n"));
+    let _ = out.flush();
 }

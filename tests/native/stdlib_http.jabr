@@ -1,0 +1,24 @@
+# HTTP against a local test server (tests/compare_native_run.py sets JABR_TEST_URL).
+fn kind(e: HttpErr) -> str =
+  match e
+    HttpFailed(_) -> "failed"
+    HttpStatus(code, body) -> "status {code}: {body}"
+
+fn main() -> none uses net, io
+  let base = unwrap_or(env("JABR_TEST_URL"), "")
+  if base == ""
+    print("no test server")
+  else
+    print(http_get("{base}/hello"))
+    match http_get("{base}/user?id=7")
+      Ok(body) -> match parse_json(body)
+        Ok(j) -> print(json_get(j, "name"), to_json(j))
+        Err(e) -> print(e)
+      Err(e) -> print(kind(e))
+    match http_get("{base}/missing")
+      Ok(body) -> print("unexpected", body)
+      Err(e) -> print(kind(e))
+    print(http_post("{base}/echo", "\{\"x\": 1\}"))
+    match http_get("http://127.0.0.1:1/")
+      Ok(body) -> print("unexpected", body)
+      Err(e) -> print(kind(e))

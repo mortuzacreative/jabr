@@ -35,17 +35,23 @@ fn describe(p: (int, bool)) -> str =
     (n, _) -> "plain {n}"
 
 let shapes = [Circle(1.0), Rect(2.0, 3.0), Dot]
+
 for s in shapes
   print(s, area(s))
+
 print(shapes | map area | sum, Dot == Dot, Circle(1.0) == Circle(2.0))
 print(name(0), name(1), name(7))
 var t = Leaf
+
 for v in [5, 2, 8, 1, 9, 3]
   t = insert(t, v)
+
 print(walk(t))
 print(describe((0, true)), describe((4, true)), describe((4, false)))
+
 let label = match "b"
   "a" -> 1
   "b" -> 2
   _ -> 3
+
 print(label)

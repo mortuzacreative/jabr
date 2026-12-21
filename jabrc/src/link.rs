@@ -8,7 +8,7 @@ use std::process::Command;
 /// System libraries the runtime needs, as rustc passes them on this toolchain
 /// (`rustc --print link-args`): Windows libraries, then the MinGW C runtime.
 const SYSTEM_LIBS: &[&str] = &[
-    "-lkernel32", "-lntdll", "-luserenv", "-lws2_32", "-ldbghelp", "-lsynchronization",
+    "-lwinhttp", "-lkernel32", "-lntdll", "-luserenv", "-lws2_32", "-ldbghelp", "-lsynchronization",
     "-lgcc_eh", "-l:libpthread.a", "-lmsvcrt", "-lmingwex", "-lmingw32", "-lgcc", "-lmsvcrt",
     "-lmingwex", "-luser32", "-lkernel32",
 ];

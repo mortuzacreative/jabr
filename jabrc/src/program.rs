@@ -10,14 +10,22 @@ use crate::error::JabrError;
 use crate::parser::parse_source;
 use crate::suggest::suggest;
 
-pub const PRELUDE: &str = "pub type IoErr = NotFound(path: str) | Denied(path: str) | IoFailed(msg: str)\n";
+pub const PRELUDE: &str = concat!(
+    "pub type IoErr = NotFound(path: str) | Denied(path: str) | IoFailed(msg: str)\n",
+    "pub type Json = JNull | JBool(value: bool) | JNum(value: float) | JStr(value: str)",
+    " | JList(items: [Json]) | JObj(fields: {str: Json})\n",
+    "pub type JsonErr = BadJson(msg: str, pos: int)\n",
+    "pub type HttpErr = HttpFailed(msg: str) | HttpStatus(code: int, body: str)\n",
+);
 pub const PRIMITIVE_TYPES: [&str; 7] = ["int", "float", "bool", "str", "bytes", "none", "any"];
 pub const EFFECT_NAMES: [&str; 4] = ["fs", "net", "io", "db"];
 
 pub fn builtin_effects(name: &str) -> &'static [&'static str] {
     match name {
         "print" | "read_line" | "now" | "random" => &["io"],
-        "read_file" | "write_file" => &["fs"],
+        "read_file" | "write_file" | "append_file" | "file_exists" | "list_dir" => &["fs"],
+        "args" | "env" => &["io"],
+        "http_get" | "http_post" => &["net"],
         _ => &[],
     }
 }

@@ -13,8 +13,10 @@ print(bs | group_by (b -> b), bs | count_by, bs | sort_by (b -> if b then 1 else
 print({"x": true, "y": false} | values, {true: 1, false: 2} | keys)
 
 var flags = []
+
 for i in range(6)
   flags = flags + [i % 3 == 0]
+
 print(flags)
 var copy = flags
 copy[0] = false

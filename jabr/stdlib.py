@@ -1,8 +1,11 @@
 """Built-in functions. Every builtin is also callable with dot syntax: xs.len, s.split(",")."""
 
 import math
+import os
 import random as _random
 import time
+import urllib.error
+import urllib.request
 
 from .errors import JabrError
 from .values import NUM, Builtin, Fn, Struct, err, freeze, is_result, kind, ok, short, show
@@ -140,6 +143,115 @@ def _write_file(I, a, n):
         r = io_err("IoFailed", "msg", str(e))
     r.fields["error"].ti = I.prelude_types["IoErr"]
     return r
+
+
+@builtin("append_file", 2, effects=("fs",))
+def _append_file(I, a, n):
+    path = need_str(a[0], "append_file", n)
+    text = need_str(a[1], "append_file", n)
+    try:
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(text)
+        return ok(None)
+    except PermissionError:
+        r = io_err("Denied", "path", path)
+    except OSError as e:
+        r = io_err("IoFailed", "msg", str(e))
+    r.fields["error"].ti = I.prelude_types["IoErr"]
+    return r
+
+
+@builtin("file_exists", 1, effects=("fs",))
+def _file_exists(I, a, n):
+    return os.path.exists(need_str(a[0], "file_exists", n))
+
+
+@builtin("list_dir", 1, effects=("fs",))
+def _list_dir(I, a, n):
+    """The names in a folder, sorted."""
+    path = need_str(a[0], "list_dir", n)
+    try:
+        return ok(sorted(os.listdir(path)))
+    except FileNotFoundError:
+        r = io_err("NotFound", "path", path)
+    except PermissionError:
+        r = io_err("Denied", "path", path)
+    except OSError as e:
+        r = io_err("IoFailed", "msg", str(e))
+    r.fields["error"].ti = I.prelude_types["IoErr"]
+    return r
+
+
+@builtin("args", 0, effects=("io",))
+def _args(I, a, n):
+    """The program's command-line arguments: `jabr run app.jabr these words`."""
+    return list(I.program_args)
+
+
+@builtin("env", 1, effects=("io",))
+def _env(I, a, n):
+    return os.environ.get(need_str(a[0], "env", n))
+
+
+# ---------- JSON ----------
+
+@builtin("parse_json", 1)
+def _parse_json(I, a, n):
+    from . import jsonlib
+    text = need_str(a[0], "parse_json", n)
+    try:
+        return ok(jsonlib.parse(text, I.prelude_types["Json"]))
+    except jsonlib.BadJson as b:
+        return err(Struct("JsonErr", "BadJson", {"msg": b.msg, "pos": b.pos}, I.prelude_types["JsonErr"]))
+
+
+@builtin("to_json", 1)
+def _to_json(I, a, n):
+    from . import jsonlib
+    v = a[0]
+    if not (type(v) is Struct and v.tname == "Json"):
+        raise fail(n, f"to_json needs a Json value, got {kind(v)} {short(v)}")
+    return jsonlib.dump(v)
+
+
+@builtin("json_get", 2)
+def _json_get(I, a, n):
+    """A field of a JSON object, or JNull when it's missing or the value isn't an object."""
+    v, key = a[0], need_str(a[1], "json_get", n)
+    if type(v) is Struct and v.ctor == "JObj" and key in v.fields["fields"]:
+        return v.fields["fields"][key]
+    return Struct("Json", "JNull", {}, I.prelude_types["Json"])
+
+
+# ---------- HTTP ----------
+
+def http(I, method, url, body, n):
+    data = body.encode("utf-8") if body is not None else None
+    req = urllib.request.Request(url, data=data, method=method)
+    if data is not None:
+        req.add_header("Content-Type", "application/json")
+    req.add_header("User-Agent", "jabr")
+    ti = I.prelude_types["HttpErr"]
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            return ok(resp.read().decode("utf-8", errors="replace"))
+    except urllib.error.HTTPError as e:
+        text = e.read().decode("utf-8", errors="replace")
+        return err(Struct("HttpErr", "HttpStatus", {"code": e.code, "body": text}, ti))
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        reason = getattr(e, "reason", e)
+        return err(Struct("HttpErr", "HttpFailed", {"msg": str(reason)}, ti))
+
+
+@builtin("http_get", 1, effects=("net",))
+def _http_get(I, a, n):
+    return http(I, "GET", need_str(a[0], "http_get", n), None, n)
+
+
+@builtin("http_post", 2, effects=("net",))
+def _http_post(I, a, n):
+    """POST a body (sent as application/json) and give back the response text."""
+    return http(I, "POST", need_str(a[0], "http_post", n), need_str(a[1], "http_post", n), n)
 
 
 # ---------- conversion ----------

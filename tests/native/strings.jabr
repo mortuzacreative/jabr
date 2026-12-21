@@ -16,8 +16,10 @@ print(["x", "y", "z"] | join "-", ["a", "b"] | join)
 let word = "héllo"
 print(word.len, word[1], word[4])
 var acc = ""
+
 for c in "abc"
   acc = acc + c + c
+
 print(acc, acc.is_empty, "".is_empty)
 let quoted = ["say \"hi\"", "tab\there"]
 print(quoted)

@@ -24,10 +24,11 @@ Without the launcher: `python -m jabr run FILE` from this folder.
 
 | Command | What it does |
 |---|---|
-| `jabr run FILE` | Runs top-level code, then `main()` if it exists |
+| `jabr run FILE [ARGS...]` | Runs top-level code, then `main()` if it exists; `args()` gives ARGS |
 | `jabr test FILE` | Runs the file's `test` blocks, then tests contracts with random inputs |
 | `jabr check FILE` | Type-checks and proves contracts, without running |
 | `jabr prove FILE` | Lists every contract as proven, failing, or left to runtime |
+| `jabr fmt FILE... [--check]` | Rewrites files in the one canonical layout (native toolchain) |
 | `--json` | Errors and test results as JSON, for editors and AI agents |
 
 ## Native toolchain (no Python needed)
@@ -56,7 +57,31 @@ Building on Windows uses the Rust GNU toolchain (`stable-x86_64-pc-windows-gnu`)
 
 Memory is reclaimed by a conservative mark-and-sweep garbage collector (`jabrc/src/gc.rs`). It runs only at safe points compiled into the program (function calls, and loops that create objects), scans the program's stack and registers for pointers, and frees what nothing points to. On `bench/churn.jabr`, which creates about 11 million short-lived objects, peak memory drops from 1,109 MB to 222 MB. `python tests/compare_native_run.py --gc-stress` collects at every safe point to check nothing in use is ever freed, and `--build` runs every program as a built executable.
 
-Not native yet: lambdas that use a `var`, `jabr test`, and contract proofs (Z3). Native runtime errors don't list the chain of calls that led to them, which the interpreter shows.
+`jabr test FILE` runs a file's `test` blocks natively, each in its own process, so a runtime error fails only that test; the output matches the interpreter's. `jabr fmt` rewrites files in the canonical layout (see below).
+
+Not native yet: lambdas that use a `var`, contract proofs (`jabr prove`), and contract tests with random inputs (both in `python -m jabr`). Native runtime errors don't list the chain of calls that led to them, which the interpreter shows.
+
+## Standard library
+
+Besides list, string and math builtins, programs can use files, the command line, JSON and HTTP, in both the interpreter and native code. A function that uses them must say so with `uses`.
+
+| Functions | Effect |
+|---|---|
+| `read_file(path)`, `write_file(path, text)`, `append_file(path, text)` → `T ! IoErr`; `file_exists(path)`; `list_dir(path)` → `[str] ! IoErr` (sorted) | `fs` |
+| `args()` → `[str]` (the program's arguments), `env(name)` → `str?`, `print`, `read_line()`, `now()`, `random()` | `io` |
+| `http_get(url)`, `http_post(url, body)` → `str ! HttpErr` (`HttpFailed(msg)`, or `HttpStatus(code, body)` for 4xx/5xx; https works) | `net` |
+| `parse_json(text)` → `Json ! JsonErr`, `to_json(j)` → `str`, `json_get(j, key)` → `Json` (`JNull` if missing) | none |
+
+JSON values have the type `Json = JNull | JBool(value) | JNum(value) | JStr(value) | JList(items) | JObj(fields)`, so they're handled with `match`. Numbers are floats, objects keep their key order, and `to_json` writes compact text. A parse error is `BadJson(msg, pos)`, with `pos` counting characters. The JSON parser is written by hand in both implementations so that they give the same results and errors. Native HTTP uses Windows' WinHTTP; when a request fails, the `HttpFailed` message can be worded differently from the interpreter's. `examples/todo.jabr` is a complete program built on these: a to-do list kept in a JSON file (`jabr run examples/todo.jabr add "buy milk"`).
+
+## Formatting
+
+`jabr fmt FILE...` rewrites files in one canonical layout, and `jabr fmt --check FILE...` only lists the files that would change (exit 1 if any). It keeps the program's line structure, every literal and every comment:
+- **Indentation:** 2 spaces per block, plus 2 per open bracket on continuation lines and for lines that continue a pipeline with `|`.
+- **Spacing:** one space around operators and after `,` and `:`. No space inside brackets, around `.`, or after a unary `-`.
+- **Blank lines:** at most one in a row, plus one around every multi-line top-level item.
+
+A space between a name and `(` is kept as written, because it matters: `map (x -> x * 2)` passes a lambda to a pipeline step, while `f(x)` is a call. After formatting, the result is parsed again and compared with the original; if the meaning would change, the file is left as it is.
 
 ## A taste
 
@@ -156,6 +181,7 @@ demo.jabr:13:36: error[E0401]: return value of fn labels: expected [str], got [i
 | `jabr/checker.py` | Static effect checks |
 | `jabr/typecheck.py` | Static type checker: inference, exhaustive match, none checks |
 | `jabr/prove.py` | Contract proofs with Z3 |
+| `jabr/jsonlib.py` | JSON parser and writer (the native runtime follows the same rules) |
 | `jabr/props.py` | Contract tests with random inputs (run by `jabr test`) |
 | `jabr/interp.py` | Evaluator with type, contract and effect checks |
 | `jabr/stdlib.py` | Built-in functions |

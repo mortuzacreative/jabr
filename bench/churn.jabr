@@ -2,7 +2,9 @@
 fn label(i: int) -> str = "item-{i}"
 
 var total = 0
+
 for i in range(3000000)
   let parts = [label(i), label(i + 1)]
   total += parts | map .len | sum
+
 print(total)

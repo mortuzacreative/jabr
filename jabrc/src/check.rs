@@ -20,6 +20,16 @@ const SIGS: &[(&str, &[&str])] = &[
     ("random", &["() -> float"]),
     ("read_file", &["(str) -> str ! IoErr"]),
     ("write_file", &["(str, str) -> none ! IoErr"]),
+    ("append_file", &["(str, str) -> none ! IoErr"]),
+    ("file_exists", &["(str) -> bool"]),
+    ("list_dir", &["(str) -> [str] ! IoErr"]),
+    ("args", &["() -> [str]"]),
+    ("env", &["(str) -> str?"]),
+    ("parse_json", &["(str) -> Json ! JsonErr"]),
+    ("to_json", &["(Json) -> str"]),
+    ("json_get", &["(Json, str) -> Json"]),
+    ("http_get", &["(str) -> str ! HttpErr"]),
+    ("http_post", &["(str, str) -> str ! HttpErr"]),
     ("str", &["(a) -> str"]),
     ("int", &["(a) -> int"]),
     ("float", &["(a) -> float"]),
@@ -301,7 +311,11 @@ impl<'p> Checker<'p> {
     }
 
     fn restore(&mut self, snap: &Snapshot) {
+        // variables made since the snapshot keep their numbers (unbound again), so a later
+        // fresh variable never reuses the number of one that something may still refer to
+        let n = self.subst.len();
         self.subst = snap.0.clone();
+        self.subst.resize(n, None);
         self.errors.truncate(snap.1);
     }
 
@@ -560,12 +574,24 @@ impl<'p> Checker<'p> {
                 }
                 if let Some(other) = other {
                     if let Ty::Fn(of) = self.prune(other) {
-                        for (_, s) in &sigs {
-                            if let T::Fn(ps, _) = &s.k {
-                                if ps.len() == of.params.len() {
-                                    return Some(self.sig_fn(s));
-                                }
+                        // an overloaded builtin passed as a function (`map unwrap`): the first
+                        // form whose parameters fit, else the first with the right number
+                        let same: Vec<TypeExpr> = sigs
+                            .iter()
+                            .filter(|(_, s)| matches!(&s.k, T::Fn(ps, _) if ps.len() == of.params.len()))
+                            .map(|(_, s)| s.clone())
+                            .collect();
+                        for s in &same {
+                            let snap = self.snapshot();
+                            let f = self.sig_fn(s);
+                            let fits = f.params.iter().zip(of.params.iter()).all(|(p, q)| self.unify(p, q));
+                            self.restore(&snap);
+                            if fits {
+                                return Some(self.sig_fn(s));
                             }
+                        }
+                        if let Some(s) = same.first() {
+                            return Some(self.sig_fn(s));
                         }
                     }
                 }

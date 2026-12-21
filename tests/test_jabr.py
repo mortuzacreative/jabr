@@ -632,6 +632,38 @@ class Cli(unittest.TestCase):
 
 
 
+class Stdlib(unittest.TestCase):
+    def run_src(self, src, *args):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "t.jabr")
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(src)
+            return cli("run", path, *args)
+
+    def test_args_and_env(self):
+        r = self.run_src("fn main() -> none uses io\n  print(args(), env(\"JABR_NOT_SET_X\"))\n", "a", "b c")
+        self.assertEqual(r.stdout, '["a", "b c"] none\n', r.stderr)
+
+    def test_json_round_trip_and_errors(self):
+        r = self.run_src(
+            'let j = unwrap(parse_json("[1, 2.5, \\"x\\", \\{\\"k\\": null\\}]"))\n'
+            "print(to_json(j), parse_json(\"[1,\"))\n")
+        self.assertEqual(r.stdout, '[1,2.5,"x",{"k":null}] Err(BadJson(msg: "expected a value", pos: 3))\n', r.stderr)
+
+    def test_files(self):
+        with tempfile.TemporaryDirectory() as d:
+            f = os.path.join(d, "x.txt").replace("\\", "/")
+            r = self.run_src(
+                "fn main() -> none uses fs, io\n"
+                f'  print(write_file("{f}", "a"), append_file("{f}", "b"), read_file("{f}"), file_exists("{f}"))\n'
+                f'  print(list_dir("{d.replace(chr(92), "/")}"))\n')
+            self.assertEqual(r.stdout, 'Ok(none) Ok(none) Ok("ab") true\nOk(["x.txt"])\n', r.stderr)
+
+    def test_http_needs_net(self):
+        r = self.run_src('fn get() -> str ! HttpErr = http_get("http://127.0.0.1:1/")\n')
+        self.assertIn("E0501", r.stderr)
+
+
 class Props(unittest.TestCase):
     """`jabr test` checks contracts with random inputs (jabr/props.py)."""
 

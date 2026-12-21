@@ -1,0 +1,30 @@
+# Test blocks: passing and failing checks, runtime errors, output, and top-level lets.
+type Point = {x: int, y: int}
+
+fn half(n: int) -> int = 100 % n
+
+let origin = Point(0, 0)
+let names = ["ada", "bob"]
+
+test "equal values pass"
+  half(7) == 2
+
+test "a wrong value shows both sides"
+  let p = Point(1, 2)
+  p == origin
+
+test "a true line passes"
+  names | any (n -> n == "bob")
+
+test "a false line fails"
+  names.contains("cy")
+
+test "a runtime error fails only this test"
+  half(0) == 1
+
+test "tests can print"
+  print("hello from a test")
+  names | map .upper == ["ADA", "BOB"]
+
+test "lists compare item by item"
+  [1, 2, 3] | map (x -> x * 2) == [2, 4, 7]

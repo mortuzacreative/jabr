@@ -1101,6 +1101,7 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
         let num = if ts.iter().any(|t| *t == NT::Float) { NT::Float } else { NT::Int };
         let first = ts.first().cloned().unwrap_or(NT::Never);
         let io_err = || NT::Sum(TI(self.cx.p.prelude_types["IoErr"].clone()));
+        let prelude = |n: &str| NT::Sum(TI(self.cx.p.prelude_types[n].clone()));
         Ok(match (name, ts.len()) {
             ("first", 1) | ("last", 1) => NT::Opt(Box::new(first.item())),
             ("keys", 1) => match &first {
@@ -1134,7 +1135,15 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
             ("Err", 1) => NT::Res(Box::new(NT::Never), Box::new(first.clone())),
             ("read_line", 0) => NT::Opt(Box::new(NT::Str)),
             ("read_file", 1) => NT::Res(Box::new(NT::Str), Box::new(io_err())),
-            ("write_file", 2) => NT::Res(Box::new(NT::None), Box::new(io_err())),
+            ("write_file", 2) | ("append_file", 2) => NT::Res(Box::new(NT::None), Box::new(io_err())),
+            ("file_exists", 1) => NT::Bool,
+            ("list_dir", 1) => NT::Res(Box::new(NT::list(NT::Str)), Box::new(io_err())),
+            ("args", 0) => NT::list(NT::Str),
+            ("env", 1) => NT::Opt(Box::new(NT::Str)),
+            ("parse_json", 1) => NT::Res(Box::new(prelude("Json")), Box::new(prelude("JsonErr"))),
+            ("to_json", 1) => NT::Str,
+            ("json_get", 2) => prelude("Json"),
+            ("http_get", 1) | ("http_post", 2) => NT::Res(Box::new(NT::Str), Box::new(prelude("HttpErr"))),
             ("print", _) | ("assert", _) => NT::None,
             ("panic", _) => NT::Never,
             ("abs", 1) | ("pow", 2) => num,
@@ -2039,6 +2048,34 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
         self.b.def_var(lp.idx, next);
         self.b.ins().jump(lp.head, &[]);
         self.b.switch_to_block(lp.exit);
+    }
+
+    // ---------- tests ----------
+
+    /// The last line of a test: report whether it passed (see rt::jabr_test_result).
+    fn gen_test_check(&mut self, c: &TestCheck) -> R<()> {
+        match c {
+            TestCheck::Eq(e) => {
+                let ok = self.gen_val(e, &NT::Bool)?;
+                let (lv, lt) = match self.lookup("%left") {
+                    Some((v, t, _)) => (self.b.use_var(v), t),
+                    None => return self.unsupported(e.line, e.col, "comparing these values in a test"),
+                };
+                let (rv, rt) = match self.lookup("%right") {
+                    Some((v, t, _)) => (self.b.use_var(v), t),
+                    None => return self.unsupported(e.line, e.col, "comparing these values in a test"),
+                };
+                let (lb, rb) = (self.to_bits(lv, &lt), self.to_bits(rv, &rt));
+                let (ld, rd) = (self.dc(&lt), self.dc(&rt));
+                self.rt("jabr_test_result", &[ok, lb, ld, rb, rd]);
+            }
+            TestCheck::True(e) => {
+                let ok = self.gen_val(e, &NT::Bool)?;
+                let zero = self.ic(0);
+                self.rt("jabr_test_result", &[ok, zero, zero, zero, zero]);
+            }
+        }
+        Ok(())
     }
 
     // ---------- function values ----------
@@ -3059,6 +3096,33 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                 });
             }
             ("read_line", 0) => return Ok((Some(self.rt1("jabr_read_line", &[])), NT::Opt(Box::new(NT::Str)))),
+            ("append_file", 2) | ("file_exists", 1) | ("list_dir", 1) | ("args", 0) | ("env", 1) | ("parse_json", 1) | ("to_json", 1)
+            | ("json_get", 2) | ("http_get", 1) | ("http_post", 2) => {
+                let json = NT::Sum(TI(self.cx.p.prelude_types["Json"].clone()));
+                let ts: Vec<NT> = match name {
+                    "to_json" => vec![json],
+                    "json_get" => vec![json, NT::Str],
+                    _ => vec![NT::Str; srcs.len()],
+                };
+                let mut args = vec![];
+                for (s, t) in srcs.into_iter().zip(&ts) {
+                    args.push(self.arg_val(s, t, e)?);
+                }
+                let t = self.call_type_with(name, ts, e)?;
+                let f = match name {
+                    "append_file" => "jabr_append_file",
+                    "file_exists" => "jabr_file_exists",
+                    "list_dir" => "jabr_list_dir",
+                    "args" => "jabr_args",
+                    "env" => "jabr_env",
+                    "parse_json" => "jabr_parse_json",
+                    "to_json" => "jabr_to_json",
+                    "json_get" => "jabr_json_get",
+                    "http_get" => "jabr_http_get",
+                    _ => "jabr_http_post",
+                };
+                return Ok((Some(self.rt1(f, &args)), t));
+            }
             ("read_file" | "write_file", _) => {
                 let mut args = vec![];
                 for s in srcs {
@@ -3774,12 +3838,22 @@ fn host_isa() -> OwnedTargetIsa {
 
 /// Compile a program to machine code in memory, for `jabr run`.
 pub fn compile(p: &Program, mid: usize) -> Result<Native, Vec<JabrError>> {
+    compile_jit(p, mid, None)
+}
+
+/// Compile test number `i` of the main module (its module's `let`s, then the test), for
+/// `jabr test`. It prints a result line that the test runner reads (rt::jabr_test_result).
+pub fn compile_test(p: &Program, mid: usize, i: usize) -> Result<Native, Vec<JabrError>> {
+    compile_jit(p, mid, Some(i))
+}
+
+fn compile_jit(p: &Program, mid: usize, test: Option<usize>) -> Result<Native, Vec<JabrError>> {
     let mut jb = JITBuilder::with_isa(host_isa(), default_libcall_names());
     for (name, ptr, _, _) in &rt::functions() {
         jb.symbol(*name, *ptr);
     }
     jb.symbol("jabr_gc_flag", crate::gc::GC_FLAG.as_ptr() as *const u8);
-    let g = generate(p, mid, JITModule::new(jb))?;
+    let g = generate(p, mid, JITModule::new(jb), test)?;
     let mut module = g.module;
     module.finalize_definitions().expect("finalize native code");
     Ok(Native { module, main: g.main, messages: g.messages, descs: g.descs })
@@ -3790,7 +3864,7 @@ pub fn compile(p: &Program, mid: usize) -> Result<Native, Vec<JabrError>> {
 /// `jabr_rt_start` in the runtime library; the linker resolves runtime functions by name.
 pub fn compile_object(p: &Program, mid: usize) -> Result<Vec<u8>, Vec<JabrError>> {
     let builder = ObjectBuilder::new(host_isa(), "jabr_program", default_libcall_names()).expect("object builder");
-    let g = generate(p, mid, ObjectModule::new(builder))?;
+    let g = generate(p, mid, ObjectModule::new(builder), None)?;
     let mut module = g.module;
     let tables = rt::encode_tables(&g.messages, &g.descs);
     let tables_len = tables.len() as i64;
@@ -3840,7 +3914,14 @@ struct Generated<M: Module> {
     descs: Vec<rt::ObjDesc>,
 }
 
-fn generate<M: Module>(p: &Program, mid: usize, mut module: M) -> Result<Generated<M>, Vec<JabrError>> {
+/// How a test's last line is checked: `a == b` (showing both values when they differ), or a
+/// bool that must be true.
+enum TestCheck {
+    Eq(Expr),
+    True(Expr),
+}
+
+fn generate<M: Module>(p: &Program, mid: usize, mut module: M, test: Option<usize>) -> Result<Generated<M>, Vec<JabrError>> {
     let m = &p.modules[mid];
     let table = rt::functions();
     let machine = |a: &rt::A| match a {
@@ -3895,7 +3976,38 @@ fn generate<M: Module>(p: &Program, mid: usize, mut module: M) -> Result<Generat
         let lets = p.modules[id].stmts.iter().filter(|s| matches!(s.k, E::Let(..))).map(|s| qualify(p, id, s)).collect();
         stmts.push((id, lets));
     }
-    stmts.push((mid, m.stmts.iter().map(|s| qualify(p, mid, s)).collect()));
+    // `jabr test`: the main module's `let`s, then one test's statements; its last line is
+    // checked (TestCheck) instead of run as a statement.
+    let mut check: Option<TestCheck> = None;
+    match test {
+        None => stmts.push((mid, m.stmts.iter().map(|s| qualify(p, mid, s)).collect())),
+        Some(i) => {
+            let mut ss: Vec<Expr> = m.stmts.iter().filter(|s| matches!(s.k, E::Let(..))).map(|s| qualify(p, mid, s)).collect();
+            let body = qualify(p, mid, &m.tests[i].body);
+            let mut lines = match body.k {
+                E::Block(items) => items,
+                _ => vec![body],
+            };
+            if let Some(last) = lines.pop() {
+                ss.extend(lines);
+                let bind = |name: &str, e: Expr| -> Expr {
+                    let (l, c) = (e.line, e.col);
+                    Expr::new(E::Let(Pat { k: P::Bind(name.into()), line: l, col: c }, false, None, Box::new(e)), l, c)
+                };
+                check = Some(match last.k {
+                    E::Binary(op, a, b) if op == "==" => {
+                        let (l, c) = (last.line, last.col);
+                        ss.push(bind("%left", *a));
+                        ss.push(bind("%right", *b));
+                        let n = |x: &str| Box::new(Expr::new(E::Name(x.into()), l, c));
+                        TestCheck::Eq(Expr::new(E::Binary("==".into(), n("%left"), n("%right")), l, c))
+                    }
+                    _ => TestCheck::True(last),
+                });
+            }
+            stmts.push((mid, ss));
+        }
+    }
 
     // Only functions reachable from the top level (and main) are compiled, from any module.
     let mut queue: Vec<(usize, String)> = vec![];
@@ -3906,7 +4018,12 @@ fn generate<M: Module>(p: &Program, mid: usize, mut module: M) -> Result<Generat
             queue.extend(names.into_iter().map(|n| (*id, n)));
         }
     }
-    if matches!(m.env.get("main"), Some(Val::UserFn(d, id)) if *id == mid && d.params.is_empty()) {
+    if let Some(TestCheck::Eq(e) | TestCheck::True(e)) = &check {
+        let mut names = vec![];
+        called_names(e, &mut names);
+        queue.extend(names.into_iter().map(|n| (mid, n)));
+    }
+    if test.is_none() && matches!(m.env.get("main"), Some(Val::UserFn(d, id)) if *id == mid && d.params.is_empty()) {
         queue.push((mid, "main".into()));
     }
     let mut defs: HashMap<(usize, String), Rc<FnDef>> = HashMap::new();
@@ -4081,6 +4198,13 @@ fn generate<M: Module>(p: &Program, mid: usize, mut module: M) -> Result<Generat
         }
         g.cx.mid = mid;
         if ok {
+            if let Some(c) = &check {
+                if g.gen_test_check(c).is_err() {
+                    ok = false;
+                }
+            }
+        }
+        if ok && test.is_none() {
             if let Some(info) = g.cx.fns.get(&(mid, "main".to_string())).cloned() {
                 if info.params.is_empty() {
                     let f = g.fref(info.id);

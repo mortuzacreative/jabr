@@ -12,7 +12,7 @@ from .interp import Interp
 USAGE = """Jabr {v} (prototype interpreter)
 
 usage:
-  jabr run FILE      run a program (top-level code, then main() if it exists)
+  jabr run FILE [ARGS...]   run a program (top-level code, then main()); args() gives ARGS
   jabr test FILE     run the `test` blocks in a file, then test contracts with random inputs
   jabr check FILE    check a file without running it
   jabr prove FILE    show which contracts are proven for every input (needs z3-solver)
@@ -71,7 +71,7 @@ def main(argv):
     if cmd == "version":
         print(f"jabr {__version__}")
         return 0
-    if cmd not in ("run", "test", "check", "prove") or len(argv) != 2:
+    if cmd not in ("run", "test", "check", "prove") or len(argv) < 2 or (cmd != "run" and len(argv) != 2):
         print(USAGE.format(v=__version__), file=sys.stderr)
         return 2
     path = argv[1]
@@ -83,6 +83,7 @@ def main(argv):
         return 2
 
     interp = Interp()
+    interp.program_args = argv[2:]
     try:
         m = interp.load_main(src, path)
     except JabrError as e:

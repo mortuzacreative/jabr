@@ -20,12 +20,16 @@ let row = grid[0]
 print(grid, row)
 
 var squares = []
+
 for i in range(5)
   squares = squares + [i * i]
+
 print(squares)
 
 var counts = [0, 0, 0]
+
 for x in [0, 2, 2, 1, 2]
   counts[x] += 1
+
 print(counts)
 print(["pear", "fig", "apple"] | sort, [2.5, -1.0, 3.25] | sort)
