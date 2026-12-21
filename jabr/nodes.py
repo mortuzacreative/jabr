@@ -296,6 +296,25 @@ class PTuple(Node):
     col: int = 0
 
 
+@node
+class PList(Node):
+    """`[a, b]` (exactly two items) or `[a, ..rest]` (one or more; rest is the list after
+    them). rest is None without `..`, "_" for a bare `..`."""
+    items: list
+    rest: Any
+    line: int = 0
+    col: int = 0
+
+
+@node
+class PGuard(Node):
+    """`pattern if cond`: an arm that applies only when cond is true (only at the top of an arm)."""
+    pattern: Any
+    cond: Any
+    line: int = 0
+    col: int = 0
+
+
 # ---------- types ----------
 
 @node

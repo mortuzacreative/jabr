@@ -1,0 +1,11 @@
+2026-12-21 09:00:01 INFO web: server started on port 8080
+2026-12-21 09:00:05 INFO db: connected to orders
+2026-12-21 09:01:12 WARN web: slow request /orders took 1200 ms
+2026-12-21 09:02:40 ERROR db: timeout after 30 s
+2026-12-21 09:02:41 ERROR db: timeout after 30 s
+2026-12-21 09:03:00 INFO web: GET /orders 200
+2026-12-21 09:03:30 ERROR payments: card declined for order 41
+this line is not a log line
+2026-12-21 09:04:02 WARN db: retrying connection
+2026-12-21 09:05:10 ERROR db: timeout after 30 s
+2026-12-21 09:06:00 INFO web: GET /health 200

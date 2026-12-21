@@ -27,6 +27,9 @@ Machine: Windows 11, 16 logical cores. Median of 3 runs, in milliseconds. Lower 
   speed as `jabr run` (fib 31 ms, sieve 82 ms). Functions are aligned to 64 bytes; without that, the built sieve
   took 100 ms against 82 ms under the JIT, because of where a hot loop happened to sit in memory.
   `examples\shapes.jabr` built takes 17 ms from process start to exit (31 ms with `--embed`, which compiles at start).
+- Call traces (2026-12-21): native code now records each running function's name, so errors can list the
+  calls that led to them. That costs one store per call: fib(32), which is nothing but calls, went from
+  about 31 to about 34 ms. The sieve is unchanged.
 - JIT languages were warmed up before timing; Python has no JIT.
 - C, C++, Rust and Go were not measured: no compiler for them is installed on this machine.
 

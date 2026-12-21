@@ -17,7 +17,7 @@ from .errors import JabrError
 from .lexer import Lexer
 from .nodes import (
     Assign, Attr, Binary, Block, Call, FnDef, For, If, Index, Lambda, Let, ListLit, Lit,
-    MapLit, Match, Name, Pipe, PBind, PCtor, PLit, PTuple, PWild, Return, Str, TFn, TList,
+    MapLit, Match, Name, Pipe, PBind, PCtor, PGuard, PList, PLit, PTuple, PWild, Return, Str, TFn, TList,
     TMap, TName, TOpt, TResult, Try, TTuple, TupleLit, TypeDef, Unary, While, With,
 )
 from .values import Builtin, Ctor, ModuleVal, Struct, UserFn, show
@@ -157,6 +157,7 @@ SIGS = {
     "join": ["([str]) -> str", "([str], str) -> str"],
     "contains": ["(a, b) -> bool"], "is_empty": ["(a) -> bool"],
     "keys": ["({k: v}) -> [k]"], "values": ["({k: v}) -> [v]"], "items": ["({k: v}) -> [(k, v)]"],
+    "to_map": ["([(k, v)]) -> {k: v}"],
     "get": ["({k: v}, k) -> v?", "([a], int) -> a?", "(str, int) -> str?"],
     "put": ["({k: v}, k, v) -> {k: v}"], "remove": ["({k: v}, k) -> {k: v}"],
     "lower": ["(str) -> str"], "upper": ["(str) -> str"], "trim": ["(str) -> str"],
@@ -1193,6 +1194,23 @@ class Checker:
             if not self.comparable(t, lt):
                 self.err(p, f"pattern {show(p.value, True)} can't match a {self.fmt(t)}", "E0704")
             return
+        if c is PGuard:
+            self.bind_pattern(p.pattern, t, sc, mutable)
+            self.check_bool(p.cond, sc, "a match guard", "E0407")
+            return
+        if c is PList:
+            if type(t) is ListT:
+                elem = t.elem
+            elif t is ANY or type(t) is Var:
+                elem = ANY
+            else:
+                self.err(p, f"a list pattern can't match {self.fmt(t)}", "E0704")
+                elem = ANY
+            for sp in p.items:
+                self.bind_pattern(sp, elem, sc, mutable)
+            if p.rest is not None and p.rest != "_":
+                self.define(sc, p.rest, ListT(elem) if elem is not ANY else ANY, mutable, p)
+            return
         if c is PTuple:
             if type(t) is TupleT and len(t.items) == len(p.items):
                 for sp, st in zip(p.items, t.items):
@@ -1248,11 +1266,14 @@ class Checker:
     def missing_cases(self, pats, t):
         """What values of type t do these patterns fail to match? [] means all covered."""
         t = self.prune(t)
+        pats = [p for p in pats if type(p) is not PGuard]  # a guarded arm may not apply
         if any(self.irrefutable(p) for p in pats):
             return []
         c = type(t)
         if c in (AnyT, Var):
             return []
+        if c is ListT:
+            return self.missing_lengths(pats)
         if c is NamedT and t.ti.kind == "sum":
             variants = [(v, [self.to_type(ft, t.ti.module) for _, ft in fields]) for v, fields in t.ti.variants.items()]
         elif c is ResT:
@@ -1282,6 +1303,21 @@ class Checker:
                 missing += [f"{vname}({x})" for x in inner]
             # several fields with nested patterns: not checked (the runtime still reports a missed case)
         return missing
+
+    def missing_lengths(self, pats):
+        """List patterns cover lengths: [] and [x] cover 0 and 1; [x, ..rest] covers 1 or more.
+        Only patterns whose items always match count (`["add", x]` covers nothing for sure)."""
+        simple = [p for p in pats if type(p) is PList and all(self.irrefutable(x) for x in p.items)]
+        exact = {len(p.items) for p in simple if p.rest is None}
+        open_from = min((len(p.items) for p in simple if p.rest is not None), default=None)
+        n = 0
+        while n in exact:
+            n += 1
+        if open_from is not None and n >= open_from:
+            return []
+        if open_from is None and (not exact or n > max(exact)):
+            return [f"lists with {n} or more items"]
+        return ["an empty list" if n == 0 else f"a list with {n} item{'' if n == 1 else 's'}"]
 
     def check_exhaustive(self, e, st):
         missing = self.missing_cases([pat for pat, _ in e.arms], st)

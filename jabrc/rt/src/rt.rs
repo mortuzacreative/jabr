@@ -731,6 +731,17 @@ pub extern "C" fn jabr_map_items(p: i64) -> i64 {
     )
 }
 
+/// to_map(pairs): a map from (key, value) tuples; a repeated key keeps its place, last value wins.
+#[no_mangle]
+pub extern "C" fn jabr_to_map(pairs: i64, kd: i64) -> i64 {
+    let m = jabr_map_new();
+    for p in list_items(pairs).iter() {
+        let f = obj_fields(*p);
+        jabr_map_put(m, f[0], f[1], kd);
+    }
+    m
+}
+
 /// count_by: add one to the count for key k.
 #[no_mangle]
 pub extern "C" fn jabr_map_count_add(p: i64, k: u64, kd: i64) {
@@ -1038,14 +1049,67 @@ pub extern "C" fn jabr_print_end() {
 
 // ---------- runtime errors ----------
 
+/// Nested calls allowed before a stack overflow error (E0711); the same as codegen::MAX_DEPTH.
+pub const MAX_DEPTH: usize = 100_000;
+
+/// The name (a NUL-terminated string in the program's data) of each running user function, by
+/// call depth (slot 0 is unused): what an error's "in fn ..." lines show, innermost first.
+#[export_name = "jabr_call_names"]
+pub static mut CALL_NAMES: [usize; MAX_DEPTH + 2] = [0; MAX_DEPTH + 2];
+
+/// The address of the innermost slot in use in CALL_NAMES. A call writes its name one slot up
+/// and moves this there; returning moves it back. (So the call depth is (top - base) / 8.)
+#[export_name = "jabr_call_top"]
+pub static CALL_TOP: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn call_base() -> usize {
+    std::ptr::addr_of!(CALL_NAMES) as usize
+}
+
+/// The functions an error happened in, innermost first (at most 15, as in the interpreter).
+fn call_trace() -> String {
+    let top = CALL_TOP.load(std::sync::atomic::Ordering::Relaxed);
+    let depth = (top.saturating_sub(call_base()) / 8).min(MAX_DEPTH + 1);
+    let mut out = String::new();
+    for d in (1..=depth).rev().take(15) {
+        let p = unsafe { (*std::ptr::addr_of!(CALL_NAMES))[d] } as *const std::ffi::c_char;
+        if p.is_null() {
+            continue;
+        }
+        let name = unsafe { std::ffi::CStr::from_ptr(p) }.to_string_lossy();
+        out.push_str(&format!("\n  in fn {}", name));
+    }
+    out
+}
+
 fn fail_with(i: i64, values: Vec<String>) -> ! {
     let _ = std::io::stdout().flush();
     let mut text = MESSAGES.get().expect("messages are set before running")[i as usize].clone();
     for v in values {
         text = text.replacen('\u{1}', &v, 1);
     }
-    eprintln!("{}\n", text);
+    eprintln!("{}{}\n", text, call_trace());
     std::process::exit(1)
+}
+
+/// A contract error with a `values:` line: `values` is a tuple of the values to show.
+#[no_mangle]
+pub extern "C" fn jabr_fail_values(i: i64, values: u64, d: i64) {
+    let fds = obj_desc(d).variants[0].2.clone();
+    let shown = obj_fields(values)
+        .iter()
+        .zip(fds)
+        .map(|(v, fd)| {
+            let mut s = String::new();
+            show_bits(*v, fd, true, &mut s);
+            // as the interpreter's short(): at most 60 characters
+            if s.chars().count() > 60 {
+                s = s.chars().take(57).collect::<String>() + "...";
+            }
+            s
+        })
+        .collect();
+    fail_with(i, shown)
 }
 
 fn fail_index(msg: i64, i: i64, len: i64) -> ! {
@@ -1178,6 +1242,8 @@ pub fn functions() -> Vec<(&'static str, *const u8, Vec<A>, Option<A>)> {
         f!(jabr_str_to_int, [I, I], Some(I)),
         f!(jabr_str_to_float, [I, I], Some(F)),
         f!(jabr_list_new, [I, I], Some(I)),
+        f!(jabr_to_map, [I, I], Some(I)),
+        f!(jabr_fail_values, [I, I, I], None),
         f!(jabr_test_result, [B, I, I, I, I], None),
         f!(jabr_append_file, [I, I], Some(I)),
         f!(jabr_file_exists, [I], Some(B)),
@@ -1257,6 +1323,7 @@ pub fn run_program(code: extern "C" fn()) {
     let handle = std::thread::Builder::new()
         .stack_size(1 << 30)
         .spawn(move || {
+            CALL_TOP.store(call_base(), std::sync::atomic::Ordering::Relaxed);
             // the collector scans this thread's stack from here down
             let top = 0usize;
             crate::gc::STACK_TOP.store(&top as *const usize as usize, std::sync::atomic::Ordering::Relaxed);

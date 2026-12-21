@@ -1,0 +1,27 @@
+# List patterns ([], [x], [x, ..rest]) and guards (pattern if cond) in match.
+fn describe(xs: [int]) -> str =
+  match xs
+    [] -> "empty"
+    [x] -> "one: {x}"
+    [0, ..rest] -> "starts with 0, then {rest}"
+    [a, b] if a > b -> "two, falling"
+    [a, b] -> "two: {a} {b}"
+    [first, .._] -> "many, first {first}"
+
+fn cmd(args: [str]) -> str =
+  match args
+    ["add", ..words] if len(words) > 0 -> "add {words | join(" ")}"
+    ["done", n] if is_digits(n) -> "done {n}"
+    ["list"] -> "list"
+    _ -> "usage"
+
+fn total(xs: [int]) -> int =
+  match xs
+    [] -> 0
+    [x, ..rest] -> x + total(rest)
+
+for xs in [[], [5], [0, 1, 2], [3, 1], [1, 3], [7, 8, 9]]
+  print(describe(xs))
+
+print(cmd(["add", "buy", "milk"]), cmd(["add"]), cmd(["done", "3"]), cmd(["done", "x"]), cmd(["list"]), cmd([]))
+print(total([1, 2, 3, 4]))

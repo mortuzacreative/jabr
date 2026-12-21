@@ -12,7 +12,8 @@ from .interp import Interp
 USAGE = """Jabr {v} (prototype interpreter)
 
 usage:
-  jabr run FILE [ARGS...]   run a program (top-level code, then main()); args() gives ARGS
+  jabr run FILE [ARGS...] [-- ARGS...]   run a program (top-level code, then main());
+                     args() gives ARGS (after `--`, even ones like --json)
   jabr test FILE     run the `test` blocks in a file, then test contracts with random inputs
   jabr check FILE    check a file without running it
   jabr prove FILE    show which contracts are proven for every input (needs z3-solver)
@@ -62,6 +63,11 @@ def prove_report(m, interp, path, as_json):
 
 
 def main(argv):
+    # everything after `--` goes to the program (args()) as it is: `jabr run app.jabr -- --json`
+    passed = []
+    if "--" in argv:
+        i = argv.index("--")
+        argv, passed = argv[:i], argv[i + 1:]
     as_json = "--json" in argv
     argv = [a for a in argv if a != "--json"]
     if not argv or argv[0] in ("-h", "--help", "help"):
@@ -83,7 +89,7 @@ def main(argv):
         return 2
 
     interp = Interp()
-    interp.program_args = argv[2:]
+    interp.program_args = argv[2:] + passed
     try:
         m = interp.load_main(src, path)
     except JabrError as e:

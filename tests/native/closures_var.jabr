@@ -1,0 +1,22 @@
+# Lambdas that use a `var`: allowed natively when the variable doesn't change after the lambda.
+fn scaled(xs: [int]) -> [int]
+  var factor = 1
+  for x in xs
+    if x > factor
+      factor = x
+  let scale: int -> int = v -> v * factor
+  xs | map scale
+
+fn labels(names: [str]) -> [str]
+  var prefix = "item"
+  if len(names) > 2
+    prefix = "entry"
+  var count = 0
+  count += len(names)
+  let label: str -> str = n -> "{prefix} {n} of {count}"
+  names | map label
+
+var base = 10
+base = base * 2
+let add_base: int -> int = x -> x + base
+print(scaled([3, 1, 4]), labels(["a", "b", "c"]), add_base(1), [1, 2] | map add_base)

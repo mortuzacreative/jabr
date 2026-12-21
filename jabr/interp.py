@@ -8,7 +8,7 @@ import time
 from .checker import check_module
 from .errors import JabrError
 from .nodes import (
-    Attr, Binary, Block, FnDef, Index, Let, Name, Param, PBind, PCtor, PLit, PTuple,
+    Attr, Binary, Block, FnDef, Index, Let, Name, Param, PBind, PCtor, PGuard, PList, PLit, PTuple,
     PWild, TestDef, TFn, TList, TMap, TName, TOpt, TResult, TTuple, TypeDef, Use,
     fmt_type,
 )
@@ -616,9 +616,18 @@ class Interp:
         v = self.eval(n.subject, env)
         for pat, body in n.arms:
             binds = {}
+            guard = None
+            if type(pat) is PGuard:
+                pat, guard = pat.pattern, pat.cond
             if self.match_pat(pat, v, binds):
                 e2 = Env(env)
                 e2.vars.update(binds)
+                if guard is not None:
+                    ok = self.eval(guard, e2)
+                    if type(ok) is not bool:
+                        raise err_at(guard, f"a match guard must be a bool, got {kind(ok)}", "E0407")
+                    if not ok:
+                        continue
                 return self.eval(body, e2)
         raise err_at(n, f"no match arm handles {short(v)}", "E0705",
                      fix="add an arm for this case, or `_ -> ...` as the last arm")
@@ -648,6 +657,15 @@ class Interp:
             if type(v) is not tuple or len(v) != len(p.items):
                 return False
             return all(self.match_pat(sp, sv, binds) for sp, sv in zip(p.items, v))
+        if t is PList:
+            n = len(p.items)
+            if type(v) is not list or (len(v) != n if p.rest is None else len(v) < n):
+                return False
+            if not all(self.match_pat(sp, sv, binds) for sp, sv in zip(p.items, v)):
+                return False
+            if p.rest is not None and p.rest != "_":
+                binds[p.rest] = v[n:]
+            return True
         raise err_at(p, "bad pattern", "E0704")
 
     def ev_Try(self, n, env):

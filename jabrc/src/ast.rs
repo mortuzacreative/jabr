@@ -103,7 +103,12 @@ impl Expr {
             }
             E::Match(s, arms) => {
                 let mut v: Vec<&Expr> = vec![s];
-                v.extend(arms.iter().map(|(_, b)| b));
+                for (p, b) in arms {
+                    if let P::Guard(_, g) = &p.k {
+                        v.push(g);
+                    }
+                    v.push(b);
+                }
                 v
             }
             E::Try(e) => vec![e],
@@ -152,7 +157,12 @@ impl Expr {
             }
             E::Match(s, arms) => {
                 let mut v: Vec<&mut Expr> = vec![s];
-                v.extend(arms.iter_mut().map(|(_, b)| b));
+                for (p, b) in arms.iter_mut() {
+                    if let P::Guard(_, g) = &mut p.k {
+                        v.push(g);
+                    }
+                    v.push(b);
+                }
                 v
             }
             E::Try(e) => vec![e],
@@ -186,6 +196,11 @@ pub enum P {
     Lit(Lit),
     Ctor(String, Vec<Pat>),
     Tuple(Vec<Pat>),
+    /// `[a, b]` (exactly these items) or `[a, ..rest]` (one or more): the rest binding is
+    /// Some("_") for a bare `..`, None without `..`.
+    List(Vec<Pat>, Option<String>),
+    /// `pattern if cond`: only at the top of a match arm.
+    Guard(Box<Pat>, Box<Expr>),
 }
 
 #[derive(Clone, Debug)]

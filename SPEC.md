@@ -146,6 +146,18 @@ while i < 10
 
 `match` must be exhaustive: every variant of a sum type, `Ok` and `Err` of a result, `true` and `false`, or a `_` arm. The checker reports missing cases before running, including nested ones like `Err(Bad)`. Patterns: literals, `_`, names, `Variant(a, b)`, `(a, b)` tuples, and `Ok(x)` / `Err(e)`.
 
+Lists match by shape: `[]` (empty), `[a, b]` (exactly two items), `[first, ..rest]` (one or more; `rest` is the list after them, and `..` alone ignores it). An arm can have a guard, `pattern if cond -> ...`, and applies only when `cond` is true:
+
+```
+match args()
+  ["add", ..words] if len(words) > 0 -> add(words | join(" "))
+  ["done", n] -> done(n)
+  [] -> usage()
+  _ -> usage()
+```
+
+For exhaustiveness, a guarded arm counts for nothing (its condition may be false). List patterns cover lengths: `[]` and `[x, ..rest]` together cover every list; the checker names a missing case such as "an empty list" or "lists with 2 or more items".
+
 ---
 
 ## 8. Errors
@@ -317,8 +329,8 @@ source ──► lexer ──► parser ──► AST ──► name resolution
 | 1 | Lexer, parser, interpreter, `jabr run` — **done** as a Python reference interpreter (`jabr/`). Includes runtime type, contract and refinement checks, static effect checks, `jabr test`, and `--json` errors. |
 | 2 | Type inference, effects, `jabr check --json` — **done** (`jabr/typecheck.py`): local type inference with unification, exhaustive `match`, and optional/none checks, all before running. |
 | 3 | Contracts with Z3 + generated property tests — **done:** Z3 proofs (`jabr prove`), and random-input contract tests with shrinking in `jabr test` (`jabr/props.py`). |
-| 4 | Cranelift native backend — **started:** the Rust front end (`jabrc/`: lexer, parser, type checker, effects, modules) runs `jabr check` natively, with results identical to the Python version on 89 programs. **Cranelift JIT code generation started:** `jabr run` compiles int/float/bool/str and lists, functions, loops, contracts and inlined pipelines to machine code; fib(32) runs in about 31 ms and a 10M sieve in about 85 ms (bool lists use a byte per item; list checks are hoisted out of loops that allocate nothing). Records, tuples, sum types, `match`, optionals, results and maps are native too; every example and benchmark program runs natively. Memory is reclaimed by a conservative garbage collector. `jabr build` compiles ahead of time: Cranelift writes an object file, linked with the runtime library into a 1 MB executable that starts in about 17 ms. Modules (`use`), function values (closures), `jabr test` and the standard library (files, arguments, JSON, HTTP) are native too. **Done**, except contract proofs and random-input contract tests, which stay in the Python toolchain. |
-| 5 | LSP, formatter (`jabr fmt`, one canonical style), package manager — **started:** `jabr fmt` (native) writes the canonical layout and checks that the meaning is unchanged. |
+| 4 | Cranelift native backend — **started:** the Rust front end (`jabrc/`: lexer, parser, type checker, effects, modules) runs `jabr check` natively, with results identical to the Python version on 89 programs. **Cranelift JIT code generation started:** `jabr run` compiles int/float/bool/str and lists, functions, loops, contracts and inlined pipelines to machine code; fib(32) runs in about 31 ms and a 10M sieve in about 85 ms (bool lists use a byte per item; list checks are hoisted out of loops that allocate nothing). Records, tuples, sum types, `match`, optionals, results and maps are native too; every example and benchmark program runs natively. Memory is reclaimed by a conservative garbage collector. `jabr build` compiles ahead of time: Cranelift writes an object file, linked with the runtime library into a 1 MB executable that starts in about 17 ms. Modules (`use`), function values (closures), `jabr test` and the standard library (files, arguments, JSON, HTTP) are native too, and native errors list the calls that led to them, as the interpreter's do. **Done**, except contract proofs and random-input contract tests, which stay in the Python toolchain. |
+| 5 | LSP, formatter (`jabr fmt`, one canonical style), package manager — **started:** `jabr fmt` (native) writes the canonical layout and checks that the meaning is unchanged; `jabr lsp` is a language server with errors as you type, formatting and an outline (`editors/README.md`). Next: hover, go to definition, completion; a package manager. |
 | 6 | LLVM release backend, WebAssembly target |
 
 ---

@@ -114,7 +114,7 @@ def main():
     TEST_URL = start_server()
     files = sorted(glob.glob(os.path.join(ROOT, "tests", "native", "*.jabr")))
     # examples and benchmark programs that only use natively supported features
-    native_ready = [f"examples/{n}.jabr" for n in ("bank", "errors", "fib", "hello", "orders", "shapes", "todo", "users")]
+    native_ready = [f"examples/{n}.jabr" for n in ("bank", "errors", "fib", "hello", "logstat", "orders", "shapes", "todo", "users")]
     native_ready += [f"bench/tokens/jabr/{n}.jabr" for n in (
         "01_users", "02_fizzbuzz", "03_word_count", "04_shapes", "05_bank", "06_errors", "07_fib", "08_orders",
         "09_grades", "10_palindrome")]

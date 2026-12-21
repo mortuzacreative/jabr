@@ -24,11 +24,12 @@ Without the launcher: `python -m jabr run FILE` from this folder.
 
 | Command | What it does |
 |---|---|
-| `jabr run FILE [ARGS...]` | Runs top-level code, then `main()` if it exists; `args()` gives ARGS |
+| `jabr run FILE [ARGS...] [-- ARGS...]` | Runs top-level code, then `main()` if it exists; `args()` gives ARGS (everything after `--` goes to the program unchanged, even `--json`) |
 | `jabr test FILE` | Runs the file's `test` blocks, then tests contracts with random inputs |
 | `jabr check FILE` | Type-checks and proves contracts, without running |
 | `jabr prove FILE` | Lists every contract as proven, failing, or left to runtime |
 | `jabr fmt FILE... [--check]` | Rewrites files in the one canonical layout (native toolchain) |
+| `jabr lsp` | A language server for editors: errors as you type, formatting, outline (native; see `editors/README.md`) |
 | `--json` | Errors and test results as JSON, for editors and AI agents |
 
 ## Native toolchain (no Python needed)
@@ -59,7 +60,9 @@ Memory is reclaimed by a conservative mark-and-sweep garbage collector (`jabrc/s
 
 `jabr test FILE` runs a file's `test` blocks natively, each in its own process, so a runtime error fails only that test; the output matches the interpreter's. `jabr fmt` rewrites files in the canonical layout (see below).
 
-Not native yet: lambdas that use a `var`, contract proofs (`jabr prove`), and contract tests with random inputs (both in `python -m jabr`). Native runtime errors don't list the chain of calls that led to them, which the interpreter shows.
+Native runtime errors list the calls that led to them (`in fn pct`, `in fn ratio`, `in fn main`), and contract errors show the values involved, exactly as the interpreter does. A lambda may use a `var` when the variable can't change after the lambda is made: every assignment comes before it, outside any loop around it, and the lambda doesn't assign it. Then a copy behaves exactly like the variable. Otherwise native code reports E0801 rather than give a different answer.
+
+Not native yet: lambdas that use a `var` that changes later, contract proofs (`jabr prove`), and contract tests with random inputs (both in `python -m jabr`). Native runtime errors don't list the chain of calls that led to them, which the interpreter shows.
 
 ## Standard library
 
@@ -71,8 +74,13 @@ Besides list, string and math builtins, programs can use files, the command line
 | `args()` → `[str]` (the program's arguments), `env(name)` → `str?`, `print`, `read_line()`, `now()`, `random()` | `io` |
 | `http_get(url)`, `http_post(url, body)` → `str ! HttpErr` (`HttpFailed(msg)`, or `HttpStatus(code, body)` for 4xx/5xx; https works) | `net` |
 | `parse_json(text)` → `Json ! JsonErr`, `to_json(j)` → `str`, `json_get(j, key)` → `Json` (`JNull` if missing) | none |
+| `to_map(pairs)` → `{k: v}`, the inverse of `items(m)` | none |
 
-JSON values have the type `Json = JNull | JBool(value) | JNum(value) | JStr(value) | JList(items) | JObj(fields)`, so they're handled with `match`. Numbers are floats, objects keep their key order, and `to_json` writes compact text. A parse error is `BadJson(msg, pos)`, with `pos` counting characters. The JSON parser is written by hand in both implementations so that they give the same results and errors. Native HTTP uses Windows' WinHTTP; when a request fails, the `HttpFailed` message can be worded differently from the interpreter's. `examples/todo.jabr` is a complete program built on these: a to-do list kept in a JSON file (`jabr run examples/todo.jabr add "buy milk"`).
+JSON values have the type `Json = JNull | JBool(value) | JNum(value) | JStr(value) | JList(items) | JObj(fields)`, so they're handled with `match`. Numbers are floats, objects keep their key order, and `to_json` writes compact text. A parse error is `BadJson(msg, pos)`, with `pos` counting characters. The JSON parser is written by hand in both implementations so that they give the same results and errors. Native HTTP uses Windows' WinHTTP; when a request fails, the `HttpFailed` message can be worded differently from the interpreter's. Two complete programs are built on these:
+- `examples/todo.jabr`: a to-do list kept in a JSON file (`jabr run examples/todo.jabr add "buy milk"`).
+- `examples/logstat.jabr`: a summary of a log file, by level, by component and by most frequent error (`jabr run examples/logstat.jabr`, or `-- examples/app.log --json` for JSON).
+
+Both use list patterns to read their arguments.
 
 ## Formatting
 

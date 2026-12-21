@@ -569,6 +569,20 @@ def _items(I, a, n):
     return list(need_map(a[0], "items", n).items())
 
 
+@builtin("to_map", 1)
+def _to_map(I, a, n):
+    """A map from (key, value) pairs; a repeated key keeps its first place and its last value."""
+    out = {}
+    for pair in need_list(a[0], "to_map", n):
+        if type(pair) is not tuple or len(pair) != 2:
+            raise fail(n, f"to_map needs (key, value) pairs, got {kind(pair)} {short(pair)}")
+        try:
+            out[pair[0]] = pair[1]
+        except TypeError:
+            raise fail(n, f"a {kind(pair[0])} can't be a map key", "E0412")
+    return out
+
+
 @builtin("get", 2)
 def _get(I, a, n):
     c, k = a

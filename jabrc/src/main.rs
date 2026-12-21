@@ -12,6 +12,7 @@ mod embed;
 mod error;
 mod fmt;
 mod lexer;
+mod lsp;
 mod link;
 mod parser;
 mod program;
@@ -28,9 +29,11 @@ fn usage() -> String {
         "Jabr {} (native toolchain)\n\n\
          usage:\n  \
          jabr check FILE    parse and type-check a file without running it\n  \
-         jabr run FILE [ARGS...]   compile to machine code and run; args() gives ARGS\n  \
+         jabr run FILE [ARGS...] [-- ARGS...]   compile to machine code and run; args() gives\n                     \
+         ARGS (after `--`, even ones like --json)\n  \
          jabr build FILE [-o OUT.exe] [--embed]   write a self-contained executable\n  \
          jabr test FILE     run the file's `test` blocks\n  \
+         jabr lsp           a language server for editors (errors as you type, formatting)\n  \
          jabr fmt FILE... [--check]   rewrite files in the canonical layout\n  \
          jabr version\n\n\
          options:\n  \
@@ -61,6 +64,15 @@ fn main() {
         std::process::exit(run_source(&src, &name, false));
     }
     let mut args: Vec<String> = std::env::args().skip(1).collect();
+    // everything after `--` goes to the program (args()) as it is: `jabr run app.jabr -- --json`
+    let passed: Vec<String> = match args.iter().position(|a| a == "--") {
+        Some(i) => {
+            let rest = args[i + 1..].to_vec();
+            args.truncate(i);
+            rest
+        }
+        None => vec![],
+    };
     let json = args.iter().any(|a| a == "--json");
     args.retain(|a| a != "--json");
     let embed_mode = args.iter().any(|a| a == "--embed");
@@ -76,8 +88,9 @@ fn main() {
         }
         Some("check") if args.len() == 2 => check(&args[1], json),
         Some("fmt") if args.len() >= 2 => format_files(&args[1..], json),
+        Some("lsp") => lsp::run(),
         Some("run") if args.len() >= 2 => {
-            let _ = rt::PROGRAM_ARGS.set(args[2..].to_vec()); // what args() gives
+            let _ = rt::PROGRAM_ARGS.set([&args[2..], &passed[..]].concat()); // what args() gives
             run(&args[1], json)
         }
         Some("build") if args.len() == 2 || (args.len() == 4 && args[2] == "-o") => {

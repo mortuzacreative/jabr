@@ -1,0 +1,65 @@
+# Summarize a log file: counts by level and component, and the most common errors.
+#   jabr run examples/logstat.jabr                    (reads examples/app.log)
+#   jabr run examples/logstat.jabr -- examples/app.log --json   (the summary as JSON; after
+#                                                                `--`, --json goes to the program)
+type Level = Info | Warn | Error
+type Entry = {time: str, level: Level, part: str, text: str}
+
+fn level_of(word: str) -> Level? =
+  match word
+    "INFO" -> Info
+    "WARN" -> Warn
+    "ERROR" -> Error
+    _ -> none
+
+fn parse(line: str) -> Entry? =
+  match line.split
+    [date, clock, word, part, ..words] if part.ends_with(":") ->
+      match level_of(word)
+        none -> none
+        level -> Entry("{date} {clock}", level, part.replace(":", ""), words | join(" "))
+    _ -> none
+
+fn level_name(l: Level) -> str =
+  match l
+    Info -> "info"
+    Warn -> "warn"
+    Error -> "error"
+
+fn top(counts: {str: int}, n: int) -> [(str, int)] =
+  items(counts) | sort_desc_by (kv -> kv.1) | take n
+
+fn report(entries: [Entry], skipped: int) -> str
+  let levels = entries | map (e -> level_name(e.level)) | count_by
+  let parts = entries | map .part | count_by
+  let errors = entries | where (e -> e.level == Error) | map .text | count_by
+  let lines = [
+    "{len(entries)} entries ({skipped} lines skipped), from {entries[0].time} to {entries[len(entries) - 1].time}",
+    "by level: " + (items(levels) | map (kv -> "{kv.0} {kv.1}") | join(", ")),
+    "by part:  " + (top(parts, 3) | map (kv -> "{kv.0} {kv.1}") | join(", ")),
+    "top errors:",
+  ]
+  lines + (top(errors, 3) | map (kv -> "  {kv.1} x {kv.0}")) | join("\n")
+
+fn as_json(entries: [Entry], skipped: int) -> str
+  let counts: {str: int} -> Json = m -> JObj(items(m) | map (kv -> (kv.0, JNum(float(kv.1)))) | to_map)
+  let levels = entries | map (e -> level_name(e.level)) | count_by
+  to_json(JObj({"entries": JNum(float(len(entries))), "skipped": JNum(float(skipped)), "levels": counts(levels)}))
+
+fn main() -> none uses fs, io
+  let (path, json) = match args()
+    [] -> ("examples/app.log", false)
+    [p] -> (p, false)
+    [p, "--json"] -> (p, true)
+    _ -> ("", false)
+  match read_file(path)
+    Err(e) -> print("can't read {path}: {e}")
+    Ok(text) ->
+      let entries = text.lines | map parse | where (e -> e != none) | map unwrap
+      let skipped = len(text.lines) - len(entries)
+      if entries.is_empty
+        print("no log entries in {path}")
+      else if json
+        print(as_json(entries, skipped))
+      else
+        print(report(entries, skipped))

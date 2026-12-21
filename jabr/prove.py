@@ -351,6 +351,8 @@ class Prover:
                 for n in walk(pat):
                     if isinstance(n, PBind):
                         env2[n.name] = OPAQUE
+                    elif type(n).__name__ == "PList" and n.rest not in (None, "_"):
+                        env2[n.rest] = OPAQUE
                 self.tr(body, env2, st.incomplete())
             return OPAQUE
         if c is Assign:

@@ -1,0 +1,22 @@
+# A match whose only covering arms have guards is caught before running (guards may be false).
+fn sign(n: int) -> str =
+  match n
+    x if x > 0 -> "positive"
+    x if x < 0 -> "negative"
+    _ if false -> "never"
+    0 -> "zero"
+    _ -> "other"
+
+fn first_big(xs: [int]) -> int =
+  match xs
+    [x, .._] if x > 10 -> x
+    [] -> 0
+    [_, ..rest] -> first_big(rest)
+
+print(sign(3), sign(-2), sign(0), first_big([1, 20, 3]), first_big([1, 2]))
+
+let pick = match [1, 2]
+  [a, b] if a > b -> a
+  [a] -> a
+
+print(pick)

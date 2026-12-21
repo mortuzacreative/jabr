@@ -55,12 +55,12 @@ fn list(tasks: [Task]) -> str =
 
 fn run(cmd: [str], file: str) -> str ! IoErr uses fs
   let tasks = load(file)
-  let rest = cmd | skip 1 | join(" ")
-  match unwrap_or(cmd | first, "")
-    "add" -> if rest == "" then Ok("add what?") else add(tasks, rest, file)
-    "done" -> done(tasks, rest, file)
-    "list" -> Ok(list(tasks))
-    "clear" -> clear(tasks, file)
+  match cmd
+    ["add", ..words] if len(words) > 0 -> add(tasks, words | join(" "), file)
+    ["add"] -> Ok("add what?")
+    ["done", n] -> done(tasks, n, file)
+    ["list"] -> Ok(list(tasks))
+    ["clear"] -> clear(tasks, file)
     _ -> Ok("usage: todo add TEXT | done ID | list | clear")
 
 fn main() -> none uses fs, io

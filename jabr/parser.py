@@ -16,7 +16,7 @@ from .errors import JabrError
 from .lexer import Lexer, describe
 from .nodes import (
     Assign, Attr, Binary, Block, Call, FnDef, For, If, Index, Lambda, Let, ListLit,
-    Lit, MapLit, Match, Module, Name, Param, PBind, PCtor, Pipe, PLit, PTuple, PWild,
+    Lit, MapLit, Match, Module, Name, Param, PBind, PCtor, PGuard, Pipe, PList, PLit, PTuple, PWild,
     Return, Str, TestDef, TFn, TList, TMap, TName, TOpt, TResult, Try, TTuple,
     TupleLit, TypeDef, Unary, Use, While, With,
 )
@@ -411,6 +411,21 @@ class Parser:
                     break
             self.expect("OP", ")")
             return PTuple(items, tok.line, tok.col)
+        if self.accept("OP", "["):
+            items, rest = [], None
+            while not self.at_op("]"):
+                if self.at_op(".") and self.peek(1).is_("OP", "."):
+                    self.advance()
+                    self.advance()
+                    rest = self.advance().value if self.at("IDENT") else "_"
+                    if not self.at_op("]"):
+                        self.error("`..rest` must be the last thing in a list pattern")
+                    break
+                items.append(self.parse_pattern())
+                if not self.accept("OP", ","):
+                    break
+            self.expect("OP", "]")
+            return PList(items, rest, tok.line, tok.col)
         self.error(f"expected a pattern, found {describe(tok)}")
 
     # ---------- expressions ----------
@@ -746,6 +761,9 @@ class Parser:
             if self.at("EOF"):
                 break
             pat = self.parse_pattern()
+            if self.at_kw("if"):
+                tok_if = self.advance()
+                pat = PGuard(pat, self.parse_with(), tok_if.line, tok_if.col)
             self.expect("OP", "->", what="'->' after the pattern")
             arms.append((pat, self.parse_expr_or_block()))
             self.end_line()

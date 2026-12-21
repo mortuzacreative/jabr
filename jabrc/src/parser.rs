@@ -627,6 +627,34 @@ impl Parser {
                 self.expect_op(")", None)?;
                 Ok(mk(P::Tuple(items)))
             }
+            _ if tok.is_op("[") => {
+                self.advance();
+                let (mut items, mut rest) = (vec![], None);
+                while !self.at_op("]") {
+                    if self.at_op(".") && self.peek(1).is_op(".") {
+                        self.advance();
+                        self.advance();
+                        let name = match &self.peek(0).tk {
+                            Tk::Ident(n) => n.clone(),
+                            _ => "_".to_string(),
+                        };
+                        if name != "_" || matches!(&self.peek(0).tk, Tk::Ident(_)) {
+                            self.advance();
+                        }
+                        rest = Some(name);
+                        if !self.at_op("]") {
+                            return Err(self.err_here("`..rest` must be the last thing in a list pattern", None));
+                        }
+                        break;
+                    }
+                    items.push(self.parse_pattern()?);
+                    if !self.accept_op(",") {
+                        break;
+                    }
+                }
+                self.expect_op("]", None)?;
+                Ok(mk(P::List(items, rest)))
+            }
             _ => Err(self.err_at(format!("expected a pattern, found {}", describe(&tok)), &tok, None)),
         }
     }
@@ -1104,7 +1132,12 @@ impl Parser {
             if self.at_eof() {
                 break;
             }
-            let pat = self.parse_pattern()?;
+            let mut pat = self.parse_pattern()?;
+            if self.peek(0).is_kw("if") {
+                let t = self.advance();
+                let cond = self.parse_with()?;
+                pat = Pat { k: P::Guard(Box::new(pat), Box::new(cond)), line: t.line, col: t.col };
+            }
             self.expect_op("->", Some("'->' after the pattern"))?;
             arms.push((pat, self.parse_expr_or_block()?));
             self.end_line()?;

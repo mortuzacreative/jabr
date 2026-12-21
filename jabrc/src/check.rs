@@ -67,6 +67,7 @@ const SIGS: &[(&str, &[&str])] = &[
     ("keys", &["({k: v}) -> [k]"]),
     ("values", &["({k: v}) -> [v]"]),
     ("items", &["({k: v}) -> [(k, v)]"]),
+    ("to_map", &["([(k, v)]) -> {k: v}"]),
     ("get", &["({k: v}, k) -> v?", "([a], int) -> a?", "(str, int) -> str?"]),
     ("put", &["({k: v}, k, v) -> {k: v}"]),
     ("remove", &["({k: v}, k) -> {k: v}"]),
@@ -1751,6 +1752,30 @@ impl<'p> Checker<'p> {
                     self.err(p.line, p.col, msg, "E0704", None);
                 }
             }
+            P::Guard(inner, cond) => {
+                self.bind_pattern(inner, &t, sc, mutable);
+                self.check_bool(cond, sc, "a match guard", "E0407");
+            }
+            P::List(items, rest) => {
+                let elem = match &t {
+                    Ty::List(e) => (**e).clone(),
+                    Ty::Any | Ty::Var(_) => Ty::Any,
+                    _ => {
+                        let msg = format!("a list pattern can't match {}", self.fmt(&t));
+                        self.err(p.line, p.col, msg, "E0704", None);
+                        Ty::Any
+                    }
+                };
+                for sp in items {
+                    self.bind_pattern(sp, &elem, sc, mutable);
+                }
+                if let Some(r) = rest {
+                    if r != "_" {
+                        let rt = if matches!(elem, Ty::Any) { Ty::Any } else { Ty::List(Box::new(elem.clone())) };
+                        self.define(sc, r, rt, mutable, p.line, p.col);
+                    }
+                }
+            }
             P::Tuple(items) => match &t {
                 Ty::Tuple(ts) if ts.len() == items.len() => {
                     for (sp, st) in items.iter().zip(ts.iter()) {
@@ -1841,13 +1866,41 @@ impl<'p> Checker<'p> {
         }
     }
 
+    /// List patterns cover lengths: [] and [x] cover 0 and 1; [x, ..rest] covers 1 or more.
+    /// Only patterns whose items always match count (`["add", x]` covers nothing for sure).
+    fn missing_lengths(pats: &[&Pat]) -> Vec<String> {
+        let simple: Vec<(usize, bool)> = pats
+            .iter()
+            .filter_map(|p| match &p.k {
+                P::List(items, rest) if items.iter().all(Self::irrefutable) => Some((items.len(), rest.is_some())),
+                _ => None,
+            })
+            .collect();
+        let exact: Vec<usize> = simple.iter().filter(|s| !s.1).map(|s| s.0).collect();
+        let open_from = simple.iter().filter(|s| s.1).map(|s| s.0).min();
+        let mut n = 0;
+        while exact.contains(&n) {
+            n += 1;
+        }
+        if matches!(open_from, Some(m) if n >= m) {
+            return vec![];
+        }
+        if open_from.is_none() && (exact.is_empty() || n > *exact.iter().max().unwrap()) {
+            return vec![format!("lists with {} or more items", n)];
+        }
+        vec![if n == 0 { "an empty list".to_string() } else { format!("a list with {} item{}", n, if n == 1 { "" } else { "s" }) }]
+    }
+
     fn missing_cases(&mut self, pats: &[&Pat], t: &Ty) -> Vec<String> {
         let t = self.prune(t);
+        let pats: Vec<&Pat> = pats.iter().copied().filter(|p| !matches!(p.k, P::Guard(..))).collect(); // a guarded arm may not apply
+        let pats = &pats[..];
         if pats.iter().any(|p| Self::irrefutable(p)) {
             return vec![];
         }
         let variants: Vec<(String, Vec<Ty>)> = match &t {
             Ty::Any | Ty::Var(_) => return vec![],
+            Ty::List(_) => return Self::missing_lengths(pats),
             Ty::Named(ti) => match &ti.kind {
                 TiKind::Sum(vs) => {
                     let vs = vs.clone();

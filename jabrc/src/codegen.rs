@@ -173,6 +173,8 @@ struct Cx<'p, M: Module> {
     rt: HashMap<&'static str, FuncId>,
     depth: DataId,
     gc_flag: DataId,
+    /// rt::CALL_NAMES: the running function at each depth
+    call_names: DataId,
     strings: HashMap<String, DataId>,
     messages: Vec<String>,
     errors: Vec<JabrError>,
@@ -506,6 +508,9 @@ struct Gen<'a, 'p, M: Module> {
     /// Lists whose length and items pointer were read once before the current loop (see
     /// hoist_lists): name -> (length, items pointer, item type).
     hoisted: HashMap<String, (Value, Value, NT)>,
+    /// The code of the function (or top level) being compiled: to see where its `var`s change
+    /// (see var_copy_ok).
+    root: Rc<Vec<Expr>>,
 }
 
 impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
@@ -626,6 +631,17 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                     self.pat_types(p, it, out);
                 }
             }
+            (P::Guard(inner, _), _) => self.pat_types(inner, t, out),
+            (P::List(items, rest), NT::List(item)) => {
+                for p in items {
+                    self.pat_types(p, item, out);
+                }
+                if let Some(r) = rest {
+                    if r != "_" {
+                        out.insert(r.clone(), t.clone());
+                    }
+                }
+            }
             (P::Ctor(name, args), NT::Res(ok, er)) if name == "Ok" || name == "Err" => {
                 if let Some(p) = args.first() {
                     self.pat_types(p, if name == "Ok" { ok } else { er }, out);
@@ -688,6 +704,35 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
     }
 
     /// Branch to a runtime error when `cond` is true. `value` is shown in the message.
+    /// Branch to a contract error when `cond` is true, showing `values` (names and values) in
+    /// a `values:` line, as the interpreter does.
+    fn fail_if_values(&mut self, cond: Value, msg: i64, values: Vec<(String, Value, NT)>) {
+        let values: Vec<(String, Value, NT)> = values.into_iter().filter(|(_, _, t)| has_value(t)).collect();
+        if values.is_empty() {
+            return self.fail_if(cond, msg, None);
+        }
+        let line = format!("\n  values: {}", values.iter().map(|(n, _, _)| format!("{} = \u{1}", n)).collect::<Vec<_>>().join(", "));
+        let text = &mut self.cx.messages[msg as usize];
+        match text.find("\n  fix: ") {
+            Some(at) => text.insert_str(at, &line),
+            None => text.push_str(&line),
+        }
+        let fail = self.b.create_block();
+        let cont = self.b.create_block();
+        self.b.set_cold_block(fail);
+        self.b.ins().brif(cond, fail, &[], cont, &[]);
+        self.b.switch_to_block(fail);
+        let o = self.obj_new(0, values.len());
+        for (i, (_, v, t)) in values.iter().enumerate() {
+            self.obj_set(o, i, *v, t);
+        }
+        let d = self.dc(&NT::Tuple(values.iter().map(|(_, _, t)| t.clone()).collect()));
+        let id = self.ic(msg);
+        self.rt("jabr_fail_values", &[id, o, d]);
+        self.b.ins().trap(TrapCode::unwrap_user(1));
+        self.b.switch_to_block(cont);
+    }
+
     fn fail_if(&mut self, cond: Value, msg: i64, value: Option<(Value, NT)>) {
         let fail = self.b.create_block();
         let cont = self.b.create_block();
@@ -1115,6 +1160,11 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
             ("items", 1) => match &first {
                 NT::Map(k, v) => NT::list(NT::Tuple(vec![(**k).clone(), (**v).clone()])),
                 _ => return self.unsupported(e.line, e.col, "items on this value"),
+            },
+            ("to_map", 1) => match first.item() {
+                NT::Tuple(kv) if kv.len() == 2 => NT::Map(Box::new(kv[0].clone()), Box::new(kv[1].clone())),
+                NT::Never => NT::Map(Box::new(NT::Never), Box::new(NT::Never)),
+                _ => return self.unsupported(e.line, e.col, "to_map on this value"),
             },
             ("put", 3) | ("remove", 2) => first.clone(),
             ("get", 2) => match &first {
@@ -1673,6 +1723,41 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                     self.test_pat(p, x, it, fail)?;
                 }
             }
+            P::Guard(inner, cond) => {
+                // the pattern's names are bound by now, so the guard can use them
+                self.test_pat(inner, v, t, fail)?;
+                let ok = self.gen_val(cond, &NT::Bool)?;
+                self.b.ins().brif(ok, cont, &[], fail, &[]);
+                self.b.switch_to_block(cont);
+                return Ok(());
+            }
+            P::List(items, rest) => {
+                let NT::List(item) = t else { return self.unsupported(pat.line, pat.col, "this pattern") };
+                let item = (**item).clone();
+                let len = self.list_len(v);
+                let n = items.len() as i64;
+                let ok = if rest.is_none() {
+                    self.b.ins().icmp_imm(IntCC::Equal, len, n)
+                } else {
+                    self.b.ins().icmp_imm(IntCC::SignedGreaterThanOrEqual, len, n)
+                };
+                let inner = self.b.create_block();
+                self.b.ins().brif(ok, inner, &[], fail, &[]);
+                self.b.switch_to_block(inner);
+                for (i, p) in items.iter().enumerate() {
+                    let idx = self.ic(i as i64);
+                    let x = self.load_item(v, idx, &item);
+                    self.test_pat(p, x, &item, fail)?;
+                }
+                if let Some(r) = rest {
+                    if r != "_" {
+                        let from = self.ic(n);
+                        let to = self.ic(i64::MAX);
+                        let tail = self.rt1("jabr_list_slice", &[v, from, to]);
+                        self.bind(r, tail, t.clone(), false);
+                    }
+                }
+            }
             P::Ctor(name, args) if (name == "Ok" || name == "Err") && matches!(t, NT::Res(..)) => {
                 let NT::Res(ok, er) = t else { unreachable!() };
                 let tag = self.b.ins().load(types::I64, MemFlags::trusted(), v, 0);
@@ -2143,10 +2228,15 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
             if bound.contains(&x) {
                 return self.unsupported(e.line, e.col, &format!("a lambda that both uses and redefines '{}'", x));
             }
-            if mutable {
+            if mutable && !self.var_copy_ok(&x, e, body) {
                 self.cx.errors.push(
-                    JabrError::new(format!("the native backend doesn't support lambdas that use a `var` ('{}') yet", x), e.line, e.col, "E0801")
-                        .with_fix(Some(format!("copy it first: `let {0}_now = {0}`, and use that in the lambda", x))),
+                    JabrError::new(
+                        format!("the native backend doesn't support a lambda that uses `var {}` when the variable changes after the lambda is made (or the lambda changes it) yet", x),
+                        e.line,
+                        e.col,
+                        "E0801",
+                    )
+                    .with_fix(Some(format!("copy it first: `let {0}_now = {0}`, and use that in the lambda", x))),
                 );
                 return Err(());
             }
@@ -2170,6 +2260,67 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
         });
         let vals: Vec<(Value, NT)> = caps.into_iter().map(|(_, v, t)| (v, t)).collect();
         Ok(self.closure_obj(id, "lambda", &vals))
+    }
+
+    /// Can the lambda at `lam` (with body `body`) keep a copy of `var x`? Only when the copy
+    /// can't differ from the variable: every change to x comes before the lambda in the code,
+    /// no loop holds both a change and the lambda, and the lambda doesn't change x.
+    fn var_copy_ok(&self, x: &str, lam: &Expr, body: &Expr) -> bool {
+        fn changes(e: &Expr, x: &str) -> bool {
+            let target_is = |t: &Expr| -> bool {
+                let mut t = t;
+                loop {
+                    match &t.k {
+                        E::Name(n) => return n == x,
+                        E::Index(o, _) | E::Attr(o, _) => t = o,
+                        _ => return false,
+                    }
+                }
+            };
+            matches!(&e.k, E::Assign(t, _, _) if target_is(t))
+        }
+        let mut inside = false;
+        body.walk(&mut |n: &Expr| inside |= changes(n, x));
+        if inside {
+            return false;
+        }
+        // walk the enclosing code, keeping the loops we're in
+        fn visit<'a>(e: &'a Expr, x: &str, lam: &Expr, loops: &mut Vec<*const Expr>, lam_loops: &mut Option<Vec<*const Expr>>, bad: &mut bool) {
+            if std::ptr::eq(e, lam) || (matches!(e.k, E::Lambda(..)) && e.line == lam.line && e.col == lam.col) {
+                *lam_loops = Some(loops.clone());
+                return;
+            }
+            if changes(e, x) {
+                let after = (e.line, e.col) > (lam.line, lam.col);
+                let shared_loop = lam_loops.as_ref().map_or(false, |ll| ll.iter().any(|l| loops.contains(l)));
+                if after || shared_loop {
+                    *bad = true;
+                }
+                // a change before the lambda inside a loop that also holds the lambda: checked
+                // when the lambda is found (below), from the loops it shares
+                if lam_loops.is_none() {
+                    PENDING_CHANGE_LOOPS.with(|p| p.borrow_mut().push(loops.clone()));
+                }
+            }
+            let is_loop = matches!(e.k, E::For(..) | E::While(..));
+            if is_loop {
+                loops.push(e as *const Expr);
+            }
+            for c in e.children() {
+                visit(c, x, lam, loops, lam_loops, bad);
+            }
+            if is_loop {
+                loops.pop();
+            }
+        }
+        PENDING_CHANGE_LOOPS.with(|p| p.borrow_mut().clear());
+        let (mut loops, mut lam_loops, mut bad) = (vec![], None, false);
+        for e in self.root.iter() {
+            visit(e, x, lam, &mut loops, &mut lam_loops, &mut bad);
+        }
+        let Some(ll) = lam_loops else { return false };
+        let earlier_in_shared_loop = PENDING_CHANGE_LOOPS.with(|p| p.borrow().iter().any(|cl| cl.iter().any(|l| ll.contains(l))));
+        !bad && !earlier_in_shared_loop
     }
 
     /// A user function as a value, through a wrapper with the closure calling convention.
@@ -3041,7 +3192,10 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                     format!("requires failed for fn {}: {}", info.def.name, text),
                     Some(format!("the caller must pass values where `{}` is true", text)),
                 );
-                self.fail_if(bad, msg, None);
+                // the interpreter counts the call as started: its trace begins with this fn
+                self.cx.messages[msg as usize].push_str(&format!("\n  in fn {}", info.def.name));
+                let vals = (0..n).map(|i| (info.names[i].clone(), args[i], info.params[i].clone())).collect();
+                self.fail_if_values(bad, msg, vals);
             }
             self.scopes.pop();
         }
@@ -3096,6 +3250,13 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                 });
             }
             ("read_line", 0) => return Ok((Some(self.rt1("jabr_read_line", &[])), NT::Opt(Box::new(NT::Str)))),
+            ("to_map", 1) => {
+                let (l, lt) = self.arg_any(srcs.into_iter().next().unwrap())?;
+                let t = self.call_type_with(name, vec![lt.clone()], e)?;
+                let NT::Map(kt, _) = &t else { return self.unsupported(e.line, e.col, "to_map on this value") };
+                let kd = self.dc(kt);
+                return Ok((Some(self.rt1("jabr_to_map", &[l, kd])), t));
+            }
             ("append_file", 2) | ("file_exists", 1) | ("list_dir", 1) | ("args", 0) | ("env", 1) | ("parse_json", 1) | ("to_json", 1)
             | ("json_get", 2) | ("http_get", 1) | ("http_post", 2) => {
                 let json = NT::Sum(TI(self.cx.p.prelude_types["Json"].clone()));
@@ -3284,6 +3445,8 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                         self.fail_if(is_err, msg, Some((x, xt.clone())));
                         Ok((Some(self.obj_get(x, 0, &ok)), ok))
                     }
+                    // a plain value is already there: unwrap gives it back (as in the interpreter)
+                    t if has_value(t) => Ok((Some(x), xt.clone())),
                     _ => self.unsupported(e.line, e.col, "unwrap on this value"),
                 };
             }
@@ -3618,11 +3781,16 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
 
     fn enter(&mut self, name: &str, line: usize, col: usize) {
         self.gc_poll();
+        // rt::CALL_TOP points at the innermost running function's name slot; this call takes
+        // the next one (so the depth is counted by the pointer itself)
         let addr = self.depth_addr();
-        let d = self.b.ins().load(types::I64, MemFlags::trusted(), addr, 0);
-        let d1 = self.b.ins().iadd_imm(d, 1);
-        self.b.ins().store(MemFlags::trusted(), d1, addr, 0);
-        let too_deep = self.b.ins().icmp_imm(IntCC::SignedGreaterThan, d1, MAX_DEPTH);
+        let top = self.b.ins().load(types::I64, MemFlags::trusted(), addr, 0);
+        let slot = self.b.ins().iadd_imm(top, 8);
+        let names_gv = self.cx.module.declare_data_in_func(self.cx.call_names, self.b.func);
+        let names = self.b.ins().global_value(types::I64, names_gv);
+        let limit = self.b.ins().iadd_imm(names, MAX_DEPTH * 8);
+        // checked before this call counts, so the error lists the callers (as the interpreter does)
+        let too_deep = self.b.ins().icmp(IntCC::UnsignedGreaterThan, slot, limit);
         let msg = self.cx.msg(
             line,
             col,
@@ -3631,13 +3799,19 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
             Some("check that the recursion reaches its base case".into()),
         );
         self.fail_if(too_deep, msg, None);
+        // remember which function runs at this depth, for the "in fn ..." lines of errors
+        let name_id = self.cx.string_data(name);
+        let name_gv = self.cx.module.declare_data_in_func(name_id, self.b.func);
+        let name_ptr = self.b.ins().global_value(types::I64, name_gv);
+        self.b.ins().store(MemFlags::trusted(), name_ptr, slot, 0);
+        self.b.ins().store(MemFlags::trusted(), slot, addr, 0);
     }
 
     fn leave(&mut self) {
         let addr = self.depth_addr();
-        let d = self.b.ins().load(types::I64, MemFlags::trusted(), addr, 0);
-        let d1 = self.b.ins().iadd_imm(d, -1);
-        self.b.ins().store(MemFlags::trusted(), d1, addr, 0);
+        let top = self.b.ins().load(types::I64, MemFlags::trusted(), addr, 0);
+        let up = self.b.ins().iadd_imm(top, -8);
+        self.b.ins().store(MemFlags::trusted(), up, addr, 0);
     }
 
     fn emit_return(&mut self, v: Option<Value>) -> R<()> {
@@ -3690,7 +3864,15 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                                 info.def.name, text
                             )),
                         );
-                        self.fail_if(bad, msg, None);
+                        let mut vals = vec![];
+                        for name in &info.names {
+                            if let Some((var, pt, _)) = self.lookup(name) {
+                                let pv = self.b.use_var(var);
+                                vals.push((name.clone(), pv, pt));
+                            }
+                        }
+                        vals.push(("result".to_string(), v, t.clone()));
+                        self.fail_if_values(bad, msg, vals);
                     }
                     self.scopes.pop();
                 }
@@ -3698,6 +3880,11 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
         }
         Ok(())
     }
+}
+
+thread_local! {
+    /// var_copy_ok: the loops around each change of the variable found before the lambda.
+    static PENDING_CHANGE_LOOPS: std::cell::RefCell<Vec<Vec<*const Expr>>> = std::cell::RefCell::new(vec![]);
 }
 
 /// A container type whose items aren't known yet (`[]`, `{}`).
@@ -3725,6 +3912,12 @@ fn pat_binds(p: &Pat) -> Vec<String> {
     match &p.k {
         P::Bind(n) => vec![n.clone()],
         P::Ctor(_, ps) | P::Tuple(ps) => ps.iter().flat_map(pat_binds).collect(),
+        P::List(ps, rest) => {
+            let mut v: Vec<String> = ps.iter().flat_map(pat_binds).collect();
+            v.extend(rest.iter().filter(|r| *r != "_").cloned());
+            v
+        }
+        P::Guard(p, _) => pat_binds(p),
         _ => vec![],
     }
 }
@@ -3853,6 +4046,8 @@ fn compile_jit(p: &Program, mid: usize, test: Option<usize>) -> Result<Native, V
         jb.symbol(*name, *ptr);
     }
     jb.symbol("jabr_gc_flag", crate::gc::GC_FLAG.as_ptr() as *const u8);
+    jb.symbol("jabr_call_top", rt::CALL_TOP.as_ptr() as *const u8);
+    jb.symbol("jabr_call_names", std::ptr::addr_of!(rt::CALL_NAMES) as *const u8);
     let g = generate(p, mid, JITModule::new(jb), test)?;
     let mut module = g.module;
     module.finalize_definitions().expect("finalize native code");
@@ -3936,11 +4131,9 @@ fn generate<M: Module>(p: &Program, mid: usize, mut module: M, test: Option<usiz
         sig.returns.extend(ret.iter().map(|t| AbiParam::new(machine(t))));
         rt_ids.insert(*name, module.declare_function(name, Linkage::Import, &sig).expect("declare runtime fn"));
     }
-    let depth = module.declare_data("jabr_depth", Linkage::Local, true, false).expect("declare depth");
+    let depth = module.declare_data("jabr_call_top", Linkage::Import, true, false).expect("declare call top");
+    let call_names = module.declare_data("jabr_call_names", Linkage::Import, true, false).expect("declare call names");
     let gc_flag = module.declare_data("jabr_gc_flag", Linkage::Import, true, false).expect("declare gc flag");
-    let mut desc_ = DataDescription::new();
-    desc_.define_zeroinit(8);
-    module.define_data(depth, &desc_).expect("define depth");
 
     let mut cx = Cx {
         p,
@@ -3950,6 +4143,7 @@ fn generate<M: Module>(p: &Program, mid: usize, mut module: M, test: Option<usiz
         rt: rt_ids,
         depth,
         gc_flag,
+        call_names,
         strings: HashMap::new(),
         messages: vec![],
         errors: vec![],
@@ -4137,6 +4331,7 @@ fn generate<M: Module>(p: &Program, mid: usize, mut module: M, test: Option<usiz
                 frefs: HashMap::new(),
                 toplevel_names: toplevel_names(info.module),
                 hoisted: HashMap::new(),
+                root: Rc::new(vec![info.def.body.clone()]),
             };
             for (i, v) in params.into_iter().enumerate() {
                 g.bind(&info.names[i], v, info.params[i].clone(), false);
@@ -4182,7 +4377,8 @@ fn generate<M: Module>(p: &Program, mid: usize, mut module: M, test: Option<usiz
         let mut b = FunctionBuilder::new(&mut ctx.func, &mut fctx);
         let entry = b.create_block();
         b.switch_to_block(entry);
-        let mut g = Gen { cx: &mut cx, b, scopes: vec![HashMap::new()], info: None, frefs: HashMap::new(), toplevel_names: HashSet::new(), hoisted: HashMap::new() };
+        let mut g = Gen { cx: &mut cx, b, scopes: vec![HashMap::new()], info: None, frefs: HashMap::new(), toplevel_names: HashSet::new(), hoisted: HashMap::new(), root: Rc::new(vec![]) };
+        g.root = Rc::new(stmts.iter().flat_map(|(_, ss)| ss.iter().cloned()).collect());
         let mut ok = true;
         for (id, ss) in &stmts {
             g.cx.mid = *id;
@@ -4207,8 +4403,11 @@ fn generate<M: Module>(p: &Program, mid: usize, mut module: M, test: Option<usiz
         if ok && test.is_none() {
             if let Some(info) = g.cx.fns.get(&(mid, "main".to_string())).cloned() {
                 if info.params.is_empty() {
+                    let (line, col) = (info.def.line, info.def.col);
+                    g.enter("main", line, col);
                     let f = g.fref(info.id);
                     g.b.ins().call(f, &[]);
+                    g.leave();
                 }
             }
         }
@@ -4241,7 +4440,11 @@ fn generate<M: Module>(p: &Program, mid: usize, mut module: M, test: Option<usiz
             b.append_block_params_for_function_params(entry);
             b.switch_to_block(entry);
             let vals: Vec<Value> = b.block_params(entry).to_vec();
-            let mut g = Gen { cx: &mut cx, b, scopes: vec![HashMap::new()], info: None, frefs: HashMap::new(), toplevel_names: HashSet::new(), hoisted: HashMap::new() };
+            let root = Rc::new(match &pd.body {
+                Ok(b) => vec![b.clone()],
+                Err(_) => vec![],
+            });
+            let mut g = Gen { cx: &mut cx, b, scopes: vec![HashMap::new()], info: None, frefs: HashMap::new(), toplevel_names: HashSet::new(), hoisted: HashMap::new(), root };
             let res = match &pd.body {
                 Err(info) => {
                     // a user function used as a value: call it
