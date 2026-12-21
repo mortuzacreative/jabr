@@ -566,6 +566,17 @@ class Modules(unittest.TestCase):
             r = cli("run", main)
             self.assertIn("E0608", r.stderr)
 
+    def test_error_while_importing_names_the_module(self):
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "lib.jabr"), "w", encoding="utf-8") as fh:
+                fh.write("let xs = [1]\nlet bad = xs[5]\n")
+            main = os.path.join(d, "main.jabr")
+            with open(main, "w", encoding="utf-8") as fh:
+                fh.write('use lib\nprint("not printed")\n')
+            r = cli("run", main, "--json")
+            e = json.loads(r.stdout)["errors"][0]
+            self.assertEqual((e["code"], os.path.basename(e["file"]), e["line"]), ("E0708", "lib.jabr", 2))
+
 
 class Cli(unittest.TestCase):
     def test_examples_run_and_pass(self):

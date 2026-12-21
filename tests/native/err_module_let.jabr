@@ -1,0 +1,5 @@
+# A failing top-level let in an imported module stops the program before main code runs.
+use mods.badlet
+
+print("not printed")
+print(badlet.one())

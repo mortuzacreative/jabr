@@ -115,6 +115,55 @@ impl Expr {
         }
     }
 
+    /// The same children as `children`, to change in place.
+    pub fn children_mut(&mut self) -> Vec<&mut Expr> {
+        match &mut self.k {
+            E::Lit(_) | E::Name(_) => vec![],
+            E::Str(parts) => parts.iter_mut().filter_map(|p| if let StrPart::Code(e) = p { Some(e) } else { None }).collect(),
+            E::List(items) | E::Tuple(items) | E::Block(items) => items.iter_mut().collect(),
+            E::Map(pairs) => pairs.iter_mut().flat_map(|(k, v)| [k, v]).collect(),
+            E::Lambda(_, body) => vec![body],
+            E::Call(f, args, kwargs) => {
+                let mut v: Vec<&mut Expr> = vec![f];
+                v.extend(args.iter_mut());
+                v.extend(kwargs.iter_mut().map(|(_, e)| e));
+                v
+            }
+            E::Attr(o, _) => vec![o],
+            E::Index(o, i) => vec![o, i],
+            E::Unary(_, o) => vec![o],
+            E::Binary(_, l, r) => vec![l, r],
+            E::Pipe(l, f, args) => {
+                let mut v: Vec<&mut Expr> = vec![l, f];
+                v.extend(args.iter_mut());
+                v
+            }
+            E::With(o, ups) => {
+                let mut v: Vec<&mut Expr> = vec![o];
+                v.extend(ups.iter_mut().map(|(_, e)| e));
+                v
+            }
+            E::If(c, t, e) => {
+                let mut v: Vec<&mut Expr> = vec![c, t];
+                if let Some(e) = e {
+                    v.push(e);
+                }
+                v
+            }
+            E::Match(s, arms) => {
+                let mut v: Vec<&mut Expr> = vec![s];
+                v.extend(arms.iter_mut().map(|(_, b)| b));
+                v
+            }
+            E::Try(e) => vec![e],
+            E::Let(_, _, _, v) => vec![v],
+            E::Assign(t, _, v) => vec![t, v],
+            E::For(_, it, body) => vec![it, body],
+            E::While(c, b) => vec![c, b],
+            E::Return(v) => v.iter_mut().map(|b| b.as_mut()).collect(),
+        }
+    }
+
     pub fn walk<'a>(&'a self, f: &mut dyn FnMut(&'a Expr)) {
         f(self);
         for c in self.children() {
@@ -165,7 +214,7 @@ pub struct Param {
     pub col: usize,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct FnDef {
     pub name: String,
     pub params: Vec<Param>,

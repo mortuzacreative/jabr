@@ -316,6 +316,10 @@ class Interp:
                 if defs_only and not isinstance(s, Let):
                     continue
                 self.eval(s, m.env)
+        except JabrError as e:
+            if e.file is None:
+                e.file = m.file  # an error in a module's top-level code, while it's imported
+            raise
         finally:
             self.cur_module = saved
 

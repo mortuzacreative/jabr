@@ -1,0 +1,28 @@
+# A module with types, private helpers and a refinement type, used by modules.jabr.
+use mathx (clamp)
+use mathx
+
+pub type Pos = int where it > 0
+pub type Point = {x: int, y: int}
+pub type Shape = Circle(center: Point, r: float) | Square(corner: Point, side: float)
+
+fn sq(v: float) -> float = v * v
+
+fn helper() -> str = "geometry helper"
+
+pub fn area(s: Shape) -> float =
+  match s
+    Circle(_, r) -> 3.0 * sq(r)
+    Square(_, side) -> sq(side)
+
+pub fn origin() -> Point = Point(0, 0)
+
+pub fn scale(p: Point, k: Pos) -> Point = Point(p.x * k, p.y * k)
+
+pub fn capped(s: Shape) -> float = clamp(area(s), 0.0, 50.0)
+
+pub fn describe() -> str = "{helper()} + {mathx.describe()}"
+
+pub fn ratio(a: int, b: int) -> float = mathx.percent(a, b)
+
+let unit = sq(1.0)

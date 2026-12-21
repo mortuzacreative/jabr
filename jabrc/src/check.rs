@@ -662,7 +662,8 @@ impl<'p> Checker<'p> {
         let mut types = vec![];
         for (pos, t) in &self.let_types {
             let text = self.fmt(t);
-            if !text.contains('?') && !text.contains("number") && !text.contains("any") && !text.contains("->") {
+            // function types too (`let f = x -> x * 2`), but not names of builtins or constructors
+            if !text.contains('?') && !text.contains("number") && !text.contains("any") && !text.starts_with("fn ") {
                 types.push((*pos, text));
             }
         }

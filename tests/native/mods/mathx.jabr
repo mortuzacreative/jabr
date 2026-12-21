@@ -1,0 +1,16 @@
+# Used by geometry.jabr: a module that uses another module.
+type Small = int where it >= 0 and it < 100
+
+pub fn clamp(x: float, lo: float, hi: float) -> float
+  requires lo <= hi
+  = if x < lo then lo else if x > hi then hi else x
+
+pub fn percent(part: int, whole: int) -> float = part * 100 / whole
+
+fn helper() -> str = "mathx helper"
+
+pub fn describe() -> str = helper()
+
+pub fn small(n: Small) -> Small = n
+
+let loaded = describe()

@@ -67,6 +67,10 @@ enum NT {
     Opt(Box<NT>),
     /// `T ! E`: a one-field object, tag 0 = Ok(value), tag 1 = Err(error).
     Res(Box<NT>, Box<NT>),
+    /// A function value: parameter types and result type. A pointer to a closure object
+    /// (see make_closure): field 0 is the code, field 1 the name shown by print, then the
+    /// captured values. The code takes the closure itself as an extra first argument.
+    Fn(Vec<NT>, Box<NT>),
     None,
     /// Never finishes normally (`return`, `panic`); as a list item type: not known yet (`[]`).
     Never,
@@ -107,7 +111,7 @@ fn clif(t: &NT) -> Type {
 }
 
 fn has_value(t: &NT) -> bool {
-    matches!(t, NT::Int | NT::Float | NT::Bool | NT::Str | NT::List(_) | NT::Rec(_) | NT::Sum(_) | NT::Tuple(_) | NT::Opt(_) | NT::Res(..) | NT::Map(..))
+    matches!(t, NT::Int | NT::Float | NT::Bool | NT::Str | NT::List(_) | NT::Rec(_) | NT::Sum(_) | NT::Tuple(_) | NT::Opt(_) | NT::Res(..) | NT::Map(..) | NT::Fn(..))
 }
 
 fn join(a: &NT, b: &NT) -> NT {
@@ -136,6 +140,18 @@ struct Refine {
     base: String,
 }
 
+/// Code for a function value, compiled after the function that makes it.
+struct Pending {
+    id: FuncId,
+    module: usize,
+    params: Vec<(String, NT)>,
+    ret: NT,
+    /// captured names and types, stored in the closure from field 2 on
+    caps: Vec<(String, NT)>,
+    /// the lambda body, or the user function this wrapper calls
+    body: Result<Expr, Rc<FnInfo>>,
+}
+
 struct FnInfo {
     id: FuncId,
     params: Vec<NT>,
@@ -144,13 +160,16 @@ struct FnInfo {
     ret: NT,
     ret_refines: Vec<Refine>,
     def: Rc<FnDef>,
+    /// the module the function is defined in: names in its body resolve there
+    module: usize,
 }
 
 struct Cx<'p, M: Module> {
     p: &'p Program,
     mid: usize,
     module: M,
-    fns: HashMap<String, Rc<FnInfo>>,
+    /// compiled functions by (module, name)
+    fns: HashMap<(usize, String), Rc<FnInfo>>,
     rt: HashMap<&'static str, FuncId>,
     depth: DataId,
     gc_flag: DataId,
@@ -159,6 +178,12 @@ struct Cx<'p, M: Module> {
     errors: Vec<JabrError>,
     file: String,
     descs: Vec<rt::ObjDesc>,
+    /// Lambda bodies and function wrappers waiting to be compiled (see make_closure).
+    pending: Vec<Pending>,
+    /// The wrapper that lets each user function be used as a value.
+    wrappers: HashMap<(usize, String), FuncId>,
+    /// lambdas made so far (for unique names)
+    lambdas: usize,
     desc_index: HashMap<String, usize>,
 }
 
@@ -184,13 +209,14 @@ impl<'p, M: Module> Cx<'p, M> {
                     TiKind::Sum(v) => v.clone(),
                     TiKind::Alias(..) => vec![],
                 };
+                let ti_module = ti.0.module;
                 let mut out = vec![];
                 for (vname, fields) in variants {
                     let mut names = vec![];
                     let mut ds = vec![];
                     for (fname, fte) in fields {
                         names.push(fname);
-                        let r = self.resolve(&fte);
+                        let r = self.resolve_in(&fte, ti_module);
                         ds.push(match r {
                             Some((nt, _)) => self.desc(&nt),
                             None => 0,
@@ -214,6 +240,16 @@ impl<'p, M: Module> Cx<'p, M> {
                 6 | ((idx as i64) << 3)
             }
             NT::Opt(x) => 7 | (self.desc(x) << 3),
+            NT::Fn(..) => {
+                // every function value prints as <fn NAME>, so one descriptor serves them all
+                if let Some(i) = self.desc_index.get("fn") {
+                    return 6 | ((*i as i64) << 3);
+                }
+                let idx = self.descs.len();
+                self.desc_index.insert("fn".into(), idx);
+                self.descs.push(rt::ObjDesc { name: "fn".into(), style: 4, variants: vec![(String::new(), vec![], vec![])] });
+                6 | ((idx as i64) << 3)
+            }
             NT::Map(k, v) => {
                 let (kd, vd) = (self.desc(k), self.desc(v));
                 let key = format!("map:{}:{}", kd, vd);
@@ -242,17 +278,37 @@ impl<'p, M: Module> Cx<'p, M> {
         }
     }
 
+    /// What a name means in module `mid`. A name "lib.x" (see qualify) is item x of the
+    /// module imported as lib.
+    fn env_get(&self, mid: usize, name: &str) -> Option<Val> {
+        if let Some((m, item)) = name.split_once('.') {
+            if let Some(Val::Module(sub)) = self.p.modules[mid].env.get(m) {
+                return self.p.modules[*sub].env.get(item).cloned();
+            }
+            return None;
+        }
+        self.p.modules[mid].env.get(name).or_else(|| self.p.globals.get(name)).cloned()
+    }
+
+    /// The compiled user function a name refers to in the current module.
+    fn user_fn(&self, name: &str) -> Option<Rc<FnInfo>> {
+        match self.env_get(self.mid, name)? {
+            Val::UserFn(d, id) => self.fns.get(&(id, d.name.clone())).cloned(),
+            _ => None,
+        }
+    }
+
     /// A constructor by name: its type and variant index (0 for a record).
     fn ctor(&self, name: &str) -> Option<(TI, usize)> {
-        let m = &self.p.modules[self.mid];
-        let v = m.env.get(name).or_else(|| self.p.globals.get(name))?;
-        let ti = match v {
+        let v = self.env_get(self.mid, name)?;
+        let item = name.rsplit('.').next().unwrap_or(name);
+        let ti = match &v {
             Val::Ctor(c) => c.ti.clone(),
             Val::Variant(ti) => ti.clone(),
             _ => return None,
         };
         let idx = match &ti.kind {
-            TiKind::Sum(vs) => vs.iter().position(|(n, _)| n == name)?,
+            TiKind::Sum(vs) => vs.iter().position(|(n, _)| n == item)?,
             _ => 0,
         };
         Some((TI(ti), idx))
@@ -265,7 +321,7 @@ impl<'p, M: Module> Cx<'p, M> {
             TiKind::Sum(v) => v.get(vidx)?.1.clone(),
             TiKind::Alias(..) => return None,
         };
-        fields.iter().map(|(n, te)| self.resolve(te).map(|(t, r)| (n.clone(), t, r))).collect()
+        fields.iter().map(|(n, te)| self.resolve_in(te, ti.0.module).map(|(t, r)| (n.clone(), t, r))).collect()
     }
 
     /// Field slots an object of this type has: every variant of a sum type gets the same size.
@@ -284,8 +340,9 @@ impl<'p, M: Module> Cx<'p, M> {
     /// Register a runtime error message; returns its id.
     fn msg(&mut self, line: usize, col: usize, code: &str, text: String, fix: Option<String>) -> i64 {
         let mut e = JabrError::new(text, line, col, code).with_fix(fix);
-        e.file = Some(self.file.clone());
-        let src = self.p.sources.get(&self.file).map(|s| s.as_str());
+        let file = self.p.modules[self.mid].file.clone();
+        let src = self.p.sources.get(&file).map(|s| s.as_str());
+        e.file = Some(file);
         self.messages.push(e.format(src));
         (self.messages.len() - 1) as i64
     }
@@ -307,12 +364,17 @@ impl<'p, M: Module> Cx<'p, M> {
 
     /// A written type as a native type plus its refinement rules (None if not supported).
     fn resolve(&self, te: &TypeExpr) -> Option<(NT, Vec<Refine>)> {
+        self.resolve_in(te, self.mid)
+    }
+
+    /// A type written in module `mid`, as a native type with its refinement rules.
+    fn resolve_in(&self, te: &TypeExpr, mid: usize) -> Option<(NT, Vec<Refine>)> {
         let mut refines = vec![];
         let mut te = te.clone();
         loop {
             match &te.k {
                 T::List(inner) => {
-                    let (t, r) = self.resolve(inner)?;
+                    let (t, r) = self.resolve_in(inner, mid)?;
                     if !r.is_empty() {
                         return None; // refined item types aren't checked natively yet
                     }
@@ -330,7 +392,7 @@ impl<'p, M: Module> Cx<'p, M> {
                     if let Some(nt) = nt {
                         return Some((nt, refines));
                     }
-                    let ti = self.p.modules[self.mid].types.get(n).or_else(|| self.p.prelude_types.get(n))?.clone();
+                    let ti = self.p.modules[mid].types.get(n).or_else(|| self.p.prelude_types.get(n))?.clone();
                     let (base, refine) = match &ti.kind {
                         TiKind::Record(_) => return Some((NT::Rec(TI(ti.clone())), refines)),
                         TiKind::Sum(_) => return Some((NT::Sum(TI(ti.clone())), refines)),
@@ -343,23 +405,23 @@ impl<'p, M: Module> Cx<'p, M> {
                     te = base.clone();
                 }
                 T::Map(k, v) => {
-                    let (kt, _) = self.resolve(k)?;
-                    let (vt, _) = self.resolve(v)?;
+                    let (kt, _) = self.resolve_in(k, mid)?;
+                    let (vt, _) = self.resolve_in(v, mid)?;
                     return Some((NT::Map(Box::new(kt), Box::new(vt)), refines));
                 }
                 T::Opt(inner) => {
-                    let (t, _) = self.resolve(inner)?;
+                    let (t, _) = self.resolve_in(inner, mid)?;
                     return Some((NT::Opt(Box::new(t)), refines));
                 }
                 T::Res(ok, er) => {
-                    let (o, _) = self.resolve(ok)?;
-                    let (e, _) = self.resolve(er)?;
+                    let (o, _) = self.resolve_in(ok, mid)?;
+                    let (e, _) = self.resolve_in(er, mid)?;
                     return Some((NT::Res(Box::new(o), Box::new(e)), refines));
                 }
                 T::Tuple(items) => {
                     let mut ts = vec![];
                     for x in items {
-                        let (t, r) = self.resolve(x)?;
+                        let (t, r) = self.resolve_in(x, mid)?;
                         if !r.is_empty() {
                             return None;
                         }
@@ -367,7 +429,21 @@ impl<'p, M: Module> Cx<'p, M> {
                     }
                     return Some((NT::Tuple(ts), refines));
                 }
-                _ => return None,
+                T::Fn(params, ret) => {
+                    let mut ps = vec![];
+                    for x in params {
+                        let (t, r) = self.resolve_in(x, mid)?;
+                        if !r.is_empty() || !has_value(&t) {
+                            return None;
+                        }
+                        ps.push(t);
+                    }
+                    let (r, rr) = self.resolve_in(ret, mid)?;
+                    if !rr.is_empty() {
+                        return None;
+                    }
+                    return Some((NT::Fn(ps, Box::new(r)), refines));
+                }
             }
         }
     }
@@ -434,10 +510,10 @@ struct Gen<'a, 'p, M: Module> {
 
 impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
     fn unsupported<X>(&mut self, line: usize, col: usize, what: &str) -> R<X> {
-        self.cx.errors.push(
-            JabrError::new(format!("the native backend doesn't support {} yet", what), line, col, "E0801")
-                .with_fix(Some("run this program with the interpreter: python -m jabr run FILE".into())),
-        );
+        let mut e = JabrError::new(format!("the native backend doesn't support {} yet", what), line, col, "E0801")
+            .with_fix(Some("run this program with the interpreter: python -m jabr run FILE".into()));
+        e.file = Some(self.cx.p.modules[self.cx.mid].file.clone());
+        self.cx.errors.push(e);
         Err(())
     }
 
@@ -797,6 +873,8 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                     t
                 } else if let Some((_, t, _)) = self.lookup(n) {
                     t
+                } else if let Some(info) = self.cx.user_fn(n) {
+                    NT::Fn(info.params.clone(), Box::new(info.ret.clone()))
                 } else if let Some((ti, _)) = self.cx.ctor(n) {
                     if Cx::<M>::is_record(&ti) {
                         return self.unsupported(e.line, e.col, "using a constructor as a value");
@@ -874,10 +952,18 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                     let srcs: Vec<&Expr> = args.iter().collect();
                     self.call_type(n, &srcs, None, e, extra)?
                 }
+                E::Index(..) | E::Call(..) => match self.ty_of(f, extra)? {
+                    NT::Fn(_, ret) => *ret,
+                    _ => return self.unsupported(e.line, e.col, "this kind of call"),
+                },
                 E::Attr(obj, AttrName::Field(n)) => {
                     let ot = self.ty_of(obj, extra)?;
-                    let srcs: Vec<&Expr> = args.iter().collect();
-                    self.call_type(n, &srcs, Some(ot), e, extra)?
+                    if let Some(NT::Fn(_, ret)) = self.field_type(&ot, n) {
+                        *ret
+                    } else {
+                        let srcs: Vec<&Expr> = args.iter().collect();
+                        self.call_type(n, &srcs, Some(ot), e, extra)?
+                    }
                 }
                 _ => return self.unsupported(e.line, e.col, "this kind of call"),
             },
@@ -916,7 +1002,10 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                 let n = n.clone();
                 self.call_type_with(&n, args, f)
             }
-            _ => self.unsupported(f.line, f.col, "this kind of function value"),
+            _ => match self.ty_of(f, extra)? {
+                NT::Fn(_, ret) => Ok(*ret),
+                _ => self.unsupported(f.line, f.col, "this kind of function value"),
+            },
         }
     }
 
@@ -937,7 +1026,11 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
     }
 
     fn call_type(&mut self, name: &str, args: &[&Expr], first: Option<NT>, e: &Expr, extra: &mut Vec<HashMap<String, NT>>) -> R<NT> {
-        if let Some(info) = self.cx.fns.get(name) {
+        let local = extra.iter().rev().find_map(|s| s.get(name).cloned()).or_else(|| self.lookup(name).map(|x| x.1));
+        if let Some(NT::Fn(_, ret)) = local {
+            return Ok(*ret);
+        }
+        if let Some(info) = self.cx.user_fn(name) {
             return Ok(info.ret.clone());
         }
         if let Some((ti, _)) = self.cx.ctor(name) {
@@ -946,6 +1039,7 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
         if PIPELINE.contains(&name) {
             // the function argument's result type depends on the list's item type
             let mut all: Vec<Option<NT>> = vec![first];
+            let mut fn_arg: Option<&Expr> = None;
             for a in args {
                 let is_fn = match &a.k {
                     E::Lambda(..) => true,
@@ -953,14 +1047,18 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                     E::Name(n) => self.lookup(n).is_none() && !extra.iter().any(|s| s.contains_key(n)),
                     _ => false,
                 };
-                all.push(if is_fn { None } else { Some(self.ty_of(a, extra)?) });
+                let t = if is_fn { None } else { Some(self.ty_of(a, extra)?) };
+                if is_fn || matches!(t, Some(NT::Fn(..))) {
+                    fn_arg = Some(*a);
+                }
+                all.push(if matches!(t, Some(NT::Fn(..))) { None } else { t });
             }
             if all.first().map_or(true, |x| x.is_none()) {
                 all.remove(0);
             }
             let list_t = all.first().cloned().flatten().unwrap_or(NT::Never);
             let item = list_t.item();
-            let fexpr = args.iter().rev().find(|a| matches!(a.k, E::Lambda(..) | E::Name(_))).copied();
+            let fexpr = fn_arg;
             return Ok(match name {
                 "map" => {
                     let fe = fexpr.ok_or(()).or_else(|_| self.unsupported(e.line, e.col, "map without a function"))?;
@@ -994,7 +1092,10 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
     }
 
     fn call_type_with(&mut self, name: &str, ts: Vec<NT>, e: &Expr) -> R<NT> {
-        if let Some(info) = self.cx.fns.get(name) {
+        if let Some((_, NT::Fn(_, ret), _)) = self.lookup(name) {
+            return Ok(*ret);
+        }
+        if let Some(info) = self.cx.user_fn(name) {
             return Ok(info.ret.clone());
         }
         let num = if ts.iter().any(|t| *t == NT::Float) { NT::Float } else { NT::Int };
@@ -1213,7 +1314,11 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                     let n_slots = self.cx.slots(&ti);
                     Ok((Some(self.obj_new(vidx, n_slots)), NT::Sum(ti)))
                 }
-                None if self.cx.fns.contains_key(n) => self.unsupported(e.line, e.col, "using a function as a value"),
+                None if self.cx.user_fn(n).is_some() => {
+                    let info = self.cx.user_fn(n).unwrap();
+                    let v = self.fn_value(&info);
+                    Ok((Some(v), NT::Fn(info.params.clone(), Box::new(info.ret.clone()))))
+                }
                 None if self.toplevel_names.contains(n) => {
                     self.unsupported(e.line, e.col, "top-level variables used inside functions")
                 }
@@ -1338,6 +1443,19 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                         Some((t, _)) => t,
                         None => return self.unsupported(a.line, a.col, "this type"),
                     },
+                    None if matches!(value.k, E::Lambda(..)) => {
+                        let text = self.cx.p.inferred.get(&(self.cx.mid, e.line, e.col)).cloned().unwrap_or_default();
+                        match crate::parser::parse_type_text(&text).ok().and_then(|te| self.cx.resolve(&te)) {
+                            Some((t @ NT::Fn(..), _)) => t,
+                            _ => {
+                                self.cx.errors.push(
+                                    JabrError::new("the native backend needs the parameter types of this lambda", value.line, value.col, "E0801")
+                                        .with_fix(Some("give the variable a type, for example `let f: int -> int = x -> x * 2`".into())),
+                                );
+                                return Err(());
+                            }
+                        }
+                    }
                     None => self.ty_of(value, &mut vec![])?,
                 };
                 if has_unknown(&t) {
@@ -1405,10 +1523,26 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                 let name = match &f.k {
                     E::Name(n) => n.clone(),
                     E::Attr(obj, AttrName::Field(n)) => {
+                        let ot = self.ty_of(obj, &mut vec![])?;
+                        if let Some(NT::Fn(ps, ret)) = self.field_type(&ot, n) {
+                            // a record field holding a function: op.run(x)
+                            let (o, ot) = self.gen_any(obj)?;
+                            let Some((fv, _)) = self.field_of(o, &ot, n) else {
+                                return self.unsupported(e.line, e.col, "this field");
+                            };
+                            return self.call_closure(fv, &ps, &ret, args.iter().map(Src::E).collect(), e);
+                        }
                         srcs.push(Src::E(obj));
                         n.clone()
                     }
-                    _ => return self.unsupported(e.line, e.col, "this kind of call"),
+                    _ => {
+                        // calling a function value: fs[0](x), make_adder(1)(2)
+                        if let NT::Fn(ps, ret) = self.ty_of(f, &mut vec![])? {
+                            let fv = self.gen_val(f, &NT::Fn(ps.clone(), ret.clone()))?;
+                            return self.call_closure(fv, &ps, &ret, args.iter().map(Src::E).collect(), e);
+                        }
+                        return self.unsupported(e.line, e.col, "this kind of call");
+                    }
                 };
                 srcs.extend(args.iter().map(Src::E));
                 self.call(&name, srcs, kwargs, e)
@@ -1430,7 +1564,20 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                 }
                 self.call(n, vec![Src::E(obj)], &[], e)
             }
-            _ => self.unsupported(e.line, e.col, kind_name(e)),
+            E::Lambda(params, body) => match want {
+                Some(NT::Fn(ps, ret)) => {
+                    let (ps, ret) = (ps.clone(), (**ret).clone());
+                    let v = self.make_lambda(params, body, &ps, &ret, e)?;
+                    Ok((Some(v), NT::Fn(ps, Box::new(ret))))
+                }
+                _ => {
+                    self.cx.errors.push(
+                        JabrError::new("the native backend needs the parameter types of this lambda", e.line, e.col, "E0801")
+                            .with_fix(Some("use it in a pipeline, pass it to a function, or give it a type: `let f: int -> int = x -> x * 2`".into())),
+                    );
+                    Err(())
+                }
+            },
         }
     }
 
@@ -1894,6 +2041,141 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
         self.b.switch_to_block(lp.exit);
     }
 
+    // ---------- function values ----------
+
+    /// The machine signature of a function value's code: the closure, then the arguments.
+    fn closure_sig(&self, params: &[NT], ret: &NT) -> Signature {
+        let mut sig = self.cx.module.make_signature();
+        sig.params.push(AbiParam::new(types::I64));
+        sig.params.extend(params.iter().map(|t| AbiParam::new(clif(t))));
+        if has_value(ret) {
+            sig.returns.push(AbiParam::new(clif(ret)));
+        }
+        sig
+    }
+
+    /// A closure object for code `id`, named `name` when printed, holding `caps`.
+    fn closure_obj(&mut self, id: FuncId, name: &str, caps: &[(Value, NT)]) -> Value {
+        let o = self.obj_new(0, 2 + caps.len());
+        let f = self.fref(id);
+        let code = self.b.ins().func_addr(types::I64, f);
+        self.b.ins().store(MemFlags::trusted(), code, o, 16);
+        let label = self.str_lit(name);
+        self.b.ins().store(MemFlags::trusted(), label, o, 24);
+        for (i, (v, t)) in caps.iter().enumerate() {
+            self.obj_set(o, 2 + i, *v, t);
+        }
+        o
+    }
+
+    /// A lambda as a value of type `(ps) -> ret`. Its body is compiled later as a function of
+    /// its own; the variables it uses from around it are copied into the closure (they are
+    /// `let`s, so they can't change afterwards).
+    fn make_lambda(&mut self, params: &[String], body: &Expr, ps: &[NT], ret: &NT, e: &Expr) -> R<Value> {
+        if params.len() != ps.len() {
+            return self.unsupported(e.line, e.col, "a lambda with this many parameters here");
+        }
+        let mut bad = None;
+        body.walk(&mut |n: &Expr| {
+            if matches!(n.k, E::Return(_) | E::Try(_)) {
+                bad = Some("`return` or `?` inside a lambda");
+            }
+        });
+        if let Some(what) = bad {
+            return self.unsupported(e.line, e.col, what);
+        }
+        // names the body binds itself: capturing one of those as well would be ambiguous
+        let mut bound: HashSet<String> = HashSet::new();
+        body.walk(&mut |n: &Expr| match &n.k {
+            E::Let(p, ..) | E::For(p, ..) => bound.extend(pat_binds(p)),
+            E::Lambda(ps, _) => bound.extend(ps.iter().cloned()),
+            E::Match(_, arms) => arms.iter().for_each(|(p, _)| bound.extend(pat_binds(p))),
+            _ => {}
+        });
+        let mut used: Vec<String> = vec![];
+        body.walk(&mut |n: &Expr| {
+            if let E::Name(x) = &n.k {
+                if !params.contains(x) && !used.contains(x) {
+                    used.push(x.clone());
+                }
+            }
+        });
+        let mut caps: Vec<(String, Value, NT)> = vec![];
+        for x in used {
+            let Some((var, t, mutable)) = self.lookup(&x) else { continue };
+            if bound.contains(&x) {
+                return self.unsupported(e.line, e.col, &format!("a lambda that both uses and redefines '{}'", x));
+            }
+            if mutable {
+                self.cx.errors.push(
+                    JabrError::new(format!("the native backend doesn't support lambdas that use a `var` ('{}') yet", x), e.line, e.col, "E0801")
+                        .with_fix(Some(format!("copy it first: `let {0}_now = {0}`, and use that in the lambda", x))),
+                );
+                return Err(());
+            }
+            let v = self.b.use_var(var);
+            if t.is_container() {
+                let one = self.ic(1);
+                self.b.ins().store(MemFlags::trusted(), one, v, LIST_SHARED); // now two names see it
+            }
+            caps.push((x, v, t));
+        }
+        let sig = self.closure_sig(ps, ret);
+        self.cx.lambdas += 1;
+        let id = self.cx.module.declare_function(&format!("jabr_lambda_{}", self.cx.lambdas), Linkage::Local, &sig).expect("declare lambda");
+        self.cx.pending.push(Pending {
+            id,
+            module: self.cx.mid,
+            params: params.iter().cloned().zip(ps.iter().cloned()).collect(),
+            ret: ret.clone(),
+            caps: caps.iter().map(|(n, _, t)| (n.clone(), t.clone())).collect(),
+            body: Ok(body.clone()),
+        });
+        let vals: Vec<(Value, NT)> = caps.into_iter().map(|(_, v, t)| (v, t)).collect();
+        Ok(self.closure_obj(id, "lambda", &vals))
+    }
+
+    /// A user function as a value, through a wrapper with the closure calling convention.
+    fn fn_value(&mut self, info: &Rc<FnInfo>) -> Value {
+        let key = (info.module, info.def.name.clone());
+        let id = match self.cx.wrappers.get(&key) {
+            Some(id) => *id,
+            None => {
+                let sig = self.closure_sig(&info.params, &info.ret);
+                let id = self.cx.module.declare_function(&format!("jabr_fnval_{}_{}", key.0, key.1), Linkage::Local, &sig).expect("declare wrapper");
+                self.cx.wrappers.insert(key, id);
+                self.cx.pending.push(Pending {
+                    id,
+                    module: info.module,
+                    params: info.names.iter().cloned().zip(info.params.iter().cloned()).collect(),
+                    ret: info.ret.clone(),
+                    caps: vec![],
+                    body: Err(info.clone()),
+                });
+                id
+            }
+        };
+        let name = info.def.name.clone();
+        self.closure_obj(id, &name, &[])
+    }
+
+    /// Call the function value `f` of type `(ps) -> ret` with arguments.
+    fn call_closure(&mut self, f: Value, ps: &[NT], ret: &NT, srcs: Vec<Src>, e: &Expr) -> R<(Option<Value>, NT)> {
+        if srcs.len() != ps.len() {
+            return self.unsupported(e.line, e.col, "calling a function value with this many arguments");
+        }
+        let mut args = vec![f];
+        for (s, t) in srcs.into_iter().zip(ps) {
+            args.push(self.arg_val(s, t, e)?);
+        }
+        let code = self.b.ins().load(types::I64, MemFlags::trusted(), f, 16);
+        let sig = self.closure_sig(ps, ret);
+        let sref = self.b.import_signature(sig);
+        let call = self.b.ins().call_indirect(sref, code, &args);
+        let r = self.b.inst_results(call).first().copied();
+        Ok((r, ret.clone()))
+    }
+
     /// Apply a function expression (inlined lambda, or a named function) to values.
     fn apply(&mut self, f: &Expr, args: Vec<(Value, NT)>, e: &Expr) -> R<(Option<Value>, NT)> {
         match &f.k {
@@ -1918,7 +2200,15 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                 let srcs = args.into_iter().map(|(v, t)| Src::V(v, t)).collect();
                 self.call(n, srcs, &[], e)
             }
-            _ => self.unsupported(f.line, f.col, "this kind of function value"),
+            _ => match self.ty_of(f, &mut vec![])? {
+                // a function computed by an expression: `xs | map adder(1)`
+                NT::Fn(ps, ret) => {
+                    let fv = self.gen_val(f, &NT::Fn(ps.clone(), ret.clone()))?;
+                    let srcs = args.into_iter().map(|(v, t)| Src::V(v, t)).collect();
+                    self.call_closure(fv, &ps, &ret, srcs, e)
+                }
+                _ => self.unsupported(f.line, f.col, "this kind of function value"),
+            },
         }
     }
 
@@ -2585,10 +2875,17 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
     }
 
     fn call(&mut self, name: &str, srcs: Vec<Src>, kwargs: &[(String, Expr)], e: &Expr) -> R<(Option<Value>, NT)> {
+        if let Some((var, NT::Fn(ps, ret), _)) = self.lookup(name) {
+            if !kwargs.is_empty() {
+                return self.unsupported(e.line, e.col, "named arguments to a function value");
+            }
+            let f = self.b.use_var(var);
+            return self.call_closure(f, &ps, &ret, srcs, e);
+        }
         if self.lookup(name).is_some() {
             return self.unsupported(e.line, e.col, "calling a local variable");
         }
-        if let Some(info) = self.cx.fns.get(name).cloned() {
+        if let Some(info) = self.cx.user_fn(name) {
             return self.call_user(&info, srcs, kwargs, e);
         }
         if let Some((ti, vidx)) = self.cx.ctor(name) {
@@ -2597,7 +2894,17 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
         if !kwargs.is_empty() {
             return self.unsupported(e.line, e.col, "named arguments to builtins");
         }
-        let has_fn_arg = srcs.iter().skip(1).any(|s| matches!(s, Src::E(Expr { k: E::Lambda(..) | E::Name(_), .. })));
+        let mut has_fn_arg = srcs.iter().skip(1).any(|s| matches!(s, Src::E(Expr { k: E::Lambda(..) | E::Name(_), .. })));
+        if PIPELINE.contains(&name) && !has_fn_arg {
+            // a function computed by an expression: `xs | map adder(1)`
+            for s in srcs.iter().skip(1) {
+                if let Src::E(x) = s {
+                    if matches!(x.k, E::Call(..) | E::Index(..) | E::Attr(..)) && matches!(self.ty_of(x, &mut vec![])?, NT::Fn(..)) {
+                        has_fn_arg = true;
+                    }
+                }
+            }
+        }
         let no_fn_ok = matches!(name, "sum" | "count" | "count_by");
         if PIPELINE.contains(&name) && (has_fn_arg || no_fn_ok) {
             if !no_fn_ok || has_fn_arg || srcs.len() == 1 {
@@ -3395,6 +3702,27 @@ fn kind_name(e: &Expr) -> &'static str {
 }
 
 /// Names of user functions an expression may call.
+/// A copy of `e` (code in module `mid`) where `lib.x`, for a module imported as `use lib`,
+/// becomes the single name "lib.x"; Cx::env_get looks such names up in that module.
+fn qualify(p: &Program, mid: usize, e: &Expr) -> Expr {
+    fn go(p: &Program, mid: usize, e: &mut Expr) {
+        if let E::Attr(obj, AttrName::Field(x)) = &e.k {
+            if let E::Name(m) = &obj.k {
+                if matches!(p.modules[mid].env.get(m), Some(Val::Module(_))) {
+                    e.k = E::Name(format!("{}.{}", m, x));
+                    return;
+                }
+            }
+        }
+        for c in e.children_mut() {
+            go(p, mid, c);
+        }
+    }
+    let mut e = e.clone();
+    go(p, mid, &mut e);
+    e
+}
+
 fn called_names(e: &Expr, out: &mut Vec<String>) {
     e.walk(&mut |n: &Expr| match &n.k {
         E::Call(f, args, _) | E::Pipe(_, f, args) => {
@@ -3546,54 +3874,67 @@ fn generate<M: Module>(p: &Program, mid: usize, mut module: M) -> Result<Generat
         errors: vec![],
         file: m.file.clone(),
         descs: vec![],
+        pending: vec![],
+        wrappers: HashMap::new(),
+        lambdas: 0,
         desc_index: HashMap::new(),
     };
     let with_file = |errors: Vec<JabrError>, file: &str| -> Vec<JabrError> {
         errors.into_iter().map(|mut e| {
-            e.file = Some(file.to_string());
+            if e.file.is_none() {
+                e.file = Some(file.to_string());
+            }
             e
         }).collect()
     };
 
-    for item in &m.items {
-        if let Item::Use(u) = item {
-            cx.errors.push(
-                JabrError::new("the native backend doesn't support `use` (modules) yet", u.line, u.col, "E0801")
-                    .with_fix(Some("run this program with the interpreter: python -m jabr run FILE".into())),
-            );
+    // Imported modules' top-level `let`s run first, in the order their loading finished (as in
+    // the interpreter, which skips their other statements); then the main module's statements.
+    let mut stmts: Vec<(usize, Vec<Expr>)> = vec![];
+    for &id in p.load_order.iter().filter(|&&id| id != 0 && id != mid) {
+        let lets = p.modules[id].stmts.iter().filter(|s| matches!(s.k, E::Let(..))).map(|s| qualify(p, id, s)).collect();
+        stmts.push((id, lets));
+    }
+    stmts.push((mid, m.stmts.iter().map(|s| qualify(p, mid, s)).collect()));
+
+    // Only functions reachable from the top level (and main) are compiled, from any module.
+    let mut queue: Vec<(usize, String)> = vec![];
+    for (id, ss) in &stmts {
+        for s in ss {
+            let mut names = vec![];
+            called_names(s, &mut names);
+            queue.extend(names.into_iter().map(|n| (*id, n)));
         }
     }
-
-    // Only functions reachable from the top level (and main) are compiled.
-    let user_fns: HashMap<String, Rc<FnDef>> = m
-        .env
-        .iter()
-        .filter_map(|(k, v)| if let Val::UserFn(d, id) = v { (*id == mid).then(|| (k.clone(), d.clone())) } else { None })
-        .collect();
-    let mut queue: Vec<String> = vec![];
-    for s in &m.stmts {
-        called_names(s, &mut queue);
+    if matches!(m.env.get("main"), Some(Val::UserFn(d, id)) if *id == mid && d.params.is_empty()) {
+        queue.push((mid, "main".into()));
     }
-    if user_fns.get("main").map_or(false, |d| d.params.is_empty()) {
-        queue.push("main".into());
-    }
-    let mut reachable: Vec<String> = vec![];
-    while let Some(n) = queue.pop() {
-        if reachable.contains(&n) {
+    let mut defs: HashMap<(usize, String), Rc<FnDef>> = HashMap::new();
+    while let Some((id, n)) = queue.pop() {
+        let Some(Val::UserFn(d, home)) = cx.env_get(id, &n) else { continue };
+        let key = (home, d.name.clone());
+        if defs.contains_key(&key) {
             continue;
         }
-        if let Some(d) = user_fns.get(&n) {
-            reachable.push(n.clone());
-            called_names(&d.body, &mut queue);
-            for (e, _) in d.requires.iter().chain(d.ensures.iter()) {
-                called_names(e, &mut queue);
-            }
+        let mut d = (*d).clone();
+        d.body = qualify(p, home, &d.body);
+        for (e, _) in d.requires.iter_mut().chain(d.ensures.iter_mut()) {
+            *e = qualify(p, home, e);
         }
+        let mut names = vec![];
+        called_names(&d.body, &mut names);
+        for (e, _) in d.requires.iter().chain(d.ensures.iter()) {
+            called_names(e, &mut names);
+        }
+        queue.extend(names.into_iter().map(|n| (home, n)));
+        defs.insert(key, Rc::new(d));
     }
+    let mut reachable: Vec<(usize, String)> = defs.keys().cloned().collect();
     reachable.sort();
 
-    for name in &reachable {
-        let d = user_fns[name].clone();
+    for key in &reachable {
+        let d = defs[key].clone();
+        cx.mid = key.0; // parameter and result types are written in the function's module
         let mut params = vec![];
         let mut refines = vec![];
         let mut ok = true;
@@ -3640,25 +3981,30 @@ fn generate<M: Module>(p: &Program, mid: usize, mut module: M) -> Result<Generat
             continue;
         }
         let sig = signature(&cx.module, &params, &ret);
-        let id = cx.module.declare_function(&format!("jabr_fn_{}", name), Linkage::Local, &sig).expect("declare fn");
+        let id = cx.module.declare_function(&format!("jabr_fn_{}_{}", key.0, key.1), Linkage::Local, &sig).expect("declare fn");
         let names = d.params.iter().map(|p| p.name.clone()).collect();
-        cx.fns.insert(name.clone(), Rc::new(FnInfo { id, params, names, refines, ret, ret_refines, def: d }));
+        cx.fns.insert(key.clone(), Rc::new(FnInfo { id, params, names, refines, ret, ret_refines, def: d, module: key.0 }));
     }
+    cx.mid = mid;
     if !cx.errors.is_empty() {
         let file = cx.file.clone();
         return Err(with_file(cx.errors, &file));
     }
 
-    let toplevel_names: HashSet<String> = m
-        .stmts
-        .iter()
-        .filter_map(|s| if let E::Let(pat, ..) = &s.k { if let P::Bind(n) = &pat.k { Some(n.clone()) } else { None } } else { None })
-        .collect();
+    let toplevel_names = |id: usize| -> HashSet<String> {
+        p.modules[id]
+            .stmts
+            .iter()
+            .filter_map(|s| if let E::Let(pat, ..) = &s.k { if let P::Bind(n) = &pat.k { Some(n.clone()) } else { None } } else { None })
+            .collect()
+    };
 
     let mut ctx = cx.module.make_context();
     let mut fctx = FunctionBuilderContext::new();
-    for name in &reachable {
-        let info = cx.fns[name].clone();
+    for key in &reachable {
+        let name = &key.1;
+        let info = cx.fns[key].clone();
+        cx.mid = info.module;
         ctx.func.signature = signature(&cx.module, &info.params, &info.ret);
         let body_ok = {
             let mut b = FunctionBuilder::new(&mut ctx.func, &mut fctx);
@@ -3672,7 +4018,7 @@ fn generate<M: Module>(p: &Program, mid: usize, mut module: M) -> Result<Generat
                 scopes: vec![HashMap::new()],
                 info: Some(info.clone()),
                 frefs: HashMap::new(),
-                toplevel_names: toplevel_names.clone(),
+                toplevel_names: toplevel_names(info.module),
                 hoisted: HashMap::new(),
             };
             for (i, v) in params.into_iter().enumerate() {
@@ -3710,6 +4056,7 @@ fn generate<M: Module>(p: &Program, mid: usize, mut module: M) -> Result<Generat
         cx.module.clear_context(&mut ctx);
     }
 
+    cx.mid = mid;
     // The top-level statements become one function, which then calls main() if it exists.
     let main_sig = cx.module.make_signature();
     let main_id = cx.module.declare_function("jabr_toplevel", Linkage::Local, &main_sig).expect("declare toplevel");
@@ -3720,13 +4067,21 @@ fn generate<M: Module>(p: &Program, mid: usize, mut module: M) -> Result<Generat
         b.switch_to_block(entry);
         let mut g = Gen { cx: &mut cx, b, scopes: vec![HashMap::new()], info: None, frefs: HashMap::new(), toplevel_names: HashSet::new(), hoisted: HashMap::new() };
         let mut ok = true;
-        for s in &m.stmts {
-            if g.gen(s, None).is_err() {
-                ok = false;
+        for (id, ss) in &stmts {
+            g.cx.mid = *id;
+            g.scopes.push(HashMap::new()); // each module's top-level names are its own
+            for s in ss {
+                if g.gen(s, None).is_err() {
+                    ok = false;
+                }
+            }
+            if *id != mid {
+                g.scopes.pop();
             }
         }
+        g.cx.mid = mid;
         if ok {
-            if let Some(info) = g.cx.fns.get("main").cloned() {
+            if let Some(info) = g.cx.fns.get(&(mid, "main".to_string())).cloned() {
                 if info.params.is_empty() {
                     let f = g.fref(info.id);
                     g.b.ins().call(f, &[]);
@@ -3744,6 +4099,70 @@ fn generate<M: Module>(p: &Program, mid: usize, mut module: M) -> Result<Generat
         }
     }
     cx.module.clear_context(&mut ctx);
+
+    // Lambda bodies and function wrappers (they can make more of them while compiling).
+    while let Some(pd) = cx.pending.pop() {
+        cx.mid = pd.module;
+        let ps: Vec<NT> = pd.params.iter().map(|(_, t)| t.clone()).collect();
+        let mut sig = cx.module.make_signature();
+        sig.params.push(AbiParam::new(types::I64));
+        sig.params.extend(ps.iter().map(|t| AbiParam::new(clif(t))));
+        if has_value(&pd.ret) {
+            sig.returns.push(AbiParam::new(clif(&pd.ret)));
+        }
+        ctx.func.signature = sig;
+        let ok = {
+            let mut b = FunctionBuilder::new(&mut ctx.func, &mut fctx);
+            let entry = b.create_block();
+            b.append_block_params_for_function_params(entry);
+            b.switch_to_block(entry);
+            let vals: Vec<Value> = b.block_params(entry).to_vec();
+            let mut g = Gen { cx: &mut cx, b, scopes: vec![HashMap::new()], info: None, frefs: HashMap::new(), toplevel_names: HashSet::new(), hoisted: HashMap::new() };
+            let res = match &pd.body {
+                Err(info) => {
+                    // a user function used as a value: call it
+                    let f = g.fref(info.id);
+                    let call = g.b.ins().call(f, &vals[1..]);
+                    let r: Vec<Value> = g.b.inst_results(call).to_vec();
+                    g.b.ins().return_(&r);
+                    Ok(())
+                }
+                Ok(body) => {
+                    for (i, (n, t)) in pd.caps.iter().enumerate() {
+                        let v = g.obj_get(vals[0], 2 + i, t);
+                        g.bind(n, v, t.clone(), false);
+                    }
+                    for (i, (n, t)) in pd.params.iter().enumerate() {
+                        g.bind(n, vals[1 + i], t.clone(), false);
+                    }
+                    if has_value(&pd.ret) {
+                        g.gen_as(body, &pd.ret).and_then(|v| match v {
+                            Some(v) => {
+                                g.share(body, v, &pd.ret);
+                                g.b.ins().return_(&[v]);
+                                Ok(())
+                            }
+                            None => g.unsupported(body.line, body.col, "a lambda that gives none here"),
+                        })
+                    } else {
+                        g.gen(body, None).map(|_| {
+                            g.b.ins().return_(&[]);
+                        })
+                    }
+                }
+            };
+            g.b.seal_all_blocks();
+            g.b.finalize();
+            res.is_ok()
+        };
+        if ok {
+            if let Err(e) = cx.module.define_function(pd.id, &mut ctx) {
+                cx.errors.push(JabrError::new(format!("internal code generation error in a lambda: {:?}", e), 0, 0, "E0802"));
+            }
+        }
+        cx.module.clear_context(&mut ctx);
+    }
+    cx.mid = mid;
 
     if !cx.errors.is_empty() {
         let file = cx.file.clone();

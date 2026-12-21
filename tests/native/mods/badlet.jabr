@@ -1,0 +1,5 @@
+# Loaded by err_module_let.jabr: its top-level let fails when the module is imported.
+pub fn one() -> int = 1
+
+let table = [1, 2, 3]
+let broken = table[one() + 5]

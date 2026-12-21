@@ -1,0 +1,4 @@
+# A runtime error inside a stored lambda points at the lambda body.
+let rem: int -> int = x -> 100 % x
+print(rem(7))
+print(rem(0))

@@ -81,6 +81,9 @@ pub struct Program {
     pub static_errors: Vec<JabrError>,
     /// The type checker's inferred type of each `let` / `var`: (module, line, col) -> type text.
     pub inferred: HashMap<(usize, usize, usize), String>,
+    /// Module ids in the order their loading finished: a module comes after the modules it
+    /// uses. The interpreter runs imported modules' top-level `let`s in this order.
+    pub load_order: Vec<usize>,
     loaded: HashMap<PathBuf, usize>,
     loading: HashSet<PathBuf>,
 }
@@ -100,6 +103,7 @@ impl Program {
             sources: HashMap::new(),
             static_errors: vec![],
             inferred: HashMap::new(),
+            load_order: vec![],
             loaded: HashMap::new(),
             loading: HashSet::new(),
         };
@@ -157,6 +161,7 @@ impl Program {
                 self.static_errors.push(e);
             }
         }
+        self.load_order.push(id);
         Ok(id)
     }
 

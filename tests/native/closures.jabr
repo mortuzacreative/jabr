@@ -1,0 +1,39 @@
+# Function values: lambdas in variables, functions as arguments and results, closures.
+type Op = {name: str, run: int -> int}
+
+fn double(x: int) -> int = x * 2
+
+fn twice(f: int -> int, x: int) -> int = f(f(x))
+
+fn adder(n: int) -> (int -> int) = x -> x + n
+
+fn compose(f: int -> int, g: int -> int) -> (int -> int) = x -> g(f(x))
+
+fn apply_all(fs: [int -> int], x: int) -> [int] = fs | map (f -> f(x))
+
+let f = x -> x * 3
+print(f(2), twice(double, 5), twice(x -> x + 1, 5), twice(f, 1))
+let add5 = adder(5)
+print(add5(10), adder(1)(2), compose(double, add5)(1))
+let fs = [double, f, adder(100)]
+print(fs | map (g -> g(1)), fs[2](5), f, double, fs)
+print([1, 2, 3] | map f, [1, 2, 3] | map add5, [1, 2] | map adder(10), apply_all(fs, 7))
+
+# closures keep what they captured
+let words = ["a", "bb", "ccc"]
+let longer: str -> bool = w -> len(w) > len(words[0])
+let greet: str -> str = name -> "{words[1]}, {name}!"
+print(words | where longer, greet("ada"), words | map greet)
+
+# curried, stored in records, used by reduce and sort_by
+let add: int -> int -> int = x -> y -> x + y
+let ops = [Op("inc", x -> x + 1), Op("sq", x -> x * x), Op("dbl", double)]
+print(add(2)(3), ops | map (o -> o.run(4)), ops[1].run(9), ops[2])
+let total = [1, 2, 3] | reduce 0 ((acc, x) -> add(acc)(x))
+let by_neg: int -> int = x -> 0 - x
+print(total, [3, 1, 2] | sort_by by_neg, [3, 1, 2] | where (x -> x > f(0)))
+
+# a function value that gives none
+let say: str -> none = s -> print("say {s}")
+say("hi")
+words | map (w -> len(w)) | map adder(1) | print

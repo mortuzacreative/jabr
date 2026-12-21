@@ -1,0 +1,6 @@
+# A refinement type from another module is checked at the call.
+use mods.geometry (Point)
+use mods.geometry
+
+print(geometry.scale(Point(1, 1), 2))
+print(geometry.scale(Point(1, 1), 0))

@@ -1,0 +1,16 @@
+# Modules: `use m`, `use m (names)`, nested imports, types and refinements from other modules.
+use mods.geometry
+use mods.geometry (Point, Shape, Circle, Square, area)
+use mods.mathx (clamp)
+
+fn helper() -> str = "main helper"
+
+let shapes = [Circle(Point(1, 2), 2.0), Square(geometry.origin(), 3.0), geometry.Square(Point(5, 5), 9.0)]
+print(shapes | map area, shapes | map geometry.capped)
+print(geometry.scale(Point(1, 2), 3), geometry.origin() == Point(0, 0))
+print(helper(), geometry.describe())
+print(clamp(7.5, 0.0, 5.0), geometry.ratio(1, 4))
+let biggest = (shapes | sort_by area)[2]
+match biggest
+  Circle(c, r) -> print("circle at {c.x},{c.y} r={r}")
+  Square(c, s) -> print("square at {c.x},{c.y} side={s}")

@@ -1,0 +1,5 @@
+# A runtime error inside an imported module points at the module's file and line.
+use mods.geometry
+
+print(geometry.ratio(1, 2))
+print(geometry.ratio(1, 0))

@@ -25,7 +25,7 @@ use std::sync::OnceLock;
 pub struct ObjDesc {
     pub name: String,
     /// 0 a record or sum type, 1 a tuple, 2 a result (shown as Ok(x) / Err(e)),
-    /// 3 a map (variants[0].2 holds the key and value descriptors).
+    /// 3 a map (variants[0].2 holds the key and value descriptors), 4 a function value.
     pub style: u8,
     /// (constructor name, field names, field type descriptors), indexed by an object's tag.
     pub variants: Vec<(String, Vec<String>, Vec<i64>)>,
@@ -588,6 +588,7 @@ fn key_of(bits: u64, d: i64) -> Key {
         4 => Key::S(str_ref(bits as i64).clone()),
         5 => Key::Seq(list_items(bits as i64).iter().map(|x| key_of(*x, d >> 3)).collect()),
         6 if obj_desc(d).style == 3 => Key::Seq(vec![]),
+        6 if obj_desc(d).style == 4 => Key::I(bits as i64),
         6 => {
             let od = obj_desc(d);
             let tag = obj_tag(bits);
@@ -867,6 +868,12 @@ fn show_bits(bits: u64, d: i64, nested: bool, out: &mut String) {
             }
             out.push(']');
         }
+        6 if obj_desc(d).style == 4 => {
+            // a function value: field 1 is its name
+            out.push_str("<fn ");
+            out.push_str(str_ref(obj_fields(bits)[1] as i64));
+            out.push('>');
+        }
         6 if obj_desc(d).style == 3 => {
             let fds = &obj_desc(d).variants[0].2;
             let m = map_ref(bits as i64);
@@ -931,6 +938,7 @@ fn show_bits(bits: u64, d: i64, nested: bool, out: &mut String) {
 
 fn eq_bits(a: u64, b: u64, d: i64) -> bool {
     match d & 7 {
+        6 if obj_desc(d).style == 4 => a == b, // function values: the same closure
         2 => f64::from_bits(a) == f64::from_bits(b),
         4 => str_ref(a as i64) == str_ref(b as i64),
         5 => {
