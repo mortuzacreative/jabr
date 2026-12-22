@@ -42,6 +42,8 @@ fn usage() -> String {
          jabr lsp           a language server for editors (errors as you type, formatting)\n  \
          jabr new NAME      start a package (jabr.toml, main.jabr)\n  \
          jabr deps [--update]   fetch the dependencies in jabr.toml (git), pinned in jabr.lock\n  \
+         jabr add NAME [RANGE]   add a registry package to jabr.toml (newest release) and install it\n  \
+         jabr search [WORD]   list the registry's packages\n  \
          jabr fmt FILE... [--check]   rewrite files in the canonical layout\n  \
          jabr version\n\n\
          options:\n  \
@@ -118,6 +120,35 @@ fn main() {
                 }
             }
         }
+        Some("add") if args.len() == 2 || args.len() == 3 => {
+            let mut out = vec![];
+            let r = pkg::add(std::path::Path::new("."), &args[1], args.get(2).map(|s| s.as_str()), &mut out);
+            for l in &out {
+                println!("{}", l);
+            }
+            match r {
+                Ok(()) => 0,
+                Err(e) => {
+                    eprintln!("jabr: {}", e);
+                    1
+                }
+            }
+        }
+        Some("search") if args.len() <= 2 => match pkg::search(std::path::Path::new("."), args.get(1).map(|s| s.as_str()).unwrap_or("")) {
+            Ok(found) => {
+                if found.is_empty() {
+                    println!("no packages found");
+                }
+                for f in found {
+                    println!("{}", f);
+                }
+                0
+            }
+            Err(e) => {
+                eprintln!("jabr: {}", e);
+                1
+            }
+        },
         Some("new") if args.len() == 2 => match pkg::new_project(&args[1]) {
             Ok(()) => {
                 println!("created {0}/ (jabr.toml, main.jabr): cd {0} and run `jabr run main.jabr`", args[1]);

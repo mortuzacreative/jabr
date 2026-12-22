@@ -5,6 +5,9 @@ so any editor with LSP support can use it. It gives you:
 
 - **Errors as you type:** the full checker (types, effects, exhaustive `match`, unknown names)
   runs on every change, with the same messages and fixes as `jabr check`.
+- **Quick fixes:** the fixes that can be made mechanically, as code actions: change a misspelled
+  name to the one suggested ("did you mean 'email'?"), add the arms a `match` is missing (or a
+  `_ ->` arm), change a `let` that's assigned to into `var`, and add the `uses` a function needs.
 - **Formatting:** the editor's "format document" applies `jabr fmt`.
 - **Hover:** the type of a name (`xs: [int]`, `greet: (User) -> str`).
 - **Go to definition:** for variables, parameters, functions, types and constructors, also in

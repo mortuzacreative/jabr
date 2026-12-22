@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Jabr playground</title>
+<meta name="claude:search" content="A browser playground for the Jabr programming language. Type a program in the editor and see type errors as you type, format it, and run it, compiled to WebAssembly in the page. Emerald title strip, white editor and a pink output panel, like a code sandbox or online compiler.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;600;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#04140d);--ink:light-dark(#0b0b0b,#e9f5ef);--green:#00a86b;--pink:light-dark(#ffd6e0,#2a1419);--line:light-dark(#0b0b0b,#2e4a3d);--muted:light-dark(#4a4a4a,#9fb8ac);--bad:light-dark(#b0002a,#ff8fa6);--field:light-dark(#fff,#071d13)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Schibsted Grotesk",system-ui,sans-serif;overflow-x:clip;display:flex;flex-direction:column}
+header{background:var(--green);color:#fff;padding:14px max(16px,3vw);display:flex;flex-wrap:wrap;align-items:center;gap:12px 20px;border-bottom:2px solid var(--line)}
+h1{margin:0;font-size:clamp(28px,4vw,40px);line-height:1.05;font-weight:800;letter-spacing:-.01em}
+header p{margin:0;flex:1 1 260px;font-size:15px;max-width:52ch}
+.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+button,select{font:600 16px "Schibsted Grotesk",system-ui,sans-serif;min-height:44px;padding:0 16px;border:2px solid #0b0b0b;border-radius:0;background:#fff;color:#0b0b0b;cursor:pointer}
+button.go{background:#0b0b0b;color:#fff}
+button:disabled{opacity:.45;cursor:default}
+button:focus-visible,select:focus-visible,textarea:focus-visible,.err:focus-visible{outline:3px solid #ffd6e0;outline-offset:2px}
+main{flex:1;display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);min-height:0}
+@media(max-width:820px){main{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(320px,1fr) minmax(240px,auto)}}
+.pane{display:flex;flex-direction:column;min-height:0}
+.pane h2{margin:0;font-size:14px;font-weight:600;padding:8px 16px;border-bottom:2px solid var(--line);display:flex;gap:12px;justify-content:space-between;align-items:center}
+#status{font-weight:400;color:var(--muted)}
+#status.bad{color:var(--bad);font-weight:600}
+textarea{flex:1;width:100%;resize:none;border:0;padding:14px 16px;background:var(--field);color:var(--ink);font:15px/1.6 "JetBrains Mono",ui-monospace,Consolas,monospace;tab-size:2;white-space:pre;overflow:auto;font-variant-ligatures:none}
+.out{background:var(--pink);border-left:2px solid var(--line)}
+@media(max-width:820px){.out{border-left:0;border-top:2px solid var(--line)}}
+#out{flex:1;margin:0;padding:14px 16px;overflow:auto;font:14px/1.55 "JetBrains Mono",ui-monospace,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;font-variant-ligatures:none}
+#out .e{color:var(--bad)}
+#out .note{color:var(--muted);font-family:"Schibsted Grotesk",system-ui,sans-serif;font-size:15px;white-space:normal}
+#errs{margin:0;padding:0;list-style:none;border-top:2px solid var(--line);max-height:34%;overflow:auto}
+#errs:empty{display:none}
+.err{display:block;width:100%;text-align:left;border:0;border-bottom:1px solid var(--line);background:transparent;color:var(--ink);padding:8px 16px;font:14px/1.45 "Schibsted Grotesk",system-ui,sans-serif;min-height:44px;cursor:pointer}
+.err b{color:var(--bad);font-family:"JetBrains Mono",ui-monospace,monospace;font-size:13px;margin-right:6px}
+.err span{display:block;color:var(--muted)}
+#loading{padding:14px 16px}
+</style>
+</head>
+<body>
+<header>
+  <h1>Jabr playground</h1>
+  <p>Errors appear as you type. Run compiles your program to WebAssembly and runs it right here; nothing is sent anywhere.</p>
+  <div class="bar">
+    <select id="example" aria-label="Example program"></select>
+    <button id="fmt" type="button" disabled>Format</button>
+    <button id="stop" type="button" disabled>Stop</button>
+    <button id="run" class="go" type="button" disabled>Run</button>
+  </div>
+</header>
+<main>
+  <section class="pane">
+    <h2><span>main.jabr</span><span id="status">Loading the compiler…</span></h2>
+    <textarea id="src" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Program"></textarea>
+    <ul id="errs" aria-label="Errors"></ul>
+  </section>
+  <section class="pane out">
+    <h2><span>Output</span><span id="time"></span></h2>
+    <pre id="out"><span class="note">Press Run (or Ctrl+Enter) to see the output. Lists, records, sum types, match, optionals, results and contracts all run here; maps, modules and files still need <code>jabr run</code>.</span></pre>
+  </section>
+</main>
+<script type="module">
+{
+const $ = (id) => document.getElementById(id);
+const src = $("src"), out = $("out"), errs = $("errs"), status = $("status");
+
+const EXAMPLES = [
+  ["FizzBuzz", `fn fizz(n: int) -> str =
+  if n % 15 == 0 then "FizzBuzz"
+  else if n % 3 == 0 then "Fizz"
+  else if n % 5 == 0 then "Buzz"
+  else str(n)
+
+for i in range(1, 16)
+  print(fizz(i))
+`],
+  ["Contracts", `# requires is checked at every call, ensures at every return
+fn withdraw(balance: int, amount: int) -> int
+  requires amount > 0
+  requires amount <= balance
+  ensures result >= 0
+  balance - amount
+
+print("left: {withdraw(100, 30)}")
+print("left: {withdraw(20, 50)}")
+`],
+  ["Records and match", `type Shape = Circle(r: float) | Rect(w: float, h: float)
+
+fn area(s: Shape) -> float =
+  match s
+    Circle(r) -> 3.14159 * r * r
+    Rect(w, h) -> w * h
+
+let shapes = [Circle(1.0), Rect(2.0, 3.0), Circle(0.5)]
+for s in shapes | sort_by area
+  print(s, area(s))
+print("total", shapes | map area | sum)
+`],
+  ["Lists and pipelines", `type Item = { name: str, price: float, qty: int }
+
+let cart = [
+  Item(name: "pen", price: 2.0, qty: 3),
+  Item(name: "pad", price: 5.0, qty: 1),
+  Item(name: "ink", price: 9.5, qty: 2),
+]
+let cheap = cart | where (i -> i.price < 6.0) | map .name
+print(cheap, cart | map (i -> i.price * float(i.qty)) | sum)
+
+fn describe(xs: [int]) -> str =
+  match xs
+    [] -> "empty"
+    [x] -> "just {x}"
+    [first, ..rest] -> "{first} and {len(rest)} more"
+
+print(describe([]), describe([7]), describe([1, 2, 3]))
+`],
+  ["Errors as values", `type ParseErr = Empty | NotANumber(text: str)
+
+fn parse_age(text: str) -> int ! ParseErr =
+  if text == "" then Empty
+  else if text.is_digits then int(text)
+  else NotANumber(text)
+
+fn total_age(a: str, b: str) -> int ! ParseErr =
+  parse_age(a)? + parse_age(b)?
+
+for (a, b) in [("30", "12"), ("30", ""), ("x", "1")]
+  match total_age(a, b)
+    Ok(n) -> print("total {n}")
+    Err(Empty) -> print("an age is missing")
+    Err(NotANumber(t)) -> print("not a number: {t}")
+`],
+  ["Recursion", `fn fib(n: int) -> int =
+  if n < 2 then n else fib(n - 1) + fib(n - 2)
+
+fn gcd(a: int, b: int) -> int =
+  if b == 0 then a else gcd(b, a % b)
+
+print(fib(25), gcd(1071, 462))
+`],
+  ["Overflow", `# integers are 64-bit and checked: no silent wraparound
+var x = 1
+for i in range(1, 30)
+  x = x * 7
+  print(i, x)
+`],
+  ["Type error", `fn area(w: float, h: float) -> float = w * h
+
+let label = "size"
+print(area(2.0, label))
+`],
+];
+$("example").innerHTML = EXAMPLES.map(([n], i) => `<option value="${i}">${n}</option>`).join("");
+
+let saved = null;
+try { saved = localStorage.getItem("jabr-playground"); } catch {}
+src.value = saved ?? EXAMPLES[0][1];
+
+let jabr = null, worker = null, timer = 0;
+
+const esc = (s) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+
+function showErrors(list) {
+  errs.innerHTML = list.map((e, i) =>
+    `<li><button class="err" type="button" data-i="${i}"><b>${esc(e.code)}</b>${e.line}:${e.col} ${esc(e.msg)}${e.fix ? `<span>fix: ${esc(e.fix)}</span>` : ""}</button></li>`).join("");
+  errs.onclick = (ev) => {
+    const b = ev.target.closest(".err");
+    if (b) jump(list[+b.dataset.i]);
+  };
+  status.textContent = list.length ? `${list.length} error${list.length > 1 ? "s" : ""}` : "No errors";
+  status.className = list.length ? "bad" : "";
+}
+
+function jump(e) {
+  const lines = src.value.split("\n");
+  let at = 0;
+  for (let i = 0; i < e.line - 1 && i < lines.length; i++) at += lines[i].length + 1;
+  at += Math.max(0, e.col - 1);
+  src.focus();
+  src.setSelectionRange(at, at);
+}
+
+function check() {
+  if (!jabr) return [];
+  const list = jabr.check(src.value);
+  showErrors(list);
+  return list;
+}
+
+src.addEventListener("input", () => {
+  try { localStorage.setItem("jabr-playground", src.value); } catch {}
+  clearTimeout(timer);
+  timer = setTimeout(check, 200);
+});
+
+src.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+    e.preventDefault();
+    run();
+  } else if (e.key === "Tab" && !e.shiftKey) {
+    e.preventDefault();
+    src.setRangeText("  ", src.selectionStart, src.selectionEnd, "end");
+    src.dispatchEvent(new Event("input"));
+  }
+});
+
+$("example").addEventListener("change", (e) => {
+  src.value = EXAMPLES[+e.target.value][1];
+  src.dispatchEvent(new Event("input"));
+  check();
+});
+
+$("fmt").addEventListener("click", () => {
+  const r = jabr.format(src.value);
+  if (r.ok) {
+    src.value = r.text;
+    src.dispatchEvent(new Event("input"));
+  } else showErrors(r.errors);
+});
+
+function stop(note) {
+  if (worker) worker.terminate();
+  worker = null;
+  $("stop").disabled = true;
+  $("run").disabled = false;
+  if (note) out.insertAdjacentHTML("beforeend", `<span class="note">${note}</span>`);
+}
+$("stop").addEventListener("click", () => stop("Stopped."));
+$("run").addEventListener("click", run);
+
+function run() {
+  if (!jabr || worker) return;
+  out.textContent = "";
+  $("time").textContent = "";
+  const problems = check();
+  if (problems.length) {
+    out.innerHTML = problems.map((e) => `<span class="e">${esc(e.text)}</span>\n\n`).join("");
+    return;
+  }
+  const c = jabr.compile(src.value);
+  if (!c.ok) {
+    out.innerHTML = c.errors.map((e) => `<span class="e">${esc(e.text)}</span>\n\n`).join("");
+    return;
+  }
+  const started = performance.now();
+  worker = new Worker(new URL("./worker.mjs", import.meta.url), { type: "module" });
+  $("stop").disabled = false;
+  $("run").disabled = true;
+  worker.onmessage = ({ data }) => {
+    if (data.out) out.append(data.out);
+    if (data.err) out.insertAdjacentHTML("beforeend", `<span class="e">${esc(data.err)}</span>\n`);
+    if ("done" in data) {
+      $("time").textContent = `${Math.round(performance.now() - started)} ms`;
+      stop();
+    }
+  };
+  worker.onerror = (e) => {
+    out.insertAdjacentHTML("beforeend", `<span class="e">${esc(e.message || "the program stopped")}</span>`);
+    stop();
+  };
+  worker.postMessage(c.bytes, [c.bytes.buffer]);
+}
+
+(async () => {
+  try {
+    const { loadJabr } = await import("./jabr.mjs");
+    const res = await fetch(new URL("./jabr_web.wasm", import.meta.url));
+    jabr = await loadJabr(await res.arrayBuffer());
+    for (const id of ["run", "fmt"]) $(id).disabled = false;
+    check();
+  } catch (e) {
+    status.textContent = "The compiler didn't load";
+    status.className = "bad";
+    out.innerHTML = `<span class="e">${esc(String(e))}</span>`;
+  }
+})();
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>

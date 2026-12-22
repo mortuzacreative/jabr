@@ -95,6 +95,62 @@ class Packages(unittest.TestCase):
             for cmd in (run_py, run_native):
                 self.assertEqual(sh(cmd, app).stdout, "<red>HI!!</red> 3 42\n")
 
+    def test_registry_and_version_ranges(self):
+        with tempfile.TemporaryDirectory() as d:
+            # a package with three releases
+            greet = os.path.join(d, "remote", "greet")
+            os.makedirs(greet)
+            sh(["git", "init", "-q"], greet)
+            for version, word in (("v1.0.0", "hello"), ("v1.2.0", "hi"), ("v2.0.0", "hey")):
+                write(os.path.join(greet, "lib.jabr"), f'pub fn greet(n: str) -> str = "{word} {{n}}"\n')
+                commit(greet, version)
+                sh(["git", "tag", version], greet)
+            # a registry: a folder with index.toml
+            registry = os.path.join(d, "registry")
+            write(os.path.join(registry, "index.toml"),
+                  "# Jabr packages\n[packages]\n"
+                  f'greet = {{ git = "{greet.replace(os.sep, "/")}", description = "Greetings, politely" }}\n')
+            app = os.path.join(d, "app")
+            write(os.path.join(app, "jabr.toml"), '[package]\nname = "app"\n\n[registry]\nindex = "../registry"\n\n'
+                  '[dependencies]\ngreet = "^1.0"\n')
+            write(os.path.join(app, "main.jabr"), 'use greet\n\nprint(greet.greet("ada"))\n')
+            run_py = [sys.executable, "-m", "jabr", "run", "main.jabr"]
+            run_native = [NATIVE, "run", "main.jabr"]
+
+            r = sh([NATIVE, "search", "polite"], app)
+            self.assertIn("greet  Greetings, politely", r.stdout, r.stderr)
+
+            # ^1.0: the newest 1.x release
+            r = sh([NATIVE, "deps"], app)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("greet 1.2.0", r.stdout)
+            self.assertIn(" 1.2.0\n", read(os.path.join(app, "jabr.lock")))
+            for cmd in (run_py, run_native):
+                self.assertEqual(sh(cmd, app).stdout, "hi ada\n")
+
+            # a narrower range that the locked release doesn't fit: resolved again
+            toml = read(os.path.join(app, "jabr.toml"))
+            write(os.path.join(app, "jabr.toml"), toml.replace('"^1.0"', '"~1.0"'))
+            r = sh([NATIVE, "deps"], app)
+            self.assertIn("greet 1.0.0", r.stdout, r.stderr)
+            self.assertEqual(sh(run_native, app).stdout, "hello ada\n")
+
+            # no release fits: a clear error that lists them
+            write(os.path.join(app, "jabr.toml"), toml.replace('"^1.0"', '"^3"'))
+            r = sh([NATIVE, "deps"], app)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("releases: 1.0.0, 1.2.0, 2.0.0", r.stderr)
+
+            # jabr add: the newest release, as ^X.Y.Z
+            write(os.path.join(app, "jabr.toml"), '[package]\nname = "app"\n\n[registry]\nindex = "../registry"\n\n[dependencies]\n')
+            r = sh([NATIVE, "add", "greet"], app)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn('greet = "^2.0.0"', read(os.path.join(app, "jabr.toml")))
+            for cmd in (run_py, run_native):
+                self.assertEqual(sh(cmd, app).stdout, "hey ada\n")
+            r = sh([NATIVE, "add", "nosuch"], app)
+            self.assertIn("no package named 'nosuch'", r.stderr)
+
     def test_new_project(self):
         with tempfile.TemporaryDirectory() as d:
             r = sh([NATIVE, "new", "demo"], d)

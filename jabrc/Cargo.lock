@@ -291,6 +291,10 @@ name = "jabr_rt"
 version = "0.1.0"
 
 [[package]]
+name = "jabr_web"
+version = "0.1.0"
+
+[[package]]
 name = "jabrc"
 version = "0.1.0"
 dependencies = [

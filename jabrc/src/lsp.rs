@@ -295,6 +295,8 @@ struct Analysis {
 struct Server {
     docs: HashMap<String, String>,
     analyses: HashMap<String, Analysis>,
+    /// the errors last reported for each document (for code actions)
+    errors: HashMap<String, Vec<JabrError>>,
     out: std::io::Stdout,
     shut_down: bool,
 }
@@ -331,9 +333,10 @@ impl Server {
         if let Some(a) = analysis {
             self.analyses.insert(uri.to_string(), a);
         }
+        let errors: Vec<JabrError> = errors.into_iter().filter(|e| e.file.as_deref().map_or(true, |f| same_file(f, &path))).collect();
+        self.errors.insert(uri.to_string(), errors.clone());
         let diags: Vec<J> = errors
             .iter()
-            .filter(|e| e.file.as_deref().map_or(true, |f| same_file(f, &path)))
             .map(|e| {
                 let mut msg = e.msg.clone();
                 if let Some(fix) = &e.fix {
@@ -365,6 +368,7 @@ impl Server {
                     ("hoverProvider", J::Bool(true)),
                     ("definitionProvider", J::Bool(true)),
                     ("completionProvider", obj(vec![("triggerCharacters", J::Arr(vec![s("."), s("|")]))])),
+                    ("codeActionProvider", obj(vec![("codeActionKinds", J::Arr(vec![s("quickfix")]))])),
                 ]);
                 let info = obj(vec![("name", s("jabr")), ("version", s(env!("CARGO_PKG_VERSION")))]);
                 self.reply(&id, obj(vec![("capabilities", caps), ("serverInfo", info)]));
@@ -407,6 +411,27 @@ impl Server {
                     _ => vec![], // already formatted, or it has errors (shown as diagnostics)
                 };
                 self.reply(&id, J::Arr(edits));
+            }
+            "textDocument/codeAction" => {
+                let text = self.docs.get(&uri).cloned().unwrap_or_default();
+                let from = params.get("range").get("start").get("line").num().unwrap_or(0.0) as usize + 1;
+                let to = params.get("range").get("end").get("line").num().unwrap_or(0.0) as usize + 1;
+                let errors: Vec<JabrError> = self.errors.get(&uri).cloned().unwrap_or_default().into_iter().filter(|e| e.line >= from && e.line <= to).collect();
+                let actions: Vec<J> = code_actions(&text, &errors)
+                    .into_iter()
+                    .map(|a| {
+                        let edits: Vec<J> = a.edits.iter().map(|(l, c, len, new)| obj(vec![("range", range_len(&text, *l, *c, *len)), ("newText", s(new))])).collect();
+                        let mut changes = HashMap::new();
+                        changes.insert(uri.clone(), J::Arr(edits));
+                        obj(vec![
+                            ("title", s(&a.title)),
+                            ("kind", s("quickfix")),
+                            ("isPreferred", J::Bool(a.preferred)),
+                            ("edit", obj(vec![("changes", J::Obj(changes.into_iter().collect()))])),
+                        ])
+                    })
+                    .collect();
+                self.reply(&id, J::Arr(actions));
             }
             "textDocument/documentSymbol" => {
                 let text = self.docs.get(&uri).cloned().unwrap_or_default();
@@ -650,7 +675,7 @@ fn symbols(text: &str) -> Vec<J> {
 pub fn run() -> i32 {
     let stdin = std::io::stdin();
     let mut input = stdin.lock();
-    let mut server = Server { docs: HashMap::new(), analyses: HashMap::new(), out: std::io::stdout(), shut_down: false };
+    let mut server = Server { docs: HashMap::new(), analyses: HashMap::new(), errors: HashMap::new(), out: std::io::stdout(), shut_down: false };
     loop {
         let mut length = None;
         loop {
@@ -678,9 +703,244 @@ pub fn run() -> i32 {
     }
 }
 
+// ---------- code actions ----------
+
+/// A quick fix: edits as (line, column, characters replaced, new text), 1-based columns.
+#[derive(Debug, PartialEq)]
+struct Action {
+    title: String,
+    edits: Vec<(usize, usize, usize, String)>,
+    preferred: bool,
+}
+
+/// The fixes that can be made mechanically from these errors' `fix:` lines: a suggested
+/// name, missing `match` arms, `let` that should be `var`, and missing `uses` effects.
+fn code_actions(text: &str, errors: &[JabrError]) -> Vec<Action> {
+    let lines: Vec<&str> = text.split('\n').map(|l| l.trim_end_matches('\r')).collect();
+    let mut out = vec![];
+    for e in errors {
+        let fix = e.fix.clone().unwrap_or_default();
+        // "did you mean 'email'?": replace the misspelled name (the one quoted in the message)
+        if let Some(want) = between(&fix, "did you mean '", "'?") {
+            if let Some(wrong) = quoted_names(&e.msg).into_iter().rev().find(|w| *w != want) {
+                if let Some(col) = find_word(lines.get(e.line - 1).copied().unwrap_or(""), &wrong, e.col) {
+                    out.push(Action { title: format!("Change '{}' to '{}'", wrong, want), edits: vec![(e.line, col, wrong.chars().count(), want)], preferred: true });
+                }
+            }
+        }
+        // "this match doesn't handle A, B": add an arm for each, after the last arm
+        if e.code == "E0705" {
+            if let Some(cases) = e.msg.strip_prefix("this match doesn't handle ") {
+                let pats: Vec<String> = split_top(cases).iter().map(|c| case_pattern(c)).collect();
+                if let Some((at, indent)) = match_end(&lines, e.line) {
+                    let arms: String = pats.iter().map(|p| format!("{}{} -> panic(\"not handled yet\")\n", indent, p)).collect();
+                    out.push(Action { title: format!("Add arms for {}", cases), edits: vec![(at, 1, 0, arms)], preferred: true });
+                    out.push(Action { title: "Add a `_ ->` arm".into(), edits: vec![(at, 1, 0, format!("{}_ -> panic(\"not handled yet\")\n", indent))], preferred: false });
+                }
+            }
+        }
+        // "can't assign to 'x': it was declared with `let`": declare it with `var`
+        if e.code == "E0604" {
+            if let Some(name) = quoted_names(&e.msg).into_iter().next() {
+                for l in (1..=e.line.min(lines.len())).rev() {
+                    let line = lines[l - 1];
+                    if let Some(col) = find_word(line, "let", 1) {
+                        if find_word(&line[byte_at(line, col + 3)..], &name, 1).is_some() {
+                            out.push(Action { title: format!("Declare '{}' with `var`", name), edits: vec![(l, col, 3, "var".into())], preferred: true });
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        // "add `uses fs, io` to fn report": change the function's header
+        if let (Some(uses), Some(fname)) = (between(&fix, "add `uses ", "` to fn"), fix.split("` to fn ").nth(1)) {
+            let fname = fname.trim();
+            for (i, line) in lines.iter().enumerate() {
+                let trimmed = line.trim_start();
+                let Some(rest) = trimmed.strip_prefix("fn ").or_else(|| trimmed.strip_prefix("pub fn ")) else { continue };
+                if !rest.starts_with(&format!("{}(", fname)) {
+                    continue;
+                }
+                let chars: Vec<char> = line.chars().collect();
+                let text: String = chars.iter().collect();
+                // the header ends before ` =` (an expression body) or at the end of the line
+                let end = text.find(" =").map(|b| text[..b].chars().count()).unwrap_or(text.trim_end().chars().count());
+                let edit = match text.find(" uses ") {
+                    Some(b) if text[..b].chars().count() < end => {
+                        let from = text[..b].chars().count() + 1;
+                        (i + 1, from + 1, end - from, format!("uses {}", uses))
+                    }
+                    _ => (i + 1, end + 1, 0, format!(" uses {}", uses)),
+                };
+                out.push(Action { title: format!("Add `uses {}` to fn {}", uses, fname), edits: vec![edit], preferred: true });
+                break;
+            }
+        }
+    }
+    out
+}
+
+fn between(s: &str, a: &str, b: &str) -> Option<String> {
+    let start = s.find(a)? + a.len();
+    let end = s[start..].find(b)? + start;
+    Some(s[start..end].to_string())
+}
+
+/// Names written in quotes in a message: 'emial'.
+fn quoted_names(msg: &str) -> Vec<String> {
+    // a quote that opens a name doesn't follow a letter (as the one in "can't" does)
+    let chars: Vec<char> = msg.chars().collect();
+    let mut out = vec![];
+    for i in 0..chars.len() {
+        if chars[i] != '\'' || (i > 0 && chars[i - 1].is_alphanumeric()) {
+            continue;
+        }
+        let name: String = chars[i + 1..].iter().take_while(|c| c.is_alphanumeric() || **c == '_').collect();
+        if !name.is_empty() && chars.get(i + 1 + name.chars().count()) == Some(&'\'') {
+            out.push(name);
+        }
+    }
+    out
+}
+
+/// The column (1-based, in characters) of `word` as a whole word on the line, at or after
+/// column `from` (or anywhere, if not there).
+fn find_word(line: &str, word: &str, from: usize) -> Option<usize> {
+    let chars: Vec<char> = line.chars().collect();
+    let w: Vec<char> = word.chars().collect();
+    let is_id = |c: char| c.is_alphanumeric() || c == '_';
+    let hit = |i: usize| {
+        i + w.len() <= chars.len()
+            && chars[i..i + w.len()] == w[..]
+            && (i == 0 || !is_id(chars[i - 1]))
+            && (i + w.len() == chars.len() || !is_id(chars[i + w.len()]))
+    };
+    let start = from.saturating_sub(1);
+    (start..chars.len()).find(|&i| hit(i)).or_else(|| (0..chars.len()).find(|&i| hit(i))).map(|i| i + 1)
+}
+
+/// The byte offset of a 1-based character column.
+fn byte_at(line: &str, col: usize) -> usize {
+    line.char_indices().nth(col.saturating_sub(1)).map(|(b, _)| b).unwrap_or(line.len())
+}
+
+/// Split "A, B(x, y), C" at the commas outside brackets.
+fn split_top(s: &str) -> Vec<String> {
+    let (mut parts, mut cur, mut depth) = (vec![], String::new(), 0);
+    for c in s.chars() {
+        match c {
+            '(' | '[' => depth += 1,
+            ')' | ']' => depth -= 1,
+            ',' if depth == 0 => {
+                parts.push(cur.trim().to_string());
+                cur.clear();
+                continue;
+            }
+            _ => {}
+        }
+        cur.push(c);
+    }
+    if !cur.trim().is_empty() {
+        parts.push(cur.trim().to_string());
+    }
+    parts
+}
+
+/// A missing case as the checker words it, as a pattern.
+fn case_pattern(case: &str) -> String {
+    if case == "an empty list" {
+        return "[]".into();
+    }
+    let words: Vec<&str> = case.split(' ').collect();
+    if let ["a", "list", "with", n, _] = words[..] {
+        let n: usize = n.parse().unwrap_or(1);
+        return format!("[{}]", vec!["_"; n].join(", "));
+    }
+    if let ["lists", "with", n, "or", "more", "items"] = words[..] {
+        let n: usize = n.parse().unwrap_or(0);
+        return if n == 0 { "_".into() } else { format!("[{}, ..]", vec!["_"; n].join(", ")) };
+    }
+    // "other values", "other int values", nested: Circle(other values)
+    let mut out = String::new();
+    let mut rest = case;
+    while let Some(i) = rest.find("other ") {
+        out.push_str(&rest[..i]);
+        let tail = &rest[i..];
+        let end = tail.find("values").map(|j| j + "values".len()).unwrap_or(tail.len());
+        out.push('_');
+        rest = &tail[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Where to add arms to the `match` on line `line`: the line after its last arm, and the
+/// arms' indentation.
+fn match_end(lines: &[&str], line: usize) -> Option<(usize, String)> {
+    let indent = |s: &str| s.len() - s.trim_start().len();
+    let base = indent(lines.get(line - 1)?);
+    let first = (line..lines.len()).find(|&i| !lines[i].trim().is_empty())?;
+    let arm_indent = indent(lines[first]);
+    if arm_indent <= base {
+        return None;
+    }
+    let mut last = first;
+    for (i, l) in lines.iter().enumerate().skip(first + 1) {
+        if l.trim().is_empty() {
+            continue;
+        }
+        if indent(l) < arm_indent {
+            break;
+        }
+        last = i;
+    }
+    Some((last + 2, lines[first][..arm_indent].to_string()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn actions(src: &str) -> Vec<Action> {
+        let (errors, _) = check_text(src, "t.jabr");
+        code_actions(src, &errors)
+    }
+
+    fn apply(src: &str, a: &Action) -> String {
+        let mut lines: Vec<String> = src.split('\n').map(String::from).collect();
+        let mut edits = a.edits.clone();
+        edits.sort_by(|x, y| (y.0, y.1).cmp(&(x.0, x.1)));
+        for (l, c, len, new) in edits {
+            if l > lines.len() {
+                lines.push(String::new());
+            }
+            let line = &lines[l - 1];
+            let (b0, b1) = (byte_at(line, c), byte_at(line, c + len));
+            let joined = format!("{}{}{}", &line[..b0], new, &line[b1..]);
+            lines.splice(l - 1..l, joined.split('\n').map(String::from).collect::<Vec<_>>());
+        }
+        lines.join("\n")
+    }
+
+    #[test]
+    fn code_action_fixes_check_clean() {
+        let cases = [
+            "type User = { name: str, email: str }\nlet u = User(name: \"a\", email: \"b\")\nprint(u.emial)\n",
+            "let total = 1\nprint(totl)\n",
+            "type Shape = Dot | Line(n: int) | Box(w: int)\nfn f(s: Shape) -> int =\n  match s\n    Dot -> 0\nprint(f(Dot))\n",
+            "fn g(xs: [int]) -> int =\n  match xs\n    [] -> 0\nprint(g([1]))\n",
+            "let x = 1\nx = 2\nprint(x)\n",
+            "fn say(s: str) -> none = print(s)\nsay(\"hi\")\n",
+        ];
+        for src in cases {
+            let acts = actions(src);
+            let a = acts.iter().find(|a| a.preferred).unwrap_or_else(|| panic!("no action for {:?}", src));
+            let fixed = apply(src, a);
+            let (errors, _) = check_text(&fixed, "t.jabr");
+            assert!(errors.is_empty(), "{:?} -> {:?}: {:?}", a.title, fixed, errors.iter().map(|e| &e.msg).collect::<Vec<_>>());
+        }
+    }
 
     #[test]
     fn json_round_trip() {

@@ -1,8 +1,8 @@
 """Where `use` finds a dependency: the same rules as the native toolchain (jabrc/src/pkg.rs).
 
 `use pkg` loads the package's lib.jabr and `use pkg.mod` its mod.jabr, when pkg is a dependency
-in the nearest jabr.toml. A git dependency lives in .jabr/deps/NAME next to that jabr.toml
-(`jabr deps` puts it there); a path dependency is the folder it names.
+in the nearest jabr.toml. A git or registry dependency lives in .jabr/deps/NAME next to that
+jabr.toml (`jabr deps` puts it there); a path dependency is the folder it names.
 """
 
 import os
@@ -32,6 +32,8 @@ def resolve(from_dir, parts):
         return None
     d, manifest = found
     dep = manifest.get("dependencies", {}).get(parts[0])
+    if isinstance(dep, str):
+        dep = {"version": dep}  # `textkit = "^1.2"`: from the registry, installed like a git one
     if not isinstance(dep, dict):
         return None
     if "path" in dep:

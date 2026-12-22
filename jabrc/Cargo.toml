@@ -10,7 +10,7 @@ name = "jabr"
 path = "src/main.rs"
 
 [workspace]
-members = ["rt"]
+members = ["rt", "web"]
 default-members = [".", "rt"]
 
 [dependencies]
@@ -24,3 +24,7 @@ cranelift-native = "0.125"
 
 [profile.release]
 opt-level = 3
+
+# the playground's front end: small matters more than fast
+[profile.release.package.jabr_web]
+opt-level = "s"

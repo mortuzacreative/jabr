@@ -1,0 +1,14 @@
+# The Jabr package registry: `jabr add NAME` and `textkit = "^1.2"` in jabr.toml look names up here.
+#
+# To list a package, add a line under [packages] (in a pull request):
+#
+#   name = { git = "https://github.com/you/name", description = "What it does, in one line" }
+#
+# The package is a git repository with a lib.jabr (what `use name` loads) and, if it has
+# dependencies, a jabr.toml. Releases are git tags like v1.0.0; a version range in jabr.toml
+# picks the newest matching one.
+#
+# A project can use its own registry instead: `[registry] index = "URL or folder"` in its
+# jabr.toml, or the JABR_REGISTRY environment variable.
+
+[packages]

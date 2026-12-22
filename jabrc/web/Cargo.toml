@@ -1,0 +1,11 @@
+[package]
+name = "jabr_web"
+version = "0.1.0"
+edition = "2021"
+description = "The Jabr front end for the browser playground: check, format and compile to WebAssembly"
+license = "MIT"
+
+[lib]
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+

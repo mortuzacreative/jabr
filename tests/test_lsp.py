@@ -117,6 +117,20 @@ class Lsp(unittest.TestCase):
         for name in ("greet", "ada", "xs", "area", "User", "len", "match"):
             self.assertIn(name, plain)
 
+        # code actions: a misspelled name gets a quick fix with the suggested one
+        typo = "let total = 1\nprint(totl)\n"
+        c.send("textDocument/didChange", {"textDocument": {"uri": uri, "version": 3}, "contentChanges": [{"text": typo}]}, request=False)
+        self.assertEqual(c.notification("textDocument/publishDiagnostics")["diagnostics"][0]["code"], "E0601")
+        r = c.request("textDocument/codeAction", {"textDocument": {"uri": uri},
+                      "range": {"start": {"line": 1, "character": 6}, "end": {"line": 1, "character": 6}},
+                      "context": {"diagnostics": []}})
+        action = r["result"][0]
+        self.assertEqual((action["title"], action["kind"], action["isPreferred"]), ("Change 'totl' to 'total'", "quickfix", True))
+        edit = action["edit"]["changes"][uri][0]
+        self.assertEqual((edit["range"]["start"], edit["range"]["end"], edit["newText"]),
+                         ({"line": 1, "character": 6}, {"line": 1, "character": 10}, "total"))
+        self.assertTrue(caps["codeActionProvider"])
+
         # an unknown request is an error, not a crash
         r = c.request("textDocument/rename", {"textDocument": {"uri": uri}, "position": {"line": 0, "character": 0}, "newName": "x"})
         self.assertEqual(r["error"]["code"], -32601)
