@@ -117,7 +117,7 @@ def main():
     native_ready = [f"examples/{n}.jabr" for n in ("bank", "errors", "fib", "hello", "logstat", "orders", "shapes", "todo", "users")]
     native_ready += [f"bench/tokens/jabr/{n}.jabr" for n in (
         "01_users", "02_fizzbuzz", "03_word_count", "04_shapes", "05_bank", "06_errors", "07_fib", "08_orders",
-        "09_grades", "10_palindrome")]
+        "09_grades", "10_palindrome", "11_commands", "12_config", "13_log_levels", "14_recursive", "15_latest")]
     files += [os.path.join(ROOT, *f.split("/")) for f in native_ready]
     bad = 0
     for f in files:

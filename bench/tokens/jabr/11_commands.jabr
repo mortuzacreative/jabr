@@ -1,0 +1,9 @@
+fn run(cmd: [str]) -> str =
+  match cmd
+    ["add", ..words] if len(words) > 0 -> "added {words | join(" ")}"
+    ["done", n] if n.is_digits -> "done {n}"
+    ["list"] -> "listing"
+    _ -> "usage: add TEXT | done N | list"
+
+for cmd in [["add", "buy", "milk"], ["done", "2"], ["done", "x"], ["list"], []]
+  print(run(cmd))

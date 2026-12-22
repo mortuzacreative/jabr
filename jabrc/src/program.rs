@@ -266,11 +266,20 @@ impl Program {
                 .and_then(|p| p.parent().map(Path::to_path_buf))
                 .unwrap_or_default()
         };
-        let mut path = base;
-        for part in &u.path {
-            path.push(part);
-        }
-        path.set_extension("jabr");
+        // `use pkg` / `use pkg.mod`: a dependency in the nearest jabr.toml; otherwise a file
+        // next to this one
+        let path = match crate::pkg::resolve(&base, &u.path) {
+            Some(Ok(p)) => p,
+            Some(Err(msg)) => return Err(at(u.line, u.col, msg, "E0607")),
+            None => {
+                let mut path = base;
+                for part in &u.path {
+                    path.push(part);
+                }
+                path.set_extension("jabr");
+                path
+            }
+        };
         let key = std::path::absolute(&path).unwrap_or(path.clone());
         if self.loading.contains(&key) {
             return Err(at(u.line, u.col, format!("circular import of module '{}'", dotted), "E0609"));

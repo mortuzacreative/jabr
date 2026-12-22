@@ -22,7 +22,12 @@ so treat these as a close proxy, not exact Claude numbers.
 | 08_orders | 219 | 242 | 201 | 8% | 17% |
 | 09_grades | 90 | 90 | 72 | 20% | 20% |
 | 10_palindrome | 75 | 83 | 75 | 0% | 10% |
-| **Total** | **1018** | **1154** | **908** | **11%** | **21%** |
+| 11_commands | 117 | 125 | 111 | 5% | 11% |
+| 12_config | 137 | 145 | 117 | 15% | 19% |
+| 13_log_levels | 126 | 134 | 121 | 4% | 10% |
+| 14_recursive | 116 | 127 | 104 | 10% | 18% |
+| 15_latest | 75 | 75 | 86 | -15% | -15% |
+| **Total** | **1589** | **1760** | **1447** | **9%** | **18%** |
 
 The same-safety programs also need the shared `safety.py` checker (683 tokens), which isn't included above.
 In practice you'd install a library such as beartype instead.
@@ -31,7 +36,7 @@ In practice you'd install a library such as beartype instead.
 
 | Measure | Python | Python, same safety | Jabr |
 |---|---|---|---|
-| tokens (o200k_base) | 1018 | 1154 | 908 |
-| tokens (cl100k_base) | 1015 | 1150 | 902 |
-| characters | 3466 | 4014 | 2704 |
-| non-blank lines | 114 | 143 | 73 |
+| tokens (o200k_base) | 1589 | 1760 | 1447 |
+| tokens (cl100k_base) | 1582 | 1752 | 1438 |
+| characters | 5392 | 6081 | 4199 |
+| non-blank lines | 169 | 207 | 112 |

@@ -73,6 +73,39 @@ Even the same-safety Python lacks these Jabr guarantees, so 21% understates the 
 - **Strict comparisons:** `1 == "1"` is quietly `False` in Python and an error in Jabr; Python's `if []:` uses truthiness.
 - **Typed errors:** in 06, a Python caller can forget to catch `ConfigError`. Jabr callers get a `T ! E` value they must handle.
 
+## Round 4: five programs of the kind real tools need (2026-12-21)
+
+Since round 3 Jabr gained list patterns, guards, negative indexes, `to_map` and JSON. The ten
+original programs don't need any of those, so rewriting them would only flatter the numbers. Round 4
+instead adds five programs written for those features, in all three styles, with the same output
+(`verify.py`) and running natively too. Python gets its strongest idioms: `match` with
+`case [x, *rest]`, `Counter`, `json.loads`, comprehensions.
+
+| Program | Python | Same safety | Jabr | vs Python | vs same safety |
+|---|---|---|---|---|---|
+| 11_commands (argument dispatch) | 117 | 125 | 111 | 5% | 11% |
+| 12_config (JSON fields) | 137 | 145 | 117 | 15% | 19% |
+| 13_log_levels (parse and count) | 126 | 134 | 121 | 4% | 10% |
+| 14_recursive (list recursion) | 116 | 127 | 104 | 10% | 18% |
+| 15_latest (last items, a map from pairs) | 75 | 75 | 86 | −15% | −15% |
+| **All 15 programs** | **1589** | **1760** | **1447** | **9%** | **18%** |
+
+What it shows:
+
+- **Python's `match` (3.10+) already has list patterns and guards**, so in 11 and 14 Jabr wins only
+  through expression-style `match` (no `case:` / `return` per arm), not through the patterns.
+- **JSON is where typed values pay off:** `match json_get(j, "port")` with `JNum(p)` / `JNull` / `_`
+  replaces Python's `try`/`except`, `.get` and two `isinstance` checks (12).
+- **Jabr loses on comprehensions** (15): `{name: xs[-1] for name, xs in scores}` against
+  `scores | map (s -> (s.0, s.1[-1])) | to_map`. Lambdas can't take a tuple apart (`((name, xs)) -> ...`),
+  so `.0` / `.1` cost tokens. Destructuring lambda parameters would close most of the gap.
+- **Dropping `none`s is verbose** (13): `map level | where (l -> l != none) | map unwrap` is about 12
+  tokens where a `somes` step would be 2.
+
+The totals moved from 11% / 21% (ten programs) to 9% / 18% (fifteen): the new programs are closer
+to what Python does best. The safety argument is unchanged: the same-safety column still costs more
+than Jabr in 14 of 15 programs.
+
 ## Conclusion
 
 On token count alone, Jabr is only modestly ahead of Python (11% after round 2). Python is already close to the floor for small programs, as Armin Ronacher's essay and the D blog predicted.
@@ -84,3 +117,4 @@ Jabr's real advantage shows once safety is equal: **21% fewer tokens than Python
 1. ~~Add the missing stdlib functions and re-run.~~ Done: 6% → 11%.
 2. ~~Write a "same safety" benchmark.~~ Done: Jabr uses 21% fewer tokens than Python with equal checks.
 3. Measure what actually matters for AI: have a model write each program in both languages and count how often the first attempt is correct.
+4. From round 4: destructuring lambda parameters (`((k, v)) -> ...`) and a step that drops `none`s.

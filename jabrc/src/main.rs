@@ -15,7 +15,9 @@ mod lexer;
 mod lsp;
 mod link;
 mod parser;
+mod pkg;
 mod program;
+mod prove;
 mod suggest;
 
 use error::JabrError;
@@ -33,14 +35,17 @@ fn usage() -> String {
          ARGS (after `--`, even ones like --json)\n  \
          jabr build FILE [-o OUT.exe] [--embed]   write a self-contained executable\n  \
          jabr test FILE     run the file's `test` blocks\n  \
+         jabr prove FILE    which contracts hold for every input (needs the Z3 library)\n  \
          jabr lsp           a language server for editors (errors as you type, formatting)\n  \
+         jabr new NAME      start a package (jabr.toml, main.jabr)\n  \
+         jabr deps [--update]   fetch the dependencies in jabr.toml (git), pinned in jabr.lock\n  \
          jabr fmt FILE... [--check]   rewrite files in the canonical layout\n  \
          jabr version\n\n\
          options:\n  \
          --json             print errors as JSON (for tools and AI agents)\n  \
          --embed            build: embed the program and compile it when it starts,\n                     \
          instead of compiling it now (needs no linker)\n\n\
-         Contract proofs, and contract tests with random inputs: python -m jabr prove|test FILE\n",
+         Contract tests with random inputs: python -m jabr test FILE\n",
         VERSION
     )
 }
@@ -89,6 +94,35 @@ fn main() {
         Some("check") if args.len() == 2 => check(&args[1], json),
         Some("fmt") if args.len() >= 2 => format_files(&args[1..], json),
         Some("lsp") => lsp::run(),
+        Some("deps") => {
+            let update = args.iter().any(|a| a == "--update");
+            let mut out = vec![];
+            match pkg::install(std::path::Path::new("."), update, 0, &mut out) {
+                Ok(()) => {
+                    for l in &out {
+                        println!("{}", l);
+                    }
+                    if out.is_empty() {
+                        println!("no dependencies");
+                    }
+                    0
+                }
+                Err(e) => {
+                    eprintln!("jabr: {}", e);
+                    1
+                }
+            }
+        }
+        Some("new") if args.len() == 2 => match pkg::new_project(&args[1]) {
+            Ok(()) => {
+                println!("created {0}/ (jabr.toml, main.jabr): cd {0} and run `jabr run main.jabr`", args[1]);
+                0
+            }
+            Err(e) => {
+                eprintln!("jabr: {}", e);
+                1
+            }
+        },
         Some("run") if args.len() >= 2 => {
             let _ = rt::PROGRAM_ARGS.set([&args[2..], &passed[..]].concat()); // what args() gives
             run(&args[1], json)
@@ -97,10 +131,7 @@ fn main() {
             build(&args[1], args.get(3).map(|s| s.as_str()), embed_mode, json)
         }
         Some("test") if args.len() == 2 => test(&args[1], json),
-        Some("prove") => {
-            eprintln!("contract proofs (Z3) aren't native yet; use `python -m jabr prove FILE`");
-            2
-        }
+        Some("prove") if args.len() == 2 => prove_file(&args[1], json),
         _ => {
             eprint!("{}", usage());
             2
@@ -352,6 +383,71 @@ fn test(path: &str, json: bool) -> i32 {
         println!("\n{} passed, {} failed", passed, failed);
     }
     if failed == 0 {
+        0
+    } else {
+        1
+    }
+}
+
+/// `jabr prove FILE`: which contracts hold for every input (Z3), in the interpreter's format.
+fn prove_file(path: &str, json: bool) -> i32 {
+    let src = match read(path) {
+        Ok(s) => s,
+        Err(code) => return code,
+    };
+    let mut p = Program::new();
+    let mid = match p.load_main(&src, path) {
+        Err(e) => {
+            report(&[e], &p, json);
+            return 1;
+        }
+        Ok(mid) => mid,
+    };
+    if !p.static_errors.is_empty() {
+        eprintln!("fix these errors first; contracts are proven only for well-typed code:");
+        let errors = p.static_errors.clone();
+        report(&errors, &p, json);
+        return 1;
+    }
+    let z3 = match prove::Z3::load() {
+        Ok(z) => z,
+        Err(msg) => {
+            eprintln!("{}", msg);
+            return 2;
+        }
+    };
+    let (errors, rep) = prove::prove(&p, mid, &z3);
+    let count = |s: &str| rep.iter().filter(|r| r.1 == s).count();
+    let (proven, fails, runtime) = (count("proven"), count("fails"), count("runtime"));
+    if json {
+        let contracts: Vec<String> = rep
+            .iter()
+            .map(|(l, s, w)| format!("{{\"line\": {}, \"status\": {}, \"what\": {}}}", l, error::json_str(s), error::json_str(w)))
+            .collect();
+        let errs: Vec<String> = errors.iter().map(|e| e.to_json()).collect();
+        println!(
+            "{{\"ok\": {}, \"proven\": {}, \"fails\": {}, \"runtime\": {}, \"contracts\": [{}], \"errors\": [{}]}}",
+            fails == 0, proven, fails, runtime, contracts.join(", "), errs.join(", ")
+        );
+    } else {
+        for (line, status, what) in &rep {
+            let label = match *status {
+                "proven" => "PROVEN ",
+                "fails" => "FAILS  ",
+                _ => "RUNTIME",
+            };
+            println!("{}  {}:{}  {}", label, path, line, what);
+        }
+        if !errors.is_empty() {
+            println!();
+            for e in &errors {
+                let src = p.sources.get(path).map(|s| s.as_str());
+                eprintln!("{}\n", e.format(src));
+            }
+        }
+        println!("\n{} proven, {} failing, {} left to runtime checks", proven, fails, runtime);
+    }
+    if fails == 0 {
         0
     } else {
         1

@@ -1,0 +1,64 @@
+# Contract proofs: every case the prover handles, including failures with counterexamples.
+type Pos = int where it > 0
+type Small = int where it >= 0 and it < 100
+type Account = {owner: str, balance: int}
+type Point = {x: int, y: int}
+
+fn clamp(x: int, lo: int, hi: int) -> int
+  requires lo <= hi
+  ensures result >= lo and result <= hi
+  = if x < lo then lo else if x > hi then hi else x
+
+fn clamp_bad(x: int, lo: int, hi: int) -> int
+  requires lo <= hi
+  ensures result >= lo and result <= hi
+  = if x < lo then lo else x
+
+fn dec(n: Pos) -> Pos = n - 1
+
+fn safe_dec(n: Pos) -> int
+  ensures result >= 0
+  = n - 1
+
+fn withdraw(acct: Account, amt: Pos) -> Account
+  requires amt <= acct.balance
+  ensures result.balance == acct.balance - amt
+  = acct with balance: acct.balance - amt
+
+fn pay(acct: Account, bill: Pos) -> Account = withdraw(acct, bill)
+
+fn pay_checked(acct: Account, bill: Pos) -> Account
+  if bill > acct.balance
+    return acct
+  withdraw(acct, bill)
+
+fn distance(a: int, b: int) -> int
+  ensures result >= 0
+  = abs(a - b)
+
+fn smaller(a: int, b: int) -> int
+  ensures result <= a and result <= b
+  = min(a, b)
+
+fn last_digit(n: int) -> Small = n % 10
+
+fn digit(n: Pos) -> Small
+  requires n < 1000
+  = n % 10
+
+fn moved(p: Point, dx: int) -> Point
+  ensures result.y == p.y
+  = p with x: p.x + dx
+
+fn same(p: Point) -> bool
+  ensures result
+  = p == p
+
+fn name_len(s: str) -> int
+  ensures result >= 0
+  = len(s)
+
+fn twice_pos(n: Pos) -> Pos = n + n
+
+print(clamp(5, 0, 3), pay_checked(Account("a", 5), 10), digit(42), twice_pos(3))
+print(withdraw(Account("b", 10), 20))

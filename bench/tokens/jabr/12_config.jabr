@@ -1,0 +1,10 @@
+fn port_of(text: str) -> str =
+  match parse_json(text)
+    Err(e) -> "bad json at {e.pos}"
+    Ok(j) -> match json_get(j, "port")
+      JNum(p) -> "port {int(p)}"
+      JNull -> "no port"
+      _ -> "port must be a number"
+
+for t in ["\{\"port\": 8080\}", "\{\"host\": \"x\"\}", "\{\"port\": \"80\"\}", "\{port: 1\}"]
+  print(port_of(t))

@@ -203,6 +203,23 @@ pub enum P {
     Guard(Box<Pat>, Box<Expr>),
 }
 
+impl Pat {
+    /// The names this pattern binds (`..rest` included).
+    pub fn names(&self) -> Vec<String> {
+        match &self.k {
+            P::Bind(n) => vec![n.clone()],
+            P::Ctor(_, ps) | P::Tuple(ps) => ps.iter().flat_map(|p| p.names()).collect(),
+            P::List(ps, rest) => {
+                let mut v: Vec<String> = ps.iter().flat_map(|p| p.names()).collect();
+                v.extend(rest.iter().filter(|r| *r != "_").cloned());
+                v
+            }
+            P::Guard(p, _) => p.names(),
+            _ => vec![],
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct TypeExpr {
     pub k: T,

@@ -281,7 +281,11 @@ class Interp:
         if u.path[0] == "std":
             raise err_at(u, f"module '{dotted}' isn't available in this prototype yet", "E0606")
         base = os.path.dirname(os.path.abspath(m.file)) if m.file and not m.file.startswith("<") else os.getcwd()
-        path = os.path.join(base, *u.path) + ".jabr"
+        from .pkg import resolve
+        found = resolve(base, u.path)  # `use pkg` / `use pkg.mod`: a dependency in jabr.toml
+        if found is not None and found[1] is not None:
+            raise err_at(u, found[1], "E0607")
+        path = found[0] if found is not None else os.path.join(base, *u.path) + ".jabr"
         key = os.path.abspath(path)
         if key in self.loading:
             raise err_at(u, f"circular import of module '{dotted}'", "E0609")

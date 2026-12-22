@@ -2,7 +2,11 @@
 
 A compact, AI-first programming language: Python-like brevity, strong types, contracts, and effects in every function signature. See [SPEC.md](SPEC.md) for the language design.
 
-This folder holds the **Phase 1 reference interpreter**, written in Python. It's slow (a tree-walking interpreter), but it fixes the language's behaviour precisely, and its test suite will check the future native compiler.
+**New here? Start with [GUIDE.md](GUIDE.md)**, a twenty-minute tour where every example runs.
+
+This folder holds two implementations that behave the same, checked against each other on every test program:
+- **`jabr/`**: the reference interpreter, in Python. It's slow, but it fixes the language's behaviour precisely.
+- **`jabrc/`**: the native toolchain, in Rust. It compiles to machine code and adds `jabr build`, `fmt`, `lsp`, `new` and `deps`.
 
 ## Quick start
 
@@ -29,6 +33,8 @@ Without the launcher: `python -m jabr run FILE` from this folder.
 | `jabr check FILE` | Type-checks and proves contracts, without running |
 | `jabr prove FILE` | Lists every contract as proven, failing, or left to runtime |
 | `jabr fmt FILE... [--check]` | Rewrites files in the one canonical layout (native toolchain) |
+| `jabr new NAME` | Starts a package: `jabr.toml`, `main.jabr`, `.gitignore` (native) |
+| `jabr deps [--update]` | Fetches the git dependencies in `jabr.toml`, pinned in `jabr.lock` (native) |
 | `jabr lsp` | A language server for editors: errors as you type, hover, go to definition, completion, formatting, outline (native; see `editors/README.md`) |
 | `--json` | Errors and test results as JSON, for editors and AI agents |
 
@@ -62,7 +68,9 @@ Memory is reclaimed by a conservative mark-and-sweep garbage collector (`jabrc/s
 
 Native runtime errors list the calls that led to them (`in fn pct`, `in fn ratio`, `in fn main`), and contract errors show the values involved, exactly as the interpreter does. A lambda may use a `var` when the variable can't change after the lambda is made: every assignment comes before it, outside any loop around it, and the lambda doesn't assign it. Then a copy behaves exactly like the variable. Otherwise native code reports E0801 rather than give a different answer.
 
-Not native yet: lambdas that use a `var` that changes later, contract proofs (`jabr prove`), and contract tests with random inputs (both in `python -m jabr`). Native runtime errors don't list the chain of calls that led to them, which the interpreter shows.
+`jabr prove FILE` runs natively too. It writes each proof obligation as SMT-LIB text and solves it with the Z3 library, which it loads when it runs: from `JABR_Z3`, from the Python `z3-solver` package, or from `PATH`. It gives the same report and counterexamples as the interpreter's prover (`tests/test_prove_native.py`). Unlike the interpreter, native `jabr check` and `jabr run` don't run the prover first, so they need no Z3.
+
+Not native yet: lambdas that use a `var` that changes later, and contract tests with random inputs (in `python -m jabr test`).
 
 ## Standard library
 
@@ -81,6 +89,26 @@ JSON values have the type `Json = JNull | JBool(value) | JNum(value) | JStr(valu
 - `examples/logstat.jabr`: a summary of a log file, by level, by component and by most frequent error (`jabr run examples/logstat.jabr`, or `-- examples/app.log --json` for JSON).
 
 Both use list patterns to read their arguments.
+
+## Packages
+
+A package is a folder with a `jabr.toml`:
+
+```toml
+[package]
+name = "app"
+version = "0.1.0"
+
+[dependencies]
+textkit = { git = "https://github.com/someone/textkit", rev = "v1.2" }
+shared = { path = "../shared" }
+```
+
+- **Fetching:** `jabr deps` fetches git dependencies into `.jabr/deps/` using the `git` you have, and writes the exact commits to `jabr.lock`. Later runs reuse the locked commits until `jabr deps --update`. A `rev` can be a tag, a branch or a commit; without one, the default branch is used.
+- **Imports:** `use textkit` loads the package's `lib.jabr`, and `use textkit.words` loads its `words.jabr`. This works the same way in the interpreter and the native toolchain.
+- **Nesting:** a dependency's own dependencies are installed inside its folder, so two packages never clash.
+- **Built executables** include every package.
+- **Tests:** `tests/test_packages.py` covers this end to end with real git repositories.
 
 ## Formatting
 

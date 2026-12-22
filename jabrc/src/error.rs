@@ -8,11 +8,19 @@ pub struct JabrError {
     pub code: String,
     pub fix: Option<String>,
     pub file: Option<String>,
+    /// more lines to show, as the interpreter's `extra`: ("values", [(name, value)]) or a text
+    pub extra: Vec<(String, Extra)>,
+}
+
+#[derive(Clone, Debug)]
+pub enum Extra {
+    Text(String),
+    Values(Vec<(String, String)>),
 }
 
 impl JabrError {
     pub fn new(msg: impl Into<String>, line: usize, col: usize, code: &str) -> Self {
-        JabrError { msg: msg.into(), line, col, code: code.to_string(), fix: None, file: None }
+        JabrError { msg: msg.into(), line, col, code: code.to_string(), fix: None, file: None, extra: vec![] }
     }
 
     pub fn with_fix(mut self, fix: Option<String>) -> Self {
@@ -31,6 +39,13 @@ impl JabrError {
                 out.push(format!("  {} | {}^", " ".repeat(num.len()), " ".repeat(self.col.max(1) - 1)));
             }
         }
+        for (key, value) in &self.extra {
+            let v = match value {
+                Extra::Text(t) => t.clone(),
+                Extra::Values(vs) => vs.iter().map(|(k, v)| format!("{} = {}", k, v)).collect::<Vec<_>>().join(", "),
+            };
+            out.push(format!("  {}: {}", key, v));
+        }
         if let Some(fix) = &self.fix {
             out.push(format!("  fix: {}", fix));
         }
@@ -47,6 +62,13 @@ impl JabrError {
         ];
         if let Some(fix) = &self.fix {
             parts.push(format!("\"fix\": {}", json_str(fix)));
+        }
+        for (key, value) in &self.extra {
+            let v = match value {
+                Extra::Text(t) => json_str(t),
+                Extra::Values(vs) => format!("{{{}}}", vs.iter().map(|(k, v)| format!("{}: {}", json_str(k), json_str(v))).collect::<Vec<_>>().join(", ")),
+            };
+            parts.push(format!("{}: {}", json_str(key), v));
         }
         format!("{{{}}}", parts.join(", "))
     }

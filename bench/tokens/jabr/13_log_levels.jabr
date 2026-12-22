@@ -1,0 +1,9 @@
+fn level(line: str) -> str? =
+  match line.split
+    [_, _, lvl, .._] if lvl in ["INFO", "WARN", "ERROR"] -> lvl
+    _ -> none
+
+let log = "09:00 web INFO started\n09:01 db ERROR timeout\nbad line\n09:02 db ERROR timeout\n09:03 web WARN slow"
+let levels = log.lines | map level | where (l -> l != none) | map unwrap | count_by
+for (lvl, n) in items(levels)
+  print("{lvl}: {n}")

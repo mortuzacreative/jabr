@@ -1,0 +1,11 @@
+fn total(xs: [int]) -> int =
+  match xs
+    [] -> 0
+    [x, ..rest] -> x + total(rest)
+
+fn pairs(xs: [int]) -> [(int, int)] =
+  match xs
+    [a, b, ..rest] -> [(a, b)] + pairs(rest)
+    _ -> []
+
+print(total([1, 2, 3, 4]), pairs([1, 2, 3, 4, 5]))
