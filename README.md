@@ -70,7 +70,9 @@ Native runtime errors list the calls that led to them (`in fn pct`, `in fn ratio
 
 `jabr prove FILE` runs natively too. It writes each proof obligation as SMT-LIB text and solves it with the Z3 library, which it loads when it runs: from `JABR_Z3`, from the Python `z3-solver` package, or from `PATH`. It gives the same report and counterexamples as the interpreter's prover (`tests/test_prove_native.py`). Unlike the interpreter, native `jabr check` and `jabr run` don't run the prover first, so they need no Z3.
 
-Not native yet: lambdas that use a `var` that changes later, and contract tests with random inputs (in `python -m jabr test`).
+Native `jabr test` also runs the contract tests with random inputs (below). It makes exactly the same inputs as the interpreter, because it reproduces Python's random number generator. So it finds the same failures and shrinks them to the same counterexamples, and each call runs in its own thread with a time limit. Not native yet: lambdas that use a `var` that changes later.
+
+**WebAssembly:** `jabr build app.jabr --wasm` writes `app.wasm`, a dependency-free WebAssembly module; `node jabrc/wasm/run.mjs app.wasm` runs it. This first slice covers `int`, `float`, `bool` and `str`, functions and recursion, `if`, `let` / `var`, `while`, `for` over `range(...)`, `return`, string interpolation, `requires` / `ensures`, and the number and string builtins. Every check is kept: overflow, division by zero, contracts and stack overflow. The error messages, `values:` lines and `in fn` traces are the same as native code's. Anything else (lists, records, `match`, modules...) gets a clear E0801 error. `python tests/compare_wasm.py` checks it against native code.
 
 ## Standard library
 
@@ -227,7 +229,10 @@ demo.jabr:13:36: error[E0401]: return value of fn labels: expected [str], got [i
 | `jabrc/rt/` | Runtime of native programs (values, builtins, garbage collector), also built as `libjabr_rt.a` |
 | `tests/compare_native.py` | Checks the native and Python checkers agree |
 | `tests/compare_native_run.py`, `tests/native/` | Checks native code and the interpreter give the same results |
+| `tests/compare_wasm.py`, `tests/wasm/`, `jabrc/wasm/run.mjs` | The WebAssembly target: checks it against native code; the Node host |
 | `bench/` | Speed benchmarks of other languages |
+| `bench/tokens/` | Token benchmark: 15 programs in Jabr and Python |
+| `bench/ai/` | AI-correctness benchmark: does a model write working Jabr as often as working Python? (`python bench/ai/run.py --dry-run`) |
 
 ## License
 

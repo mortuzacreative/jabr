@@ -81,6 +81,7 @@ pub fn register(p: i64, kind: Kind, bytes: usize) {
 #[no_mangle]
 pub extern "C" fn jabr_gc_poll() {
     GC_FLAG.store(0, Ordering::Relaxed);
+    crate::rt::prop_check_stop(); // a property-test call that ran too long stops here
     collect_with_registers();
 }
 

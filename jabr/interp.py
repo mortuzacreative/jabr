@@ -816,6 +816,8 @@ class Interp:
         if t is Closure:
             if kwargs:
                 raise err_at(node, "lambdas don't take named arguments", "E0410")
+            if len(args) == 1 and len(f.params) > 1 and type(args[0]) is tuple and len(args[0]) == len(f.params):
+                args = list(args[0])  # a lambda with n parameters takes an n-item tuple apart
             if len(args) != len(f.params):
                 raise err_at(node, f"this lambda takes {len(f.params)} argument(s), got {len(args)}", "E0410")
             env = Env(f.env)

@@ -18,7 +18,9 @@ mod parser;
 mod pkg;
 mod program;
 mod prove;
+mod props;
 mod suggest;
+mod wasm;
 
 use error::JabrError;
 use jabr_rt::{gc, rt};
@@ -34,6 +36,7 @@ fn usage() -> String {
          jabr run FILE [ARGS...] [-- ARGS...]   compile to machine code and run; args() gives\n                     \
          ARGS (after `--`, even ones like --json)\n  \
          jabr build FILE [-o OUT.exe] [--embed]   write a self-contained executable\n  \
+         jabr build FILE --wasm [-o OUT.wasm]   write WebAssembly (run: node jabrc/wasm/run.mjs OUT.wasm)\n  \
          jabr test FILE     run the file's `test` blocks\n  \
          jabr prove FILE    which contracts hold for every input (needs the Z3 library)\n  \
          jabr lsp           a language server for editors (errors as you type, formatting)\n  \
@@ -82,6 +85,8 @@ fn main() {
     args.retain(|a| a != "--json");
     let embed_mode = args.iter().any(|a| a == "--embed");
     args.retain(|a| a != "--embed");
+    let wasm_mode = args.iter().any(|a| a == "--wasm");
+    args.retain(|a| a != "--wasm");
     let code = match args.first().map(|s| s.as_str()) {
         None | Some("-h") | Some("--help") | Some("help") => {
             print!("{}", usage());
@@ -128,7 +133,11 @@ fn main() {
             run(&args[1], json)
         }
         Some("build") if args.len() == 2 || (args.len() == 4 && args[2] == "-o") => {
-            build(&args[1], args.get(3).map(|s| s.as_str()), embed_mode, json)
+            if wasm_mode {
+                build_wasm(&args[1], args.get(3).map(|s| s.as_str()), json)
+            } else {
+                build(&args[1], args.get(3).map(|s| s.as_str()), embed_mode, json)
+            }
         }
         Some("test") if args.len() == 2 => test(&args[1], json),
         Some("prove") if args.len() == 2 => prove_file(&args[1], json),
@@ -320,6 +329,7 @@ fn test(path: &str, json: bool) -> i32 {
         }
     };
     let mut results: Vec<(String, usize, Result<(), String>)> = vec![];
+    let mut errors_json: Vec<Option<String>> = vec![]; // for property tests: the error as JSON
     for (i, t) in tests.iter().enumerate() {
         let out = std::process::Command::new(&exe)
             .args(["test", path])
@@ -353,16 +363,35 @@ fn test(path: &str, json: bool) -> i32 {
             Err(err.trim_end().to_string())
         });
         results.push((t.name.clone(), t.line, verdict));
+        errors_json.push(None);
+    }
+    // then the contracts, with random inputs (as the interpreter does after the test blocks)
+    for (name, line, r) in props::run(&p, mid) {
+        match r {
+            Ok(()) => {
+                results.push((name, line, Ok(())));
+                errors_json.push(None);
+            }
+            Err(e) => {
+                let src = e.file.as_ref().and_then(|f| p.sources.get(f)).map(|s| s.as_str());
+                results.push((name, line, Err(e.format(src))));
+                errors_json.push(Some(e.to_json()));
+            }
+        }
     }
     let passed = results.iter().filter(|r| r.2.is_ok()).count();
     let failed = results.len() - passed;
     if json {
         let items: Vec<String> = results
             .iter()
-            .map(|(name, line, r)| {
+            .zip(errors_json.iter())
+            .map(|((name, line, r), ej)| {
                 let mut s = format!("{{\"name\": {}, \"line\": {}, \"ok\": {}", error::json_str(name), line, r.is_ok());
                 if let Err(msg) = r {
-                    s.push_str(&format!(", \"error\": {{\"msg\": {}}}", error::json_str(msg)));
+                    match ej {
+                        Some(j) => s.push_str(&format!(", \"error\": {}", j)),
+                        None => s.push_str(&format!(", \"error\": {{\"msg\": {}}}", error::json_str(msg))),
+                    }
                 }
                 s + "}"
             })
@@ -452,6 +481,39 @@ fn prove_file(path: &str, json: bool) -> i32 {
     } else {
         1
     }
+}
+
+/// `jabr build FILE --wasm`: a WebAssembly module (see wasm.rs for what it supports so far).
+fn build_wasm(path: &str, out: Option<&str>, json: bool) -> i32 {
+    let src = match read(path) {
+        Ok(s) => s,
+        Err(code) => return code,
+    };
+    let (p, mid) = match load(&src, path, json) {
+        Ok(x) => x,
+        Err(code) => return code,
+    };
+    let bytes = match wasm::compile(&p, mid) {
+        Ok(b) => b,
+        Err(errors) => {
+            report(&errors, &p, json);
+            return 1;
+        }
+    };
+    let out = match out {
+        Some(o) => std::path::PathBuf::from(o),
+        None => std::path::Path::new(path).with_extension("wasm"),
+    };
+    if let Err(e) = std::fs::write(&out, bytes) {
+        eprintln!("jabr: can't write {}: {}", out.display(), e);
+        return 2;
+    }
+    if json {
+        println!("{{\"ok\": true, \"errors\": [], \"output\": {}}}", error::json_str(&out.to_string_lossy()));
+    } else {
+        println!("built {} (run it with: node jabrc/wasm/run.mjs {})", out.display(), out.display());
+    }
+    0
 }
 
 fn check(path: &str, json: bool) -> i32 {

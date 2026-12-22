@@ -68,6 +68,7 @@ const SIGS: &[(&str, &[&str])] = &[
     ("values", &["({k: v}) -> [v]"]),
     ("items", &["({k: v}) -> [(k, v)]"]),
     ("to_map", &["([(k, v)]) -> {k: v}"]),
+    ("somes", &["([a?]) -> [a]"]),
     ("get", &["({k: v}, k) -> v?", "([a], int) -> a?", "(str, int) -> str?"]),
     ("put", &["({k: v}, k, v) -> {k: v}"]),
     ("remove", &["({k: v}, k) -> {k: v}"]),
@@ -896,7 +897,18 @@ impl<'p> Checker<'p> {
                 return;
             }
             E::Lambda(params, body) => {
-                if let Ty::Fn(f) = self.prune(expected) {
+                let mut exp = self.prune(expected);
+                if let Ty::Fn(f) = &exp {
+                    if f.params.len() == 1 && params.len() > 1 {
+                        // a lambda with n parameters where a one-argument function is expected
+                        // takes an n-item tuple apart: `items(m) | map ((k, v) -> ...)`
+                        let parts: Vec<Ty> = params.iter().map(|_| self.fresh(false)).collect();
+                        if self.unify(&f.params[0], &Ty::Tuple(parts.clone())) {
+                            exp = Ty::Fn(Rc::new(FnTy { params: parts, ret: f.ret.clone(), names: None, label: "this function".into() }));
+                        }
+                    }
+                }
+                if let Ty::Fn(f) = exp {
                     if f.params.len() == params.len() {
                         let lsc = Scope::new(Some(sc));
                         for (name, pt) in params.iter().zip(f.params.iter()) {

@@ -732,6 +732,13 @@ pub extern "C" fn jabr_map_items(p: i64) -> i64 {
     )
 }
 
+/// somes(xs): the values of the optionals that aren't none (each optional is 0 or a box).
+#[no_mangle]
+pub extern "C" fn jabr_somes(opts: i64, width: i64) -> i64 {
+    let vals: Vec<u64> = list_items(opts).iter().filter(|b| **b != 0).map(|b| unsafe { *(*b as *const u64).add(2) }).collect();
+    make_list_w(vals, width)
+}
+
 /// to_map(pairs): a map from (key, value) tuples; a repeated key keeps its place, last value wins.
 #[no_mangle]
 pub extern "C" fn jabr_to_map(pairs: i64, kd: i64) -> i64 {
@@ -1089,8 +1096,101 @@ fn fail_with(i: i64, values: Vec<String>) -> ! {
     for v in values {
         text = text.replacen('\u{1}', &v, 1);
     }
-    eprintln!("{}{}\n", text, call_trace());
+    let text = format!("{}{}", text, call_trace());
+    if PROP_WORKER.with(|w| w.get()) {
+        prop_finish(PropOutcome::Failed(text)); // a property test: only this call ends
+    }
+    eprintln!("{}\n", text);
     std::process::exit(1)
+}
+
+// ---------- property tests: one call per thread ----------
+
+/// How a property-test call ended.
+#[derive(Debug, Clone)]
+pub enum PropOutcome {
+    Returned,
+    /// a runtime error, as it would be printed (with its "in fn" lines)
+    Failed(String),
+    /// stopped after running too long
+    Slow,
+}
+
+thread_local! {
+    static PROP_WORKER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+static PROP_STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static PROP_SENDER: std::sync::Mutex<Option<std::sync::mpsc::Sender<PropOutcome>>> = std::sync::Mutex::new(None);
+
+#[cfg(windows)]
+fn end_this_thread() -> ! {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn ExitThread(code: u32) -> !;
+    }
+    unsafe { ExitThread(0) }
+}
+
+#[cfg(not(windows))]
+fn end_this_thread() -> ! {
+    std::process::exit(1)
+}
+
+fn prop_finish(outcome: PropOutcome) -> ! {
+    if let Some(tx) = PROP_SENDER.lock().unwrap().as_ref() {
+        let _ = tx.send(outcome);
+    }
+    end_this_thread()
+}
+
+/// Called at every safe point: a call the watchdog asked to stop ends here.
+pub fn prop_check_stop() {
+    if PROP_STOP.load(std::sync::atomic::Ordering::Relaxed) && PROP_WORKER.with(|w| w.get()) {
+        prop_finish(PropOutcome::Slow);
+    }
+}
+
+/// Run `code(args)` on a thread of its own. A runtime error ends only that thread; a call that
+/// takes longer than `limit` is stopped at its next safe point. None: it couldn't be stopped
+/// (the caller should give up on property tests: that thread may still be running).
+pub fn prop_call(code: extern "C" fn(i64), args: i64, limit: std::time::Duration) -> Option<PropOutcome> {
+    use std::sync::atomic::Ordering;
+    let (tx, rx) = std::sync::mpsc::channel();
+    *PROP_SENDER.lock().unwrap() = Some(tx.clone());
+    PROP_STOP.store(false, Ordering::Relaxed);
+    let spawned = std::thread::Builder::new().stack_size(1 << 28).spawn(move || {
+        PROP_WORKER.with(|w| w.set(true));
+        CALL_TOP.store(call_base(), Ordering::Relaxed);
+        let top = 0usize;
+        crate::gc::STACK_TOP.store(&top as *const usize as usize, Ordering::Relaxed);
+        std::hint::black_box(&top);
+        code(args);
+        let _ = tx.send(PropOutcome::Returned);
+    });
+    if spawned.is_err() {
+        return None;
+    }
+    match rx.recv_timeout(limit) {
+        Ok(o) => Some(o),
+        Err(_) => {
+            // too slow: ask it to stop at its next safe point
+            PROP_STOP.store(true, Ordering::Relaxed);
+            crate::gc::GC_FLAG.store(1, Ordering::Relaxed);
+            let r = rx.recv_timeout(std::time::Duration::from_secs(2)).ok();
+            PROP_STOP.store(false, Ordering::Relaxed);
+            r
+        }
+    }
+}
+
+/// Values for property tests, built by the toolchain.
+pub fn prop_str(s: &str) -> i64 {
+    make_str(s.to_string())
+}
+pub fn prop_set_tables(messages: Vec<String>, descs: Vec<ObjDesc>) {
+    let _ = MESSAGES.set(messages);
+    let _ = DESCS.set(descs);
 }
 
 /// A contract error with a `values:` line: `values` is a tuple of the values to show.
@@ -1244,6 +1344,7 @@ pub fn functions() -> Vec<(&'static str, *const u8, Vec<A>, Option<A>)> {
         f!(jabr_str_to_float, [I, I], Some(F)),
         f!(jabr_list_new, [I, I], Some(I)),
         f!(jabr_to_map, [I, I], Some(I)),
+        f!(jabr_somes, [I, I], Some(I)),
         f!(jabr_fail_values, [I, I, I], None),
         f!(jabr_test_result, [B, I, I, I, I], None),
         f!(jabr_append_file, [I, I], Some(I)),

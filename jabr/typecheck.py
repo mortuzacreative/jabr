@@ -157,7 +157,7 @@ SIGS = {
     "join": ["([str]) -> str", "([str], str) -> str"],
     "contains": ["(a, b) -> bool"], "is_empty": ["(a) -> bool"],
     "keys": ["({k: v}) -> [k]"], "values": ["({k: v}) -> [v]"], "items": ["({k: v}) -> [(k, v)]"],
-    "to_map": ["([(k, v)]) -> {k: v}"],
+    "to_map": ["([(k, v)]) -> {k: v}"], "somes": ["([a?]) -> [a]"],
     "get": ["({k: v}, k) -> v?", "([a], int) -> a?", "(str, int) -> str?"],
     "put": ["({k: v}, k, v) -> {k: v}"], "remove": ["({k: v}, k) -> {k: v}"],
     "lower": ["(str) -> str"], "upper": ["(str) -> str"], "trim": ["(str) -> str"],
@@ -595,6 +595,12 @@ class Checker:
             return
         if c is Lambda:
             exp = self.prune(expected)
+            if type(exp) is FnT and len(exp.params) == 1 and len(e.params) > 1:
+                # a lambda with n parameters where a one-argument function is expected takes an
+                # n-item tuple apart: `items(m) | map ((k, v) -> ...)`
+                parts = [self.fresh() for _ in e.params]
+                if self.unify(exp.params[0], TupleT(parts)):
+                    exp = FnT(parts, exp.ret)
             if type(exp) is FnT and len(exp.params) == len(e.params):
                 lsc = Scope(sc)
                 for name, pt in zip(e.params, exp.params):

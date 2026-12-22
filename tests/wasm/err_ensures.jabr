@@ -1,0 +1,11 @@
+fn tag(s: str, n: int) -> str
+  ensures len(result) > len(s)
+  if n > 0 then s + "!" else s
+
+fn early(n: int) -> int
+  if n < 0
+    return 0
+  n * 2
+
+print(early(-5), early(4), tag("hi \"x\"", 1))
+print(tag("a", 0))

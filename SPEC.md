@@ -103,7 +103,7 @@ fn grade(score: int) -> str
   else "C"
 ```
 
-Lambdas: `x -> x * 2`, or `(acc, x) -> acc + x` for several parameters. Field shorthand: `.email` means `u -> u.email`.
+Lambdas: `x -> x * 2`, or `(acc, x) -> acc + x` for several parameters. Field shorthand: `.email` means `u -> u.email`. A lambda with several parameters where a one-argument function is expected takes a tuple apart: `pairs | map ((name, n) -> "{name}: {n}")`.
 
 Record update: `user with active: false`.
 
@@ -126,7 +126,7 @@ Pipelines bind tighter than comparisons, so `xs | count > 0` means `(xs | count)
 
 Arguments after a pipe function are separated by spaces, so a call inside them needs its `(` touching the name: `xs | reduce 0 ((acc, x) -> acc + x)` passes `0` and the lambda.
 
-Standard pipeline functions: `map where sort sort_by sort_desc sort_desc_by group_by count_by take skip first last sum count any all find reduce zip enumerate flat unique reverse join min max`.
+Standard pipeline functions: `map where sort sort_by sort_desc sort_desc_by group_by count_by take skip first last sum count any all find reduce zip enumerate flat unique reverse join min max somes`. `somes` keeps the values of a list of optionals and drops the `none`s: `[1, none, 3] | somes` is `[1, 3]`.
 
 ---
 
@@ -331,10 +331,10 @@ source ──► lexer ──► parser ──► AST ──► name resolution
 | 0 | **Token benchmark:** 10 programs in Python vs Jabr, counted with a real tokenizer. Go/no-go. — **Run:** Jabr used 6% fewer tokens, then 11% after adding `count_by`, `is_digits` and descending sorts (target was 20–40%). Against Python with the same safety checks, Jabr uses **21% fewer tokens**. Round 4 added five programs for argument dispatch, JSON, log parsing, list recursion and last items: over all 15 programs, 9% fewer than plain Python and 18% fewer than same-safety Python. See `bench/tokens/ANALYSIS.md`. |
 | 1 | Lexer, parser, interpreter, `jabr run` — **done** as a Python reference interpreter (`jabr/`). Includes runtime type, contract and refinement checks, static effect checks, `jabr test`, and `--json` errors. |
 | 2 | Type inference, effects, `jabr check --json` — **done** (`jabr/typecheck.py`): local type inference with unification, exhaustive `match`, and optional/none checks, all before running. |
-| 3 | Contracts with Z3 + generated property tests — **done:** Z3 proofs (`jabr prove`, in both toolchains, with the same results), and random-input contract tests with shrinking in `jabr test` (`jabr/props.py`). |
-| 4 | Cranelift native backend — **started:** the Rust front end (`jabrc/`: lexer, parser, type checker, effects, modules) runs `jabr check` natively, with results identical to the Python version on 89 programs. **Cranelift JIT code generation started:** `jabr run` compiles int/float/bool/str and lists, functions, loops, contracts and inlined pipelines to machine code; fib(32) runs in about 31 ms and a 10M sieve in about 85 ms (bool lists use a byte per item; list checks are hoisted out of loops that allocate nothing). Records, tuples, sum types, `match`, optionals, results and maps are native too; every example and benchmark program runs natively. Memory is reclaimed by a conservative garbage collector. `jabr build` compiles ahead of time: Cranelift writes an object file, linked with the runtime library into a 1 MB executable that starts in about 17 ms. Modules (`use`), function values (closures), `jabr test` and the standard library (files, arguments, JSON, HTTP) are native too, and native errors list the calls that led to them, as the interpreter's do. **Done**, except contract proofs and random-input contract tests, which stay in the Python toolchain. |
+| 3 | Contracts with Z3 + generated property tests — **done:** Z3 proofs (`jabr prove`) and random-input contract tests with shrinking (`jabr test`), in both toolchains, with the same results. |
+| 4 | Cranelift native backend — **started:** the Rust front end (`jabrc/`: lexer, parser, type checker, effects, modules) runs `jabr check` natively, with results identical to the Python version on 89 programs. **Cranelift JIT code generation started:** `jabr run` compiles int/float/bool/str and lists, functions, loops, contracts and inlined pipelines to machine code; fib(32) runs in about 31 ms and a 10M sieve in about 85 ms (bool lists use a byte per item; list checks are hoisted out of loops that allocate nothing). Records, tuples, sum types, `match`, optionals, results and maps are native too; every example and benchmark program runs natively. Memory is reclaimed by a conservative garbage collector. `jabr build` compiles ahead of time: Cranelift writes an object file, linked with the runtime library into a 1 MB executable that starts in about 17 ms. Modules (`use`), function values (closures), `jabr test` and the standard library (files, arguments, JSON, HTTP) are native too, and native errors list the calls that led to them, as the interpreter's do. **Done**, including contract proofs and random-input contract tests. |
 | 5 | LSP, formatter (`jabr fmt`, one canonical style), package manager — **started:** `jabr fmt` (native) writes the canonical layout and checks that the meaning is unchanged; `jabr lsp` is a language server with errors as you type, formatting, an outline, hover (types), go to definition (across modules) and completion (`editors/README.md`). A package manager: `jabr.toml`, git and path dependencies, `jabr deps` with `jabr.lock`, `jabr new`. **Done** for now. Later: a package registry, version ranges. |
-| 6 | LLVM release backend, WebAssembly target |
+| 6 | LLVM release backend, WebAssembly target — **started:** `jabr build --wasm` compiles numbers, strings, functions, loops and contracts to a WebAssembly module, with the same errors as native code (`tests/compare_wasm.py`). |
 
 ---
 

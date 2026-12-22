@@ -19,7 +19,7 @@ fn load(file: str) -> [Task] uses fs =
   match read_file(file)
     Err(_) -> []
     Ok(text) -> match parse_json(text)
-      Ok(JList(items)) -> items | map from_json_task | where (t -> t != none) | map unwrap
+      Ok(JList(items)) -> items | map from_json_task | somes
       _ -> []
 
 fn save(file: str, tasks: [Task]) -> none ! IoErr uses fs =

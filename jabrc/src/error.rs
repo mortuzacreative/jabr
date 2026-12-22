@@ -10,6 +10,8 @@ pub struct JabrError {
     pub file: Option<String>,
     /// more lines to show, as the interpreter's `extra`: ("values", [(name, value)]) or a text
     pub extra: Vec<(String, Extra)>,
+    /// the calls an error happened in, innermost first ("fn name"), as the interpreter's trace
+    pub trace: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -20,7 +22,7 @@ pub enum Extra {
 
 impl JabrError {
     pub fn new(msg: impl Into<String>, line: usize, col: usize, code: &str) -> Self {
-        JabrError { msg: msg.into(), line, col, code: code.to_string(), fix: None, file: None, extra: vec![] }
+        JabrError { msg: msg.into(), line, col, code: code.to_string(), fix: None, file: None, extra: vec![], trace: vec![] }
     }
 
     pub fn with_fix(mut self, fix: Option<String>) -> Self {
@@ -49,6 +51,9 @@ impl JabrError {
         if let Some(fix) = &self.fix {
             out.push(format!("  fix: {}", fix));
         }
+        for t in &self.trace {
+            out.push(format!("  in {}", t));
+        }
         out.join("\n")
     }
 
@@ -69,6 +74,9 @@ impl JabrError {
                 Extra::Values(vs) => format!("{{{}}}", vs.iter().map(|(k, v)| format!("{}: {}", json_str(k), json_str(v))).collect::<Vec<_>>().join(", ")),
             };
             parts.push(format!("{}: {}", json_str(key), v));
+        }
+        if !self.trace.is_empty() {
+            parts.push(format!("\"trace\": [{}]", self.trace.iter().map(|t| json_str(t)).collect::<Vec<_>>().join(", ")));
         }
         format!("{{{}}}", parts.join(", "))
     }

@@ -569,6 +569,12 @@ def _items(I, a, n):
     return list(need_map(a[0], "items", n).items())
 
 
+@builtin("somes", 1)
+def _somes(I, a, n):
+    """The values that are there, in order: [1, none, 3] | somes is [1, 3]."""
+    return [x for x in need_list(a[0], "somes", n) if x is not None]
+
+
 @builtin("to_map", 1)
 def _to_map(I, a, n):
     """A map from (key, value) pairs; a repeated key keeps its first place and its last value."""

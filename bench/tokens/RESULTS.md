@@ -24,10 +24,10 @@ so treat these as a close proxy, not exact Claude numbers.
 | 10_palindrome | 75 | 83 | 75 | 0% | 10% |
 | 11_commands | 117 | 125 | 111 | 5% | 11% |
 | 12_config | 137 | 145 | 117 | 15% | 19% |
-| 13_log_levels | 126 | 134 | 121 | 4% | 10% |
+| 13_log_levels | 126 | 134 | 112 | 11% | 16% |
 | 14_recursive | 116 | 127 | 104 | 10% | 18% |
-| 15_latest | 75 | 75 | 86 | -15% | -15% |
-| **Total** | **1589** | **1760** | **1447** | **9%** | **18%** |
+| 15_latest | 75 | 75 | 85 | -13% | -13% |
+| **Total** | **1589** | **1760** | **1437** | **10%** | **18%** |
 
 The same-safety programs also need the shared `safety.py` checker (683 tokens), which isn't included above.
 In practice you'd install a library such as beartype instead.
@@ -36,7 +36,7 @@ In practice you'd install a library such as beartype instead.
 
 | Measure | Python | Python, same safety | Jabr |
 |---|---|---|---|
-| tokens (o200k_base) | 1589 | 1760 | 1447 |
-| tokens (cl100k_base) | 1582 | 1752 | 1438 |
-| characters | 5392 | 6081 | 4199 |
+| tokens (o200k_base) | 1589 | 1760 | 1437 |
+| tokens (cl100k_base) | 1582 | 1752 | 1428 |
+| characters | 5392 | 6081 | 4178 |
 | non-blank lines | 169 | 207 | 112 |

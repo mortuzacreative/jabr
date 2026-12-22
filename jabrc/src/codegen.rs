@@ -186,6 +186,8 @@ struct Cx<'p, M: Module> {
     wrappers: HashMap<(usize, String), FuncId>,
     /// lambdas made so far (for unique names)
     lambdas: usize,
+    /// compiling for property tests (props.rs)
+    props_mode: bool,
     desc_index: HashMap<String, usize>,
 }
 
@@ -1035,6 +1037,11 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
     fn fn_result_type(&mut self, f: &Expr, args: Vec<NT>, extra: &mut Vec<HashMap<String, NT>>) -> R<NT> {
         match &f.k {
             E::Lambda(params, body) => {
+                // a lambda with n parameters given one n-item tuple takes it apart
+                let args = match args.as_slice() {
+                    [NT::Tuple(ts)] if params.len() > 1 && ts.len() == params.len() => ts.clone(),
+                    _ => args,
+                };
                 if params.len() != args.len() {
                     return self.unsupported(f.line, f.col, "this lambda");
                 }
@@ -1160,6 +1167,11 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
             ("items", 1) => match &first {
                 NT::Map(k, v) => NT::list(NT::Tuple(vec![(**k).clone(), (**v).clone()])),
                 _ => return self.unsupported(e.line, e.col, "items on this value"),
+            },
+            ("somes", 1) => match first.item() {
+                NT::Opt(inner) => NT::List(inner),
+                NT::Never => NT::list(NT::Never),
+                _ => return self.unsupported(e.line, e.col, "somes on this value"),
             },
             ("to_map", 1) => match first.item() {
                 NT::Tuple(kv) if kv.len() == 2 => NT::Map(Box::new(kv[0].clone()), Box::new(kv[1].clone())),
@@ -2045,6 +2057,9 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
     /// Can this code create new strings, lists or other objects? A loop that can't doesn't
     /// need a safe point: it makes no garbage (calls to user functions have their own).
     fn may_allocate(&self, e: &Expr) -> bool {
+        if self.cx.props_mode {
+            return true; // property tests: every loop is a safe point, where a slow call can stop
+        }
         let mut alloc = false;
         e.walk(&mut |n: &Expr| {
             alloc |= match &n.k {
@@ -2215,6 +2230,17 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
     /// its own; the variables it uses from around it are copied into the closure (they are
     /// `let`s, so they can't change afterwards).
     fn make_lambda(&mut self, params: &[String], body: &Expr, ps: &[NT], ret: &NT, e: &Expr) -> R<Value> {
+        if let [NT::Tuple(ts)] = ps {
+            if params.len() > 1 && ts.len() == params.len() {
+                // `(a, b) -> body` where a function of one tuple is expected:
+                // `t -> match t (a, b) -> body`
+                let (l, c) = (e.line, e.col);
+                let pat = Pat { k: P::Tuple(params.iter().map(|n| Pat { k: P::Bind(n.clone()), line: l, col: c }).collect()), line: l, col: c };
+                let subject = Box::new(Expr::new(E::Name("%tuple".into()), l, c));
+                let unpacked = Expr::new(E::Match(subject, vec![(pat, body.clone())]), l, c);
+                return self.make_lambda(&["%tuple".to_string()], &unpacked, ps, ret, e);
+            }
+        }
         if params.len() != ps.len() {
             return self.unsupported(e.line, e.col, "a lambda with this many parameters here");
         }
@@ -2389,6 +2415,14 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
     fn apply(&mut self, f: &Expr, args: Vec<(Value, NT)>, e: &Expr) -> R<(Option<Value>, NT)> {
         match &f.k {
             E::Lambda(params, body) => {
+                // a lambda with n parameters given one n-item tuple takes it apart
+                let args = match args.as_slice() {
+                    [(v, NT::Tuple(ts))] if params.len() > 1 && ts.len() == params.len() => {
+                        let (v, ts) = (*v, ts.clone());
+                        ts.iter().enumerate().map(|(i, t)| (self.obj_get(v, i, t), t.clone())).collect()
+                    }
+                    _ => args,
+                };
                 if params.len() != args.len() {
                     return self.unsupported(f.line, f.col, "this lambda");
                 }
@@ -3273,6 +3307,12 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                 });
             }
             ("read_line", 0) => return Ok((Some(self.rt1("jabr_read_line", &[])), NT::Opt(Box::new(NT::Str)))),
+            ("somes", 1) => {
+                let (l, lt) = self.arg_any(srcs.into_iter().next().unwrap())?;
+                let t = self.call_type_with(name, vec![lt], e)?;
+                let w = self.ic(width(&t.item()));
+                return Ok((Some(self.rt1("jabr_somes", &[l, w])), t));
+            }
             ("to_map", 1) => {
                 let (l, lt) = self.arg_any(srcs.into_iter().next().unwrap())?;
                 let t = self.call_type_with(name, vec![lt.clone()], e)?;
@@ -4064,6 +4104,47 @@ pub fn compile_test(p: &Program, mid: usize, i: usize) -> Result<Native, Vec<Jab
     compile_jit(p, mid, Some(i))
 }
 
+/// What property tests need compiled (see props.rs): the functions to call with random inputs,
+/// and the refinement types (alias, module) whose rules check generated values.
+pub struct PropSpec {
+    pub targets: Vec<String>,
+    pub aliases: Vec<(String, usize)>,
+}
+
+/// Compiled property-test entry points: a wrapper per target, `wrapper(args)` where args is a
+/// tuple of the arguments (it checks refinements and `requires`, then calls the function), and a
+/// checker per alias, `valid(bits) -> 0 or 1`.
+pub struct PropNative {
+    _module: JITModule,
+    pub wrappers: Vec<extern "C" fn(i64)>,
+    pub validators: Vec<extern "C" fn(i64) -> i8>,
+}
+
+pub fn compile_props(p: &Program, mid: usize, spec: &PropSpec) -> Result<PropNative, Vec<JabrError>> {
+    let mut jb = JITBuilder::with_isa(host_isa(), default_libcall_names());
+    for (name, ptr, _, _) in &rt::functions() {
+        jb.symbol(*name, *ptr);
+    }
+    jb.symbol("jabr_gc_flag", crate::gc::GC_FLAG.as_ptr() as *const u8);
+    jb.symbol("jabr_call_top", rt::CALL_TOP.as_ptr() as *const u8);
+    jb.symbol("jabr_call_names", std::ptr::addr_of!(rt::CALL_NAMES) as *const u8);
+    let g = generate_with(p, mid, JITModule::new(jb), None, Some(spec))?;
+    let mut module = g.module;
+    module.finalize_definitions().expect("finalize native code");
+    rt::prop_set_tables(g.messages, g.descs);
+    let n = spec.targets.len();
+    let fns: Vec<*const u8> = g.extra.iter().map(|id| module.get_finalized_function(*id)).collect();
+    let wrappers = fns[..n].iter().map(|f| unsafe { std::mem::transmute::<*const u8, extern "C" fn(i64)>(*f) }).collect();
+    let validators = fns[n..].iter().map(|f| unsafe { std::mem::transmute::<*const u8, extern "C" fn(i64) -> i8>(*f) }).collect();
+    Ok(PropNative { _module: module, wrappers, validators })
+}
+
+/// Can these property-test targets be compiled natively? (Compiles and throws the code away.)
+pub fn props_compile(p: &Program, mid: usize, spec: &PropSpec) -> bool {
+    let jb = JITBuilder::with_isa(host_isa(), default_libcall_names());
+    generate_with(p, mid, JITModule::new(jb), None, Some(spec)).is_ok()
+}
+
 fn compile_jit(p: &Program, mid: usize, test: Option<usize>) -> Result<Native, Vec<JabrError>> {
     let mut jb = JITBuilder::with_isa(host_isa(), default_libcall_names());
     for (name, ptr, _, _) in &rt::functions() {
@@ -4131,6 +4212,8 @@ struct Generated<M: Module> {
     main: FuncId,
     messages: Vec<String>,
     descs: Vec<rt::ObjDesc>,
+    /// property-test wrappers, then validators (see PropSpec)
+    extra: Vec<FuncId>,
 }
 
 /// How a test's last line is checked: `a == b` (showing both values when they differ), or a
@@ -4140,7 +4223,11 @@ enum TestCheck {
     True(Expr),
 }
 
-fn generate<M: Module>(p: &Program, mid: usize, mut module: M, test: Option<usize>) -> Result<Generated<M>, Vec<JabrError>> {
+fn generate<M: Module>(p: &Program, mid: usize, module: M, test: Option<usize>) -> Result<Generated<M>, Vec<JabrError>> {
+    generate_with(p, mid, module, test, None)
+}
+
+fn generate_with<M: Module>(p: &Program, mid: usize, mut module: M, test: Option<usize>, props: Option<&PropSpec>) -> Result<Generated<M>, Vec<JabrError>> {
     let m = &p.modules[mid];
     let table = rt::functions();
     let machine = |a: &rt::A| match a {
@@ -4176,6 +4263,7 @@ fn generate<M: Module>(p: &Program, mid: usize, mut module: M, test: Option<usiz
         pending: vec![],
         wrappers: HashMap::new(),
         lambdas: 0,
+        props_mode: props.is_some(),
         desc_index: HashMap::new(),
     };
     let with_file = |errors: Vec<JabrError>, file: &str| -> Vec<JabrError> {
@@ -4198,6 +4286,9 @@ fn generate<M: Module>(p: &Program, mid: usize, mut module: M, test: Option<usiz
     // checked (TestCheck) instead of run as a statement.
     let mut check: Option<TestCheck> = None;
     match test {
+        None if props.is_some() => {
+            stmts.push((mid, m.stmts.iter().filter(|s| matches!(s.k, E::Let(..))).map(|s| qualify(p, mid, s)).collect()));
+        }
         None => stmts.push((mid, m.stmts.iter().map(|s| qualify(p, mid, s)).collect())),
         Some(i) => {
             let mut ss: Vec<Expr> = m.stmts.iter().filter(|s| matches!(s.k, E::Let(..))).map(|s| qualify(p, mid, s)).collect();
@@ -4241,7 +4332,10 @@ fn generate<M: Module>(p: &Program, mid: usize, mut module: M, test: Option<usiz
         called_names(e, &mut names);
         queue.extend(names.into_iter().map(|n| (mid, n)));
     }
-    if test.is_none() && matches!(m.env.get("main"), Some(Val::UserFn(d, id)) if *id == mid && d.params.is_empty()) {
+    if let Some(spec) = props {
+        queue.extend(spec.targets.iter().map(|n| (mid, n.clone())));
+    }
+    if test.is_none() && props.is_none() && matches!(m.env.get("main"), Some(Val::UserFn(d, id)) if *id == mid && d.params.is_empty()) {
         queue.push((mid, "main".into()));
     }
     let mut defs: HashMap<(usize, String), Rc<FnDef>> = HashMap::new();
@@ -4424,7 +4518,7 @@ fn generate<M: Module>(p: &Program, mid: usize, mut module: M, test: Option<usiz
                 }
             }
         }
-        if ok && test.is_none() {
+        if ok && test.is_none() && props.is_none() {
             if let Some(info) = g.cx.fns.get(&(mid, "main".to_string())).cloned() {
                 if info.params.is_empty() {
                     let (line, col) = (info.def.line, info.def.col);
@@ -4446,6 +4540,87 @@ fn generate<M: Module>(p: &Program, mid: usize, mut module: M, test: Option<usiz
         }
     }
     cx.module.clear_context(&mut ctx);
+
+    // Property tests: a wrapper per target and a checker per refinement type.
+    let mut extra = vec![];
+    if let Some(spec) = props {
+        for (i, name) in spec.targets.iter().enumerate() {
+            let Some(info) = cx.fns.get(&(mid, name.clone())).cloned() else {
+                cx.errors.push(JabrError::new(format!("fn {} can't be tested natively", name), 0, 0, "E0801"));
+                continue;
+            };
+            let mut sig = cx.module.make_signature();
+            sig.params.push(AbiParam::new(types::I64));
+            let id = cx.module.declare_function(&format!("jabr_prop_call_{}", i), Linkage::Local, &sig).expect("declare wrapper");
+            ctx.func.signature = sig;
+            let ok = {
+                let mut b = FunctionBuilder::new(&mut ctx.func, &mut fctx);
+                let entry = b.create_block();
+                b.append_block_params_for_function_params(entry);
+                b.switch_to_block(entry);
+                let args = b.block_params(entry)[0];
+                let mut g = Gen { cx: &mut cx, b, scopes: vec![HashMap::new()], info: None, frefs: HashMap::new(), toplevel_names: HashSet::new(), hoisted: HashMap::new(), root: Rc::new(vec![]) };
+                let srcs: Vec<Src> = info.params.iter().enumerate().map(|(k, t)| Src::V(g.obj_get(args, k, t), t.clone())).collect();
+                let at = Expr::new(E::Lit(Lit::None), info.def.line, info.def.col);
+                let res = g.call_user(&info, srcs, &[], &at);
+                g.b.ins().return_(&[]);
+                g.b.seal_all_blocks();
+                g.b.finalize();
+                res.is_ok()
+            };
+            if ok {
+                if let Err(e) = cx.module.define_function(id, &mut ctx) {
+                    cx.errors.push(JabrError::new(format!("internal code generation error: {:?}", e), 0, 0, "E0802"));
+                }
+            }
+            cx.module.clear_context(&mut ctx);
+            extra.push(id);
+        }
+        for (j, (alias, amod)) in spec.aliases.iter().enumerate() {
+            let mut sig = cx.module.make_signature();
+            sig.params.push(AbiParam::new(types::I64));
+            sig.returns.push(AbiParam::new(types::I8));
+            let id = cx.module.declare_function(&format!("jabr_prop_valid_{}", j), Linkage::Local, &sig).expect("declare validator");
+            ctx.func.signature = sig;
+            cx.mid = *amod;
+            let te = TypeExpr { k: T::Name(alias.clone()), line: 0, col: 0 };
+            let resolved = cx.resolve(&te);
+            let ok = {
+                let mut b = FunctionBuilder::new(&mut ctx.func, &mut fctx);
+                let entry = b.create_block();
+                b.append_block_params_for_function_params(entry);
+                b.switch_to_block(entry);
+                let bits = b.block_params(entry)[0];
+                let mut g = Gen { cx: &mut cx, b, scopes: vec![HashMap::new()], info: None, frefs: HashMap::new(), toplevel_names: HashSet::new(), hoisted: HashMap::new(), root: Rc::new(vec![]) };
+                let mut all = g.b.ins().iconst(types::I8, 1);
+                let mut res = Ok(());
+                if let Some((nt, refines)) = &resolved {
+                    let v = g.from_bits(bits, nt);
+                    for r in refines {
+                        g.scopes.push(HashMap::new());
+                        g.bind("it", v, nt.clone(), false);
+                        match g.gen_val(&r.expr, &NT::Bool) {
+                            Ok(x) => all = g.b.ins().band(all, x),
+                            Err(()) => res = Err(()),
+                        }
+                        g.scopes.pop();
+                    }
+                }
+                g.b.ins().return_(&[all]);
+                g.b.seal_all_blocks();
+                g.b.finalize();
+                res.is_ok()
+            };
+            cx.mid = mid;
+            if ok {
+                if let Err(e) = cx.module.define_function(id, &mut ctx) {
+                    cx.errors.push(JabrError::new(format!("internal code generation error: {:?}", e), 0, 0, "E0802"));
+                }
+            }
+            cx.module.clear_context(&mut ctx);
+            extra.push(id);
+        }
+    }
 
     // Lambda bodies and function wrappers (they can make more of them while compiling).
     while let Some(pd) = cx.pending.pop() {
@@ -4519,7 +4694,7 @@ fn generate<M: Module>(p: &Program, mid: usize, mut module: M, test: Option<usiz
         let file = cx.file.clone();
         return Err(with_file(cx.errors, &file));
     }
-    Ok(Generated { module: cx.module, main: main_id, messages: cx.messages, descs: cx.descs })
+    Ok(Generated { module: cx.module, main: main_id, messages: cx.messages, descs: cx.descs, extra })
 }
 
 impl Native {

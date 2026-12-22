@@ -193,12 +193,24 @@ struct Prover<'p> {
     saw_return: bool,
     report: Report,
     errors: Vec<JabrError>,
+    /// functions whose every `ensures` is proven (property tests skip them, as in the interpreter)
+    proven_fns: Vec<String>,
 }
 
 type Env = HashMap<String, SV>;
 
+/// The functions of the main module whose every `ensures` is proven.
+pub fn proven_functions(p: &Program, mid: usize, z3: &Z3) -> Vec<String> {
+    prove_all(p, mid, z3).2
+}
+
 /// Prove the contracts of the main module. Returns (errors, report).
 pub fn prove(p: &Program, mid: usize, z3: &Z3) -> (Vec<JabrError>, Report) {
+    let (e, r, _) = prove_all(p, mid, z3);
+    (e, r)
+}
+
+fn prove_all(p: &Program, mid: usize, z3: &Z3) -> (Vec<JabrError>, Report, Vec<String>) {
     let mut pr = Prover {
         p,
         mid,
@@ -211,6 +223,7 @@ pub fn prove(p: &Program, mid: usize, z3: &Z3) -> (Vec<JabrError>, Report) {
         saw_return: false,
         report: vec![],
         errors: vec![],
+        proven_fns: vec![],
     };
     for item in &p.modules[mid].items.clone() {
         if let Item::Fn(d) = item {
@@ -223,7 +236,7 @@ pub fn prove(p: &Program, mid: usize, z3: &Z3) -> (Vec<JabrError>, Report) {
     for e in &mut pr.errors {
         e.file = Some(file.clone());
     }
-    (pr.errors, pr.report)
+    (pr.errors, pr.report, pr.proven_fns)
 }
 
 impl<'p> Prover<'p> {
@@ -276,7 +289,10 @@ impl<'p> Prover<'p> {
                 }
             }
         }
-        self.solve();
+        let proven = self.solve();
+        if !d.ensures.is_empty() && proven == d.ensures.len() {
+            self.proven_fns.push(d.name.clone());
+        }
     }
 
     fn prove_toplevel(&mut self) {
@@ -781,7 +797,9 @@ impl<'p> Prover<'p> {
 
     // ---------- solving ----------
 
-    fn solve(&mut self) {
+    /// Check every pending obligation; returns how many `ensures` were proven.
+    fn solve(&mut self) -> usize {
+        let mut proven_ensures = 0;
         let obligations = std::mem::take(&mut self.obligations);
         for ob in obligations {
             let mut script = format!("(reset)\n(set-option :timeout {})\n", TIMEOUT_MS);
@@ -797,7 +815,7 @@ impl<'p> Prover<'p> {
             if answer == "unsat" {
                 self.report.push((ob.line, "proven", ob.desc.clone()));
                 if ob.kind == "ensures" {
-                    // (the interpreter skips proven ensures at runtime; native code still checks them)
+                    proven_ensures += 1;
                 }
             } else if answer == "sat" && ob.complete {
                 self.report.push((ob.line, "fails", ob.desc.clone()));
@@ -820,6 +838,7 @@ impl<'p> Prover<'p> {
                 self.report.push((ob.line, "runtime", format!("{} ({})", ob.desc, why)));
             }
         }
+        proven_ensures
     }
 
     fn error(&self, ob: &Obligation, values: Vec<(String, String)>) -> JabrError {

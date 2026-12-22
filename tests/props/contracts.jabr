@@ -1,0 +1,48 @@
+# Contract tests with random inputs: failures shrink to small inputs; passing functions count inputs.
+type Shape = Circle(r: float) | Rect(w: float, h: float)
+type Name = str where len(it) > 0
+type Pos = int where it > 0
+type Item = {name: str, price: float, qty: Pos}
+
+fn area(s: Shape) -> float
+  ensures result >= 0.0
+  = match s
+    Circle(r) -> 3.14 * r * r
+    Rect(w, h) -> w * h
+
+fn per(total: int, n: int) -> int
+  ensures result <= total
+  = total % n
+
+fn rem(a: int, b: int) -> int
+  requires b != 0
+  ensures abs(result) < abs(b)
+  = a % b
+
+fn shout(s: Name) -> Name = s.upper
+
+fn tidy(s: str) -> Name = s.trim
+
+fn fact(n: int) -> int
+  requires n >= 0
+  ensures result >= 1
+  = if n == 0 then 1 else n * fact(n - 1)
+
+fn cost(items: [Item]) -> float
+  ensures result >= 0.0
+  = items | map (i -> i.price * i.qty) | sum
+
+fn longest(words: [str]) -> str?
+  ensures result == none or len(words) > 0
+  = words | sort_desc_by .len | first
+
+fn halves(xs: [int]) -> [int]
+  ensures len(result) == len(xs)
+  = xs | where (x -> x % 2 == 0)
+
+fn safe(m: {str: int}, k: str) -> int
+  ensures result >= 0
+  = abs(unwrap_or(get(m, k), 0))
+
+test "a plain test"
+  area(Rect(2.0, 3.0)) == 6.0

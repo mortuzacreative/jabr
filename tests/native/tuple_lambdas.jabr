@@ -1,0 +1,12 @@
+# Lambdas with n parameters take an n-item tuple apart; somes keeps the values that are there.
+fn parse(s: str) -> int? = if s.is_digits then int(s) else none
+
+let scores = [("ada", [3, 7, 9]), ("bob", [5, 2])]
+let latest = scores | map ((name, xs) -> (name, xs[-1])) | to_map
+print(latest, items(latest) | map ((k, v) -> "{k}={v}"), scores | where ((n, xs) -> len(xs) > 2) | map .0)
+let pairs = [(1, 2), (3, 4)]
+print(pairs | map ((a, b) -> a * b) | sum, pairs | any ((a, b) -> a > 2), pairs | sort_by ((a, b) -> 0 - b))
+print(["1", "x", "30", ""] | map parse | somes, [true, false] | map (b -> if b then some_flag() else none) | somes)
+print(items({"a": 1}) | find ((k, v) -> v > 0))
+
+fn some_flag() -> bool? = true

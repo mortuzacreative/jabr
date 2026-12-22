@@ -1,5 +1,5 @@
 let scores = [("ada", [3, 7, 9]), ("bob", [5, 2]), ("cy", [8])]
-let latest = scores | map (s -> (s.0, s.1[-1])) | to_map
+let latest = scores | map ((name, xs) -> (name, xs[-1])) | to_map
 for (name, x) in items(latest)
   print("{name} {x}")
 print(latest["bob"], scores[-1].0)

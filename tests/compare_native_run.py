@@ -81,10 +81,11 @@ def first_error(stderr):
 
 
 def compare_tests(files):
-    """`jabr test` natively and in the interpreter: the same tests pass and fail. (The
-    interpreter also tests contracts with random inputs; those aren't native, so not compared.)"""
+    """`jabr test` natively and in the interpreter: the same tests pass and fail, the test blocks
+    and the contract tests with random inputs (same names, same input counts)."""
     import json
-    with_tests = [f for f in files if 'test "' in open(f, encoding="utf-8").read()]
+    with_tests = [f for f in files if 'test "' in open(f, encoding="utf-8").read() or "ensures" in open(f, encoding="utf-8").read()]
+    with_tests += sorted(glob.glob(os.path.join(ROOT, "tests", "props", "*.jabr")))
     bad = 0
     for f in with_tests:
         rel = os.path.relpath(f, ROOT)
@@ -94,7 +95,7 @@ def compare_tests(files):
             # what the tests print comes first; the results are the JSON after it
             start = lambda text: re.search(r"(?m)^\{", text).start()
             pj, nj = json.loads(pout[start(pout):]), json.loads(nout[start(nout):])
-            pr = [(t["name"], t["ok"]) for t in pj["tests"] if not t["name"].startswith("contracts of fn")]
+            pr = [(t["name"], t["ok"]) for t in pj["tests"]]
             nr = [(t["name"], t["ok"]) for t in nj["tests"]]
         except (ValueError, KeyError, IndexError, AttributeError):
             pr, nr = (pout + perr), (nout + nerr)

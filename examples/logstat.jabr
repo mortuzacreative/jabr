@@ -55,7 +55,7 @@ fn main() -> none uses fs, io
   match read_file(path)
     Err(e) -> print("can't read {path}: {e}")
     Ok(text) ->
-      let entries = text.lines | map parse | where (e -> e != none) | map unwrap
+      let entries = text.lines | map parse | somes
       let skipped = len(text.lines) - len(entries)
       if entries.is_empty
         print("no log entries in {path}")

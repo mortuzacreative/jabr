@@ -67,6 +67,8 @@ print(words.upper, words.split(" ") | map .len)
 - `xs | f a` means `f(xs, a)`: steps read left to right.
 - `.name` is short for `x -> x.name`, and `xs.f` calls `f(xs)`.
 - `xs[-1]` is the last item. Out of range is an error; `get(xs, i)` gives none instead.
+- A lambda with several parameters takes a tuple apart: `pairs | map ((k, v) -> "{k}={v}")`.
+- `xs | somes` keeps the values of a list of optionals and drops the `none`s.
 
 ## 5. Pattern matching
 
@@ -178,7 +180,7 @@ fn main() -> none uses io
   let text = "[\{\"text\": \"write docs\", \"done\": true\}, \{\"text\": \"ship\", \"done\": false\}]"
   match parse_json(text)
     Ok(JList(items)) ->
-      let tasks = items | map to_task | where (t -> t != none) | map unwrap
+      let tasks = items | map to_task | somes
       for t in tasks
         print("[{if t.done then "x" else " "}] {t.text}")
       print("arguments: {args()}")

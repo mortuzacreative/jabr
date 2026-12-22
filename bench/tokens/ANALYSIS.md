@@ -106,6 +106,23 @@ The totals moved from 11% / 21% (ten programs) to 9% / 18% (fifteen): the new pr
 to what Python does best. The safety argument is unchanged: the same-safety column still costs more
 than Jabr in 14 of 15 programs.
 
+## Round 5: acting on round 4 (2026-12-22)
+
+Two changes came out of round 4: a lambda with n parameters now takes an n-item tuple apart
+(`map ((name, xs) -> ...)`), and `somes` drops the `none`s from a list.
+
+| Program | Round 4 | Round 5 | Python |
+|---|---|---|---|
+| 13_log_levels | 121 (4%) | **112 (11%)** | 126 |
+| 15_latest | 86 (−15%) | 85 (−13%) | 75 |
+| **All 15 programs** | **1447 (9% / 18%)** | **1437 (10% / 18%)** | **1589** |
+
+- `somes` paid off: `map level | somes` replaces `map level | where (l -> l != none) | map unwrap`.
+- Tuple-taking lambdas didn't: `map ((name, xs) -> (name, xs[-1])) | to_map` is 19 tokens against 20
+  with `.0` / `.1`, and Python's `{name: xs[-1] for name, xs in scores}` is 13. The field access
+  wasn't the cost; the `map (...) | to_map` wrapping is. Only a map-building form of its own would
+  close the gap. The feature still reads better, so it stays.
+
 ## Conclusion
 
 On token count alone, Jabr is only modestly ahead of Python (11% after round 2). Python is already close to the floor for small programs, as Armin Ronacher's essay and the D blog predicted.
@@ -117,4 +134,4 @@ Jabr's real advantage shows once safety is equal: **21% fewer tokens than Python
 1. ~~Add the missing stdlib functions and re-run.~~ Done: 6% → 11%.
 2. ~~Write a "same safety" benchmark.~~ Done: Jabr uses 21% fewer tokens than Python with equal checks.
 3. Measure what actually matters for AI: have a model write each program in both languages and count how often the first attempt is correct.
-4. From round 4: destructuring lambda parameters (`((k, v)) -> ...`) and a step that drops `none`s.
+4. ~~From round 4: destructuring lambda parameters and a step that drops `none`s.~~ Done in round 5 (10% / 18%).
