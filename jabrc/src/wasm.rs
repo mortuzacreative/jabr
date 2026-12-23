@@ -1,28 +1,38 @@
 //! `jabr build FILE --wasm`: compile a program to WebAssembly (a .wasm binary, no dependencies).
 //!
-//! Covered: int, float, bool and str; lists, tuples, records and sum types; optionals (`T?`)
-//! and results (`T ! E`, with `?`); functions and recursion; `if`, `match` (with nested, list
-//! and guarded patterns), `with`, `let` / `var`, assignment (also `xs[i] = v`), `while`, `for`
-//! over ranges, lists and strings, `return`; pipelines with inline lambdas; `requires` /
-//! `ensures` and refinement types; string interpolation; most builtins (not maps, files or the
-//! network). Overflow, division by zero, bad indexes and contract failures are errors with the
-//! same messages as the other toolchains. Anything else is reported as not supported yet (E0801).
+//! Covered: everything but files, JSON, HTTP and the environment: numbers, strings, lists,
+//! tuples, records, sum types, maps, optionals and results; functions, recursion, lambdas and
+//! function values (closures); modules; `if`, `match`, `with`, loops, assignment; pipelines;
+//! contracts and refinement types. Errors are the same as the other toolchains'. Anything else
+//! is reported as not supported yet (E0801).
 //!
-//! The module imports host functions from `env` (printing, strings, showing and comparing
-//! values, errors); jabrc/wasm/host.mjs provides them, for Node (run.mjs) and the browser
-//! playground. Values live in the module's memory, which is never freed (a bump allocator):
+//! The module imports host functions from `env` (printing, strings, maps, showing and comparing
+//! values, errors, collecting garbage); jabrc/wasm/host.mjs provides them, for Node (run.mjs)
+//! and the browser playground. Values:
 //!   int i64 · float f64 · bool i32 · str i64 = (address << 32) | byte length
-//!   list: address of [len, shared flag, items...]   record / tuple: address of [fields...]
-//!   sum type: address of [tag, fields...]   T?: 0 for none, else address of [value]
-//!   T ! E: address of [tag (0 = Ok, 1 = Err), value]
-//! Every slot is 8 bytes (a bool takes a whole slot). The host reads values through a table of
-//! type descriptors (JSON) that the module exports as `descs()`.
+//!   list: address of [len i64, shared i32, info i32, items...]; info is 2 * capacity, plus 1
+//!     when an item takes one byte (bools) and not 8
+//!   map: address of [len i64, shared i32, _, keys i64, values i64, capacity i64]: two arrays of
+//!     slots in insertion order (the host keeps the index from keys to positions)
+//!   record / tuple: address of [fields...]   sum type: address of [tag, fields...]
+//!   T?: 0 for none, else address of [value]   T ! E: address of [tag (0 = Ok, 1 = Err), value]
+//!   function: address of [table index, name str, captured values...]
+//! Fields and slots are 8 bytes. The host reads values through a table of type descriptors
+//! (JSON) that the module exports as `descs()`.
+//!
+//! Memory is reclaimed by the host's mark-and-sweep collector (see host.mjs), which runs only
+//! at safe points: when a function starts and at the end of a loop's body, if enough memory was
+//! allocated since the last time. It finds what's in use from the shadow stack: every variable
+//! that can hold an address and lives across a safe point is also written to its function's
+//! frame in memory (`local` with a pointer type, or `ptr`; `temp` for the others). Values never
+//! stay on WebAssembly's own stack while other code that could reach a safe point runs.
 
 use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::ast::*;
 use crate::error::JabrError;
+use crate::lower::{self, called_names, pat_binds, AT_SITE};
 use crate::program::{Program, TiKind, TypeInfo, Val};
 
 #[derive(Clone, PartialEq, Debug)]
@@ -37,6 +47,9 @@ enum Ty {
     Named(Rc<TypeInfo>),
     Opt(Box<Ty>),
     Res(Box<Ty>, Box<Ty>),
+    Map(Box<Ty>, Box<Ty>),
+    /// a function value: parameter types and result
+    Fn(Vec<Ty>, Box<Ty>),
     None,
     /// never finishes normally (`return`, `panic`); as a list item type: not known yet (`[]`)
     Never,
@@ -72,11 +85,45 @@ impl Ty {
     fn has_value(&self) -> bool {
         self.vt().is_some()
     }
+    /// Whether values can hold an address (what the collector must see).
+    fn is_ptr(&self) -> bool {
+        !matches!(self, Ty::Int | Ty::Float | Ty::Bool | Ty::None | Ty::Never)
+    }
+    /// Lists and maps can be changed in place through a `var`, so they copy on write.
+    fn is_container(&self) -> bool {
+        matches!(self, Ty::List(_) | Ty::Map(..))
+    }
+    /// The size of one list item.
+    fn width(&self) -> i32 {
+        if *self == Ty::Bool {
+            1
+        } else {
+            8
+        }
+    }
     fn is_num(&self) -> bool {
         matches!(self, Ty::Int | Ty::Float)
     }
     fn is_record(&self) -> bool {
         matches!(self, Ty::Named(ti) if matches!(ti.kind, TiKind::Record(_)))
+    }
+    /// A text that is the same only for the same type (`show` with each type's module).
+    fn key(&self) -> String {
+        let mut modules = String::new();
+        self.modules(&mut modules);
+        self.show() + &modules
+    }
+    fn modules(&self, out: &mut String) {
+        match self {
+            Ty::Named(ti) => out.push_str(&format!("#{}", ti.module)),
+            Ty::List(x) | Ty::Opt(x) => x.modules(out),
+            Ty::Map(a, b) | Ty::Res(a, b) => {
+                a.modules(out);
+                b.modules(out);
+            }
+            Ty::Tuple(ts) => ts.iter().for_each(|t| t.modules(out)),
+            _ => {}
+        }
     }
     fn show(&self) -> String {
         match self {
@@ -89,6 +136,8 @@ impl Ty {
             Ty::Named(ti) => ti.name.clone(),
             Ty::Opt(t) => format!("{}?", t.show()),
             Ty::Res(a, b) => format!("{} ! {}", a.show(), b.show()),
+            Ty::Map(k, v) => format!("{{{}: {}}}", k.show(), v.show()),
+            Ty::Fn(ps, r) => format!("({}) -> {}", ps.iter().map(|t| t.show()).collect::<Vec<_>>().join(", "), r.show()),
             Ty::None => "none".into(),
             Ty::Never => "nothing".into(),
         }
@@ -108,6 +157,7 @@ fn join(a: &Ty, b: &Ty) -> Ty {
         (Ty::Opt(x), y) | (y, Ty::Opt(x)) => Ty::opt(join(x, y)),
         (Ty::None, y) | (y, Ty::None) if y.has_value() => Ty::opt(y.clone()),
         (Ty::Res(a, b), Ty::Res(c, d)) => Ty::Res(Box::new(join(a, c)), Box::new(join(b, d))),
+        (Ty::Map(a, b), Ty::Map(c, d)) => Ty::Map(Box::new(join(a, c)), Box::new(join(b, d))),
         _ => Ty::None,
     }
 }
@@ -119,6 +169,21 @@ struct Refine {
     text: String,
     alias: String,
     base: String,
+    /// the module of the type: names in the rule mean what they mean there
+    module: usize,
+    /// where the refined value is inside the checked one (empty: it's the value itself)
+    path: Vec<Step>,
+}
+
+/// One step from a value to a part of it (as in codegen.rs).
+#[derive(Clone, Copy)]
+enum Step {
+    Item,
+    Key,
+    Val,
+    Some,
+    Tag(i64),
+    Field(usize),
 }
 
 // ---------- the binary format ----------
@@ -217,6 +282,28 @@ const IMPORTS: &[(&str, &[u8], Option<u8>)] = &[
     ("pow_int", &[I64, I64, I64], Some(I64)),
     ("pow_float", &[F64, F64], Some(F64)),
     ("now", &[], Some(F64)),
+    // (bytes, kind) -> a block when the module's own free list for the size is empty
+    ("alloc_slow", &[I32, I32], Some(I32)),
+    // (top of the shadow stack) -> how much to allocate before the next collection
+    ("gc", &[I32], Some(I32)),
+    // (full list, kind) -> a copy with room for more
+    ("list_grow", &[I64, I32], Some(I64)),
+    ("map_new", &[], Some(I64)),
+    ("map_copy", &[I64], Some(I64)),
+    // (map, key bits, value bits, key descriptor): in place
+    ("map_put", &[I64, I64, I64, I32], None),
+    ("map_find", &[I64, I64, I32], Some(I32)),
+    ("map_val", &[I64, I32], Some(I64)),
+    ("map_get", &[I64, I64, I32, I64], Some(I64)),
+    ("map_remove", &[I64, I64, I32], None),
+    // (map, item width) -> list
+    ("map_keys", &[I64, I32], Some(I64)),
+    ("map_values", &[I64, I32], Some(I64)),
+    ("map_items", &[I64], Some(I64)),
+    ("to_map", &[I64, I32], Some(I64)),
+    // (keys, key descriptor) and (items, keys, key descriptor)
+    ("count_by", &[I64, I32], Some(I64)),
+    ("group_by", &[I64, I64, I32], Some(I64)),
 ];
 
 fn import(n: &str) -> u32 {
@@ -226,14 +313,36 @@ fn import(n: &str) -> u32 {
 /// The module's own helper functions, right after the imports.
 const ALLOC: u32 = IMPORTS.len() as u32;
 const DESCS: u32 = ALLOC + 1;
-const FIRST_USER: u32 = ALLOC + 2;
+const COLLECT: u32 = ALLOC + 2;
+const FIRST_USER: u32 = ALLOC + 3;
+
+// the module's globals
+const SP: u8 = 0; // top of the shadow stack (i32)
+const DEPTH: u8 = 1; // nested calls (i32)
+const ALLOCATED: u8 = 2; // bytes since the last collection (i32)
+const LIMIT: u8 = 3; // when to collect (i32)
+const SITE: u8 = 4; // the place of the last indirect call, as a message (i64 str)
+
+/// Free-list heads: 2 kinds x sizes of 0 to 32 granules of 16 bytes, one i32 each.
+const HEADS: u32 = 16;
+const SMALL: u32 = 32;
+const DATA: u32 = HEADS + 2 * (SMALL + 1) * 4;
+/// The kinds of block: whether the collector looks for addresses inside.
+const SCAN: i32 = 0;
+const ATOMIC: i32 = 1;
+
+/// The call graph node standing for every lambda and function value.
+const ANY_CLOSURE: u32 = u32::MAX;
 
 /// Nested calls allowed before a stack overflow error (E0711), as in native code.
 const MAX_DEPTH: i32 = 100_000;
 
 // list layout
 const LIST_LEN: u32 = 0;
+/// (at the same place in a map)
 const LIST_SHARED: u32 = 8;
+/// i32: 2 * capacity + (1 if an item takes one byte, 0 if 8)
+const LIST_INFO: u32 = 12;
 const LIST_ITEMS: u32 = 16;
 
 // ---------- compiling ----------
@@ -242,16 +351,44 @@ type R<T> = Result<T, ()>;
 
 struct FnSig {
     index: u32,
+    module: usize,
     params: Vec<(String, Ty, Vec<Refine>)>,
     ret: Ty,
     ret_refines: Vec<Refine>,
     def: Rc<FnDef>,
 }
 
+/// Code for a function value, compiled after the function that makes it.
+struct Pending {
+    module: usize,
+    params: Vec<(String, Ty)>,
+    ret: Ty,
+    /// captured names and types, stored in the closure from slot 2 on
+    caps: Vec<(String, Ty)>,
+    /// the lambda's body, or the user function this wrapper calls
+    body: Result<Rc<Expr>, Rc<FnSig>>,
+}
+
 struct Cx<'p> {
     p: &'p Program,
     mid: usize,
-    fns: HashMap<String, Rc<FnSig>>,
+    /// compiled functions by (module, name)
+    fns: HashMap<(usize, String), Rc<FnSig>>,
+    /// function types of the module being written
+    types: Vec<(Vec<u8>, Option<u8>)>,
+    /// function values, by table index
+    pending: Vec<Rc<Pending>>,
+    /// the table index of the wrapper that makes a user function a value
+    wrappers: HashMap<(usize, String), u32>,
+    /// expressions made while compiling: kept, since the type memo knows them by address
+    keep: Vec<Rc<Expr>>,
+    /// who calls whom, to size the shadow stack
+    calls: std::collections::HashSet<(u32, u32)>,
+    /// top-level variables that functions use: their slot in memory, type (once known) and
+    /// whether they're `var`s
+    globals: HashMap<(usize, String), (u32, Option<Ty>, bool)>,
+    /// where strings start in memory (after the globals)
+    data_base: u32,
     data: Vec<u8>,
     strings: HashMap<String, i64>,
     errors: Vec<JabrError>,
@@ -271,7 +408,7 @@ impl<'p> Cx<'p> {
         if let Some(v) = self.strings.get(s) {
             return *v;
         }
-        let at = 16 + self.data.len() as i64; // keep address 0 for the empty string
+        let at = self.data_base as i64 + self.data.len() as i64;
         self.data.extend_from_slice(s.as_bytes());
         let v = (at << 32) | s.len() as i64;
         self.strings.insert(s.to_string(), v);
@@ -291,11 +428,7 @@ impl<'p> Cx<'p> {
     /// when the error happens) and, optionally, a first "in fn" trace line.
     #[allow(clippy::too_many_arguments)]
     fn msg_with(&mut self, line: usize, col: usize, code: &str, text: &str, fix: Option<String>, names: &[String], first_fn: Option<&str>) -> i64 {
-        let file = self.file();
-        let mut e = JabrError::new(text, line, col, code).with_fix(fix);
-        e.file = Some(file.clone());
-        let src = self.p.sources.get(&file).map(|s| s.as_str());
-        let mut s = e.format(src);
+        let mut s = lower::message(self.p, self.mid, line, col, code, text, fix);
         if !names.is_empty() {
             let vl = format!("\n  values: {}", names.iter().map(|n| format!("{} = \u{1}", n)).collect::<Vec<_>>().join(", "));
             match s.find("\n  fix: ") {
@@ -318,49 +451,103 @@ impl<'p> Cx<'p> {
     }
 
     fn env_get(&self, name: &str) -> Option<Val> {
-        self.p.modules[self.mid].env.get(name).or_else(|| self.p.globals.get(name)).cloned()
+        lower::env_get(self.p, self.mid, name)
+    }
+
+    /// The compiled user function a name means here.
+    fn user_fn(&self, name: &str) -> Option<Rc<FnSig>> {
+        match self.env_get(name)? {
+            Val::UserFn(d, id) => self.fns.get(&(id, d.name.clone())).cloned(),
+            _ => None,
+        }
+    }
+
+    fn keep(&mut self, e: Expr) -> Rc<Expr> {
+        let e = Rc::new(e);
+        self.keep.push(e.clone());
+        e
+    }
+
+    /// The index of a function type.
+    fn type_idx(&mut self, params: Vec<u8>, ret: Option<u8>) -> u32 {
+        if let Some(i) = self.types.iter().position(|t| t.0 == params && t.1 == ret) {
+            return i as u32;
+        }
+        self.types.push((params, ret));
+        self.types.len() as u32 - 1
+    }
+
+    /// The type of a function value's code: the closure itself, then the arguments.
+    fn closure_type(&mut self, params: &[Ty], ret: &Ty) -> u32 {
+        let ps = std::iter::once(I64).chain(params.iter().map(|t| t.vt().unwrap_or(I32))).collect();
+        self.type_idx(ps, ret.vt())
     }
 
     fn type_info(&self, name: &str, module: usize) -> Option<Rc<TypeInfo>> {
         self.p.modules[module].types.get(name).or_else(|| self.p.prelude_types.get(name)).cloned()
     }
 
-    /// A type written in the source (in module `module`), with its refinement rules.
+    /// A type written in the source (in module `module`), with its refinement rules, also those
+    /// of the types inside it.
     fn resolve_in(&self, te: &TypeExpr, module: usize) -> Option<(Ty, Vec<Refine>)> {
-        let t = match &te.k {
+        let one = |x: &TypeExpr, step: Step| -> Option<(Ty, Vec<Refine>)> {
+            let (t, mut rs) = self.resolve_in(x, module)?;
+            rs.iter_mut().for_each(|r| r.path.insert(0, step));
+            Some((t, rs))
+        };
+        Some(match &te.k {
             T::Name(n) => match n.as_str() {
-                "int" => Ty::Int,
-                "float" => Ty::Float,
-                "bool" => Ty::Bool,
-                "str" => Ty::Str,
-                "none" => Ty::None,
+                "int" => (Ty::Int, vec![]),
+                "float" => (Ty::Float, vec![]),
+                "bool" => (Ty::Bool, vec![]),
+                "str" => (Ty::Str, vec![]),
+                "none" => (Ty::None, vec![]),
                 _ => {
                     let ti = self.type_info(n, module)?;
-                    return match &ti.kind {
-                        TiKind::Alias(base, rule) => {
-                            let (t, mut refines) = self.resolve_in(base, ti.module)?;
-                            if let Some((expr, text)) = rule {
-                                let base = match &base.k {
-                                    T::Name(b) => b.clone(),
-                                    _ => t.show(),
-                                };
-                                let key = format!("{}#{}", ti.name, ti.module);
-                                let expr = self.rules.borrow_mut().entry(key).or_insert_with(|| Rc::new(expr.clone())).clone();
-                                refines.push(Refine { expr, text: text.clone(), alias: ti.name.clone(), base });
-                            }
-                            Some((t, refines))
-                        }
-                        _ => Some((Ty::Named(ti), vec![])),
-                    };
+                    let TiKind::Alias(base, rule) = &ti.kind else { return Some((Ty::Named(ti), vec![])) };
+                    let (t, mut refines) = self.resolve_in(base, ti.module)?;
+                    if let Some((expr, text)) = rule {
+                        let key = format!("{}#{}", ti.name, ti.module);
+                        let expr = self.rules.borrow_mut().entry(key).or_insert_with(|| Rc::new(lower::qualify(self.p, ti.module, expr))).clone();
+                        refines.push(Refine { expr, text: text.clone(), alias: ti.name.clone(), base: lower::fmt_type(base), module: ti.module, path: vec![] });
+                    }
+                    (t, refines)
                 }
             },
-            T::List(x) => Ty::list(self.resolve_in(x, module)?.0),
-            T::Opt(x) => Ty::opt(self.resolve_in(x, module)?.0),
-            T::Res(a, b) => Ty::Res(Box::new(self.resolve_in(a, module)?.0), Box::new(self.resolve_in(b, module)?.0)),
-            T::Tuple(ts) => Ty::Tuple(ts.iter().map(|t| self.resolve_in(t, module).map(|r| r.0)).collect::<Option<Vec<_>>>()?),
-            T::Map(..) | T::Fn(..) => return None,
-        };
-        Some((t, vec![]))
+            T::List(x) => {
+                let (t, r) = one(x, Step::Item)?;
+                (Ty::list(t), r)
+            }
+            T::Opt(x) => {
+                let (t, r) = one(x, Step::Some)?;
+                (Ty::opt(t), r)
+            }
+            T::Res(a, b) => {
+                let ((ta, mut r), (tb, rb)) = (one(a, Step::Tag(0))?, one(b, Step::Tag(1))?);
+                r.extend(rb);
+                (Ty::Res(Box::new(ta), Box::new(tb)), r)
+            }
+            T::Map(k, v) => {
+                let ((tk, mut r), (tv, rv)) = (one(k, Step::Key)?, one(v, Step::Val)?);
+                r.extend(rv);
+                (Ty::Map(Box::new(tk), Box::new(tv)), r)
+            }
+            T::Tuple(ts) => {
+                let (mut types, mut rs) = (vec![], vec![]);
+                for (i, x) in ts.iter().enumerate() {
+                    let (t, r) = one(x, Step::Field(i))?;
+                    types.push(t);
+                    rs.extend(r);
+                }
+                (Ty::Tuple(types), rs)
+            }
+            T::Fn(ps, ret) => {
+                // (refinement types in a function type aren't checked: not supported)
+                let plain = |x: &TypeExpr| self.resolve_in(x, module).filter(|r| r.1.is_empty()).map(|r| r.0);
+                let params = ps.iter().map(|x| plain(x).filter(|t| t.has_value())).collect::<Option<Vec<_>>>()?;
+                (Ty::Fn(params, Box::new(plain(ret)?)), vec![])
+            }
+        })
     }
 
     fn resolve(&mut self, te: &TypeExpr) -> R<(Ty, Vec<Refine>)> {
@@ -391,7 +578,7 @@ impl<'p> Cx<'p> {
     fn ctor(&self, name: &str) -> Option<(Rc<TypeInfo>, String)> {
         match self.env_get(name)? {
             Val::Ctor(c) => Some((c.ti.clone(), c.name.clone())),
-            Val::Variant(ti) => Some((ti, name.to_string())),
+            Val::Variant(ti) => Some((ti, name.rsplit('.').next().unwrap_or(name).to_string())),
             _ => None,
         }
     }
@@ -400,7 +587,7 @@ impl<'p> Cx<'p> {
     fn desc(&mut self, t: &Ty) -> u32 {
         let key = match t {
             Ty::Named(ti) => format!("{}#{}", ti.name, ti.module),
-            _ => format!("{:?}", t),
+            _ => t.key(),
         };
         if let Some(i) = self.desc_index.get(&key) {
             return *i;
@@ -418,6 +605,8 @@ impl<'p> Cx<'p> {
             Ty::List(x) => format!("[\"list\", {}]", self.desc(x)),
             Ty::Opt(x) => format!("[\"opt\", {}]", self.desc(x)),
             Ty::Res(a, b) => format!("[\"res\", {}, {}]", self.desc(a), self.desc(b)),
+            Ty::Map(k, v) => format!("[\"map\", {}, {}]", self.desc(k), self.desc(v)),
+            Ty::Fn(..) => "[\"fn\"]".to_string(),
             Ty::Tuple(ts) => {
                 let ds: Vec<String> = ts.iter().map(|t| self.desc(t).to_string()).collect();
                 format!("[\"tuple\", [{}]]", ds.join(", "))
@@ -443,11 +632,34 @@ impl<'p> Cx<'p> {
     }
 }
 
+/// Collect garbage if enough was allocated since the last time.
+const SAFE_POINT: [u8; 10] = [0x23, ALLOCATED, 0x23, LIMIT, 0x4b, 0x04, 0x40, 0x10, COLLECT as u8, 0x0b];
+
 /// One function's code being built.
 struct Fb<'a, 'p> {
     cx: &'a mut Cx<'p>,
     code: Vec<u8>,
     locals: Vec<u8>,
+    /// for each local (not parameters): its slot in the shadow stack frame, if it has one
+    roots: Vec<Option<u32>>,
+    /// frame slots used so far (the first ones are the parameters')
+    slots: u32,
+    param_slots: Vec<Option<u32>>,
+    /// the local holding this function's frame address
+    frame: u32,
+    /// whether the code so far (in this function, or this loop) can allocate
+    allocs: bool,
+    /// this function in the call graph
+    node: u32,
+    /// top level only: locals that functions also use, and their place in memory
+    mirror: HashMap<u32, (u32, Ty)>,
+    top: bool,
+    /// lists a loop only indexes: their length, read once before the loop
+    hoisted: HashMap<u32, u32>,
+    /// compiling only to find a type: nothing is kept
+    scratch: u32,
+    /// the statements being compiled (see lower::var_copy_ok)
+    root: Rc<Vec<Expr>>,
     nparams: u32,
     scopes: Vec<HashMap<String, (u32, Ty, bool)>>,
     /// open blocks/loops/ifs, for `br` depths
@@ -463,8 +675,76 @@ struct Fb<'a, 'p> {
 }
 
 impl<'a, 'p> Fb<'a, 'p> {
-    fn new(cx: &'a mut Cx<'p>, nparams: u32) -> Self {
-        Fb { cx, code: vec![], locals: vec![], nparams, scopes: vec![HashMap::new()], depth: 0, ret: None, in_lambda: 0, memo: HashMap::new(), sites: vec![] }
+    fn new(cx: &'a mut Cx<'p>, params: &[&Ty], node: u32, root: Rc<Vec<Expr>>) -> Self {
+        let mut slots = 0;
+        let param_slots = params
+            .iter()
+            .map(|t| {
+                t.is_ptr().then(|| {
+                    slots += 1;
+                    slots - 1
+                })
+            })
+            .collect();
+        Fb {
+            cx,
+            code: vec![],
+            locals: vec![I32],
+            roots: vec![None],
+            slots,
+            param_slots,
+            frame: params.len() as u32,
+            allocs: false,
+            node,
+            mirror: HashMap::new(),
+            top: false,
+            hoisted: HashMap::new(),
+            scratch: 0,
+            root,
+            nparams: params.len() as u32,
+            scopes: vec![HashMap::new()],
+            depth: 0,
+            ret: None,
+            in_lambda: 0,
+            memo: HashMap::new(),
+            sites: vec![],
+        }
+    }
+
+    /// The finished function: (locals, code, frame slots). The code gets its frame around it.
+    fn finish(self) -> (Vec<u8>, Vec<u8>, u32) {
+        let mut c = vec![];
+        if self.top {
+            c.push(0x10); // the first call sets when to collect
+            uleb(&mut c, COLLECT as u64);
+        }
+        if self.slots > 0 {
+            c.extend([0x23, SP, 0x22]);
+            uleb(&mut c, self.frame as u64);
+            c.push(0x41);
+            sleb(&mut c, 8 * self.slots as i64);
+            c.extend([0x6a, 0x24, SP]);
+            for (i, slot) in self.param_slots.iter().enumerate() {
+                let Some(slot) = slot else { continue };
+                c.push(0x20);
+                uleb(&mut c, self.frame as u64);
+                c.push(0x20);
+                uleb(&mut c, i as u64);
+                c.extend([0x37, 0x03]);
+                uleb(&mut c, 8 * *slot as u64);
+            }
+        }
+        if self.allocs && !self.top {
+            c.extend(SAFE_POINT);
+        }
+        c.extend(self.code);
+        if self.slots > 0 {
+            c.push(0x20);
+            uleb(&mut c, self.frame as u64);
+            c.extend([0x24, SP]);
+        }
+        c.push(0x0b);
+        (self.locals, c, self.slots)
     }
 
     // ----- instructions -----
@@ -475,12 +755,48 @@ impl<'a, 'p> Fb<'a, 'p> {
     fn ops(&mut self, bs: &[u8]) {
         self.code.extend_from_slice(bs);
     }
+    /// A variable. One that can hold an address is also kept in the frame, for the collector.
     fn local(&mut self, t: &Ty) -> u32 {
+        let l = self.temp(t);
+        if t.is_ptr() {
+            *self.roots.last_mut().unwrap() = Some(self.slots);
+            self.slots += 1;
+        }
+        l
+    }
+    /// A variable the collector doesn't need to know about: no safe point runs while it's in
+    /// use, or its value is part of one that is known.
+    fn temp(&mut self, t: &Ty) -> u32 {
         self.local_vt(t.vt().unwrap_or(I32))
+    }
+    /// A variable for an address of any kind.
+    fn ptr(&mut self) -> u32 {
+        self.local(&Ty::Str)
     }
     fn local_vt(&mut self, vt: u8) -> u32 {
         self.locals.push(vt);
+        self.roots.push(None);
         self.nparams + self.locals.len() as u32 - 1
+    }
+    /// After setting a variable: update its copies in memory.
+    fn stored(&mut self, l: u32) {
+        let root = if l >= self.nparams { self.roots[(l - self.nparams) as usize] } else { None };
+        if let Some(slot) = root {
+            self.get(self.frame);
+            self.get(l);
+            self.i64_store(8 * slot);
+        }
+        if let Some((addr, t)) = self.mirror.get(&l).cloned() {
+            self.i32c(addr as i32);
+            self.get(l);
+            self.store_slot(&t, 0);
+        }
+    }
+    fn global_get(&mut self, g: u8) {
+        self.ops(&[0x23, g]);
+    }
+    fn global_set(&mut self, g: u8) {
+        self.ops(&[0x24, g]);
     }
     fn get(&mut self, l: u32) {
         self.op(0x20);
@@ -489,10 +805,12 @@ impl<'a, 'p> Fb<'a, 'p> {
     fn set(&mut self, l: u32) {
         self.op(0x21);
         uleb(&mut self.code, l as u64);
+        self.stored(l);
     }
     fn tee(&mut self, l: u32) {
         self.op(0x22);
         uleb(&mut self.code, l as u64);
+        self.stored(l);
     }
     fn i64c(&mut self, v: i64) {
         self.op(0x42);
@@ -511,7 +829,20 @@ impl<'a, 'p> Fb<'a, 'p> {
         uleb(&mut self.code, f as u64);
     }
     fn host(&mut self, n: &str) {
-        self.call(import(n));
+        let i = import(n);
+        self.allocs |= n == "map_put" || (IMPORTS[i as usize].2 == Some(I64) && !matches!(n, "str_len" | "str_to_int" | "pow_int" | "map_val" | "map_get"));
+        self.call(i);
+    }
+    /// Start a loop body; give the result to `loop_end`.
+    fn loop_start(&mut self) -> bool {
+        std::mem::replace(&mut self.allocs, false)
+    }
+    /// End of a loop's body: a safe point, if the body can allocate.
+    fn loop_end(&mut self, before: bool) {
+        if self.allocs {
+            self.ops(&SAFE_POINT);
+        }
+        self.allocs |= before;
     }
     fn begin(&mut self, kind: u8, t: &Ty) {
         self.begin_vt(kind, t.vt().unwrap_or(0x40));
@@ -571,12 +902,25 @@ impl<'a, 'p> Fb<'a, 'p> {
             }
             _ => self.mem(0x29, offset),
         }
-        if matches!(t, Ty::List(_)) {
-            // a list now reachable from two places: changing it must copy it first
-            let l = self.local(t);
+        self.loaded(t);
+    }
+    /// [value just read from memory]: a list or map now reachable from two places, so changing
+    /// it must copy it first.
+    fn loaded(&mut self, t: &Ty) {
+        if t.is_container() {
+            let l = self.temp(t);
             self.tee(l);
             self.mark_shared();
             self.get(l);
+        }
+    }
+    /// [i64 bits, as the host gives them] -> the value of type t
+    fn from_bits(&mut self, t: &Ty) {
+        match t {
+            Ty::Float => self.op(0xbf),
+            Ty::Bool => self.op(0xa7),
+            Ty::None | Ty::Never => self.drop_(),
+            _ => self.loaded(t),
         }
     }
     /// [i32 address, value of type t] -> stores it in the slot at offset
@@ -597,8 +941,36 @@ impl<'a, 'p> Fb<'a, 'p> {
     /// [list i64] -> sets its shared flag
     fn mark_shared(&mut self) {
         self.addr();
-        self.i64c(1);
-        self.i64_store(LIST_SHARED);
+        self.i32c(1);
+        self.i32_store(LIST_SHARED);
+    }
+    fn i32_store(&mut self, offset: u32) {
+        self.ops(&[0x36, 0x02]);
+        uleb(&mut self.code, offset as u64);
+    }
+    /// Before changing the list or map in variable l: copy it if anything else can see it.
+    fn unshare(&mut self, l: u32, t: &Ty) {
+        self.get(l);
+        self.addr();
+        self.ops(&[0x28, 0x02, LIST_SHARED as u8]);
+        self.begin(0x04, &Ty::None);
+        if let Ty::List(item) = t {
+            let zero = self.zero();
+            let n = self.len_local(l);
+            let copy = self.list_slice(l, zero, n, item);
+            self.get(copy);
+        } else {
+            self.get(l);
+            self.host("map_copy");
+        }
+        self.set(l);
+        self.end();
+    }
+    fn zero(&mut self) -> u32 {
+        let z = self.temp(&Ty::Int);
+        self.i64c(0);
+        self.set(z);
+        z
     }
     /// [value of type t] -> its 64 bits (i64), for the host
     fn to_bits(&mut self, t: &Ty) {
@@ -609,14 +981,16 @@ impl<'a, 'p> Fb<'a, 'p> {
             _ => {}
         }
     }
-    /// [i32 bytes] -> i64 address of fresh memory
-    fn alloc_dyn(&mut self) {
+    /// [i32 bytes] -> i64 address of a new block (its contents are garbage)
+    fn alloc_dyn(&mut self, kind: i32) {
+        self.i32c(kind);
         self.call(ALLOC);
         self.op(0xad);
+        self.allocs = true;
     }
     fn alloc(&mut self, bytes: u32) {
         self.i32c(bytes as i32);
-        self.alloc_dyn();
+        self.alloc_dyn(SCAN);
     }
     fn lookup(&self, n: &str) -> Option<(u32, Ty, bool)> {
         self.scopes.iter().rev().find_map(|s| s.get(n).cloned())
@@ -675,23 +1049,34 @@ impl<'a, 'p> Fb<'a, 'p> {
                 return Ok(t.clone());
             }
         }
-        let saved_code = std::mem::take(&mut self.code);
-        let saved_locals = self.locals.len();
-        let saved_errors = self.cx.errors.len();
-        let (saved_scopes, saved_depth) = (self.scopes.clone(), self.depth);
-        let r = self.gen(e, None);
-        self.code = saved_code;
-        self.locals.truncate(saved_locals);
-        if r.is_ok() {
-            self.cx.errors.truncate(saved_errors);
-        }
-        self.scopes = saved_scopes;
-        self.depth = saved_depth;
+        let r = self.dry_run(|fb| fb.gen(e, None));
         if let Ok(t) = &r {
             if self.in_lambda == 0 {
                 self.memo.insert(key, t.clone());
             }
         }
+        r
+    }
+
+    /// Compile something only to see what type it gives; nothing it wrote is kept.
+    fn dry_run(&mut self, f: impl FnOnce(&mut Self) -> R<Ty>) -> R<Ty> {
+        let code = std::mem::take(&mut self.code);
+        let (locals, slots, errors) = (self.locals.len(), self.slots, self.cx.errors.len());
+        let (scopes, depth, allocs, hoisted) = (self.scopes.clone(), self.depth, self.allocs, self.hoisted.clone());
+        self.scratch += 1;
+        let r = f(self);
+        self.scratch -= 1;
+        self.code = code;
+        self.locals.truncate(locals);
+        self.roots.truncate(locals);
+        self.slots = slots;
+        if r.is_ok() {
+            self.cx.errors.truncate(errors);
+        }
+        self.scopes = scopes;
+        self.depth = depth;
+        self.allocs = allocs;
+        self.hoisted = hoisted;
         r
     }
 
@@ -711,11 +1096,12 @@ impl<'a, 'p> Fb<'a, 'p> {
             (Ty::Opt(a), Ty::Opt(b)) if same_repr(a, b) => {}
             (_, Ty::Opt(inner)) if !matches!(from, Ty::Opt(_)) => {
                 self.coerce(from, inner, e)?;
-                let v = self.local(inner);
+                let v = self.temp(inner);
                 self.set(v);
                 self.boxed(v, inner);
             }
             (Ty::List(a), Ty::List(b)) if same_repr(a, b) => {}
+            (Ty::Map(a, b), Ty::Map(c, d)) if same_repr(a, c) && same_repr(b, d) => {}
             (Ty::Tuple(a), Ty::Tuple(b)) if a.len() == b.len() && a.iter().zip(b).all(|(x, y)| same_repr(x, y)) => {}
             (Ty::Res(a, b), Ty::Res(c, d)) if same_repr(a, c) && same_repr(b, d) => {}
             (_, Ty::Res(ok, err)) if !matches!(from, Ty::Res(..)) => {
@@ -729,12 +1115,12 @@ impl<'a, 'p> Fb<'a, 'p> {
                 };
                 let t = (**t).clone();
                 self.coerce(from, &t, e)?;
-                let v = self.local(&t);
+                let v = self.temp(&t);
                 if t.has_value() {
                     self.set(v);
                 }
                 self.alloc(16);
-                let p = self.local(&Ty::Int);
+                let p = self.temp(&Ty::Int);
                 self.tee(p);
                 self.addr();
                 self.i64c(tag);
@@ -747,6 +1133,82 @@ impl<'a, 'p> Fb<'a, 'p> {
                 self.store_slot(&t, 8);
                 self.get(p);
             }
+            // the parts need converting ([int] where a [float] is expected): a new value
+            (Ty::List(a), Ty::List(b)) => {
+                let v = self.local(from);
+                self.set(v);
+                let n = self.len_local(v);
+                let out = self.new_list_local(n, b);
+                self.each(v, a, &mut |fb, x, i| {
+                    fb.get(x);
+                    fb.coerce(a, b, e)?;
+                    fb.list_set(out, i, b);
+                    Ok(())
+                })?;
+                self.get(out);
+            }
+            (Ty::Tuple(a), Ty::Tuple(b)) if a.len() == b.len() => {
+                let v = self.local(from);
+                self.set(v);
+                let mut parts = vec![];
+                for (i, (f, t)) in a.iter().zip(b).enumerate() {
+                    self.get(v);
+                    self.addr();
+                    self.load_slot(f, 8 * i as u32);
+                    self.coerce(f, t, e)?;
+                    let y = self.local(t);
+                    self.set(y);
+                    parts.push((y, t.clone()));
+                }
+                self.new_obj(None, &parts);
+            }
+            (Ty::Opt(a), Ty::Opt(b)) => {
+                let v = self.local(from);
+                self.tee(v);
+                self.op(0x50);
+                self.begin(0x04, to);
+                self.i64c(0);
+                self.else_();
+                self.get(v);
+                self.addr();
+                self.load_slot(a, 0);
+                self.coerce(a, b, e)?;
+                let y = self.temp(b);
+                self.set(y);
+                self.boxed(y, b);
+                self.end();
+            }
+            (Ty::Res(a, b), Ty::Res(c, d)) => {
+                let v = self.local(from);
+                self.tee(v);
+                self.addr();
+                self.i64_load(0);
+                self.op(0x50);
+                self.begin(0x04, to);
+                for (tag, from, to) in [(0, a, c), (1, b, d)] {
+                    if tag == 1 {
+                        self.else_();
+                    }
+                    self.get(v);
+                    if !same_repr(from, to) {
+                        self.addr();
+                        self.load_slot(from, 8);
+                        self.coerce(from, to, e)?;
+                        let y = self.temp(to);
+                        self.set(y);
+                        self.new_obj(Some(tag), &[(y, (**to).clone())]);
+                    }
+                }
+                self.end();
+            }
+            (Ty::Map(a, b), Ty::Map(c, d)) => {
+                let pairs = |k: &Ty, x: &Ty| Ty::list(Ty::Tuple(vec![k.clone(), x.clone()]));
+                self.host("map_items");
+                self.coerce(&pairs(a, b), &pairs(c, d), e)?;
+                let kd = self.cx.desc(c);
+                self.i32c(kd as i32);
+                self.host("to_map");
+            }
             _ => return self.cx.unsupported(e.line, e.col, &format!("a {} here where a {} is expected", from.show(), to.show())),
         }
         Ok(())
@@ -755,7 +1217,7 @@ impl<'a, 'p> Fb<'a, 'p> {
     /// A one-slot box holding local v: an optional's value.
     fn boxed(&mut self, v: u32, t: &Ty) {
         self.alloc(8);
-        let p = self.local(&Ty::Int);
+        let p = self.temp(&Ty::Int);
         self.tee(p);
         self.addr();
         self.get(v);
@@ -788,6 +1250,24 @@ impl<'a, 'p> Fb<'a, 'p> {
         Ok((l, t))
     }
 
+    /// Compile two values, leaving both on the stack.
+    fn pair(&mut self, l: &Expr, lt: &Ty, r: &Expr, rt: &Ty) -> R<()> {
+        self.gen_as(l, lt)?;
+        if lt.is_ptr() && !matches!(r.k, E::Lit(_) | E::Name(_)) {
+            // r may reach a safe point: keep l in a variable meanwhile
+            let a = self.local(lt);
+            self.set(a);
+            self.gen_as(r, rt)?;
+            let b = self.temp(rt);
+            self.set(b);
+            self.get(a);
+            self.get(b);
+            return Ok(());
+        }
+        self.gen_as(r, rt)?;
+        Ok(())
+    }
+
     // ----- expressions -----
 
     fn gen(&mut self, e: &Expr, want: Option<&Ty>) -> R<Ty> {
@@ -815,8 +1295,10 @@ impl<'a, 'p> Fb<'a, 'p> {
             }
             E::Lit(Lit::None) => Ok(Ty::None),
             E::Str(parts) => {
-                self.i64c(0);
+                // every piece first, then join them
+                let mut pieces = vec![];
                 for part in parts {
+                    let l = self.local(&Ty::Str);
                     match part {
                         StrPart::Text(t) => {
                             let v = self.cx.string(t);
@@ -827,27 +1309,85 @@ impl<'a, 'p> Fb<'a, 'p> {
                             self.to_str(&t, false)?;
                         }
                     }
-                    self.host("str_concat");
+                    self.set(l);
+                    pieces.push(l);
+                }
+                self.i64c(0);
+                for (i, l) in pieces.into_iter().enumerate() {
+                    self.get(l);
+                    if i == 0 {
+                        self.op(0x84); // "" + the first piece
+                    } else {
+                        self.host("str_concat");
+                    }
                 }
                 Ok(Ty::Str)
             }
             E::Name(n) => {
                 if let Some((l, t, _)) = self.lookup(n) {
                     self.get(l);
-                    if matches!(t, Ty::List(_)) {
+                    if t.is_container() {
                         // another name can see this list now: changing it must copy it first
                         self.get(l);
                         self.mark_shared();
                     }
                     return Ok(t);
                 }
+                if let Some((addr, t, _)) = self.cx.globals.get(&(self.cx.mid, n.clone())).cloned() {
+                    // a top-level variable, from inside a function
+                    let Some(t) = t else { return self.cx.unsupported(e.line, e.col, &format!("the top-level variable '{}' here", n)) };
+                    self.i32c(addr as i32);
+                    self.load_slot(&t, 0);
+                    return Ok(t);
+                }
                 if let Some((ti, v)) = self.cx.ctor(n) {
                     if self.cx.fields(&ti, &v).is_some_and(|f| f.is_empty()) {
                         return self.construct(&ti, &v, &[], &[], e);
                     }
+                    return self.cx.unsupported(e.line, e.col, "using a constructor as a value");
+                }
+                if let Some(sig) = self.cx.user_fn(n) {
+                    return self.fn_value(&sig, e);
                 }
                 self.cx.unsupported(e.line, e.col, &format!("the name '{}' here", n))
             }
+            E::Map(pairs) => {
+                let (kt, vt) = match want {
+                    Some(Ty::Map(k, v)) if **k != Ty::Never && **v != Ty::Never => ((**k).clone(), (**v).clone()),
+                    _ => {
+                        let (mut kt, mut vt) = (Ty::Never, Ty::Never);
+                        for (k, v) in pairs {
+                            let (a, b) = (self.type_of(k)?, self.type_of(v)?);
+                            kt = join(&kt, &a);
+                            vt = join(&vt, &b);
+                        }
+                        (kt, vt)
+                    }
+                };
+                self.host("map_new");
+                let m = self.ptr();
+                self.set(m);
+                for (k, v) in pairs {
+                    let (k, _) = self.gen_local(k, Some(&kt))?;
+                    let (v, _) = self.gen_local(v, Some(&vt))?;
+                    self.map_put(m, k, &kt, v, &vt);
+                }
+                self.get(m);
+                Ok(Ty::Map(Box::new(kt), Box::new(vt)))
+            }
+            E::Lambda(params, body) => match want {
+                Some(Ty::Fn(ps, ret)) => {
+                    let (ps, ret) = (ps.clone(), (**ret).clone());
+                    self.make_lambda(params, body, &ps, &ret, e)
+                }
+                _ => {
+                    let mut err = JabrError::new("the WebAssembly backend needs the parameter types of this lambda", e.line, e.col, "E0801")
+                        .with_fix(Some("use it in a pipeline, pass it to a function, or give it a type: `let f: int -> int = x -> x * 2`".into()));
+                    err.file = Some(self.cx.file());
+                    self.cx.errors.push(err);
+                    Err(())
+                }
+            },
             E::List(items) => self.gen_list(items, want),
             E::Tuple(items) => {
                 let wants: Vec<Option<Ty>> = match want {
@@ -942,7 +1482,8 @@ impl<'a, 'p> Fb<'a, 'p> {
                         (t, r)
                     }
                     None => {
-                        let mut t = self.type_of(value)?;
+                        let is_lambda = matches!(value.k, E::Lambda(..));
+                        let mut t = if is_lambda { Ty::Never } else { self.type_of(value)? };
                         if has_unknown(&t) {
                             // `var xs = []`: the type checker worked out what it will hold
                             if let Some(text) = self.cx.p.inferred.get(&(self.cx.mid, e.line, e.col)).cloned() {
@@ -954,7 +1495,7 @@ impl<'a, 'p> Fb<'a, 'p> {
                         if t.has_value() {
                             self.gen_as(value, &t)?;
                         } else {
-                            self.gen(value, None)?;
+                            t = self.gen(value, None)?;
                         }
                         (t, vec![])
                     }
@@ -968,28 +1509,40 @@ impl<'a, 'p> Fb<'a, 'p> {
                 let l = self.local(&t);
                 self.set(l);
                 if !refines.is_empty() {
-                    let what = match &pat.k {
-                        P::Bind(n) => format!("'{}'", n),
-                        _ => "value".into(),
-                    };
-                    self.check_refines(&refines, l, &t, &what, value.line, value.col)?;
+                    self.check_refines(&refines, l, &t, &format!("let {}", lower::let_name(pat)), e.line, e.col)?;
                 }
                 self.bind_pat(pat, l, &t, *mutable)?;
+                if self.top && self.scopes.len() == 2 {
+                    // module level: functions may use these
+                    for n in pat_binds(pat) {
+                        let key = (self.cx.mid, n.clone());
+                        if let (Some((addr, _, m)), Some((l, t, _))) = (self.cx.globals.get(&key).cloned(), self.lookup(&n)) {
+                            self.cx.globals.insert(key, (addr, Some(t.clone()), m));
+                            self.mirror.insert(l, (addr, t));
+                            self.get(l);
+                            self.set(l);
+                        }
+                    }
+                }
                 Ok(Ty::None)
             }
             E::Assign(target, op, value) => self.assign(e, target, op, value),
             E::While(c, body) => {
+                let hoisted = self.hoist(&[c, body], &[]);
                 self.begin(0x02, &Ty::None);
                 self.begin(0x03, &Ty::None);
+                let before = self.loop_start();
                 self.gen_as(c, &Ty::Bool)?;
                 self.op(0x45);
                 self.br_if(1);
                 self.scopes.push(HashMap::new());
                 self.gen_as(body, &Ty::None)?;
                 self.scopes.pop();
+                self.loop_end(before);
                 self.br(0);
                 self.end();
                 self.end();
+                self.unhoist(hoisted);
                 Ok(Ty::None)
             }
             E::For(pat, iter, body) => self.gen_for(pat, iter, body),
@@ -1017,8 +1570,21 @@ impl<'a, 'p> Fb<'a, 'p> {
                     E::Name(n) => (n.clone(), vec![]),
                     // `s.split(",")` is split(s, ",")
                     E::Attr(obj, AttrName::Field(n)) => (n.clone(), vec![obj.as_ref()]),
-                    _ => return self.cx.unsupported(e.line, e.col, "this kind of call"),
+                    _ => {
+                        // calling a function value: fs[0](x), make_adder(1)(2)
+                        let Ty::Fn(ps, ret) = self.type_of(f)? else { return self.cx.unsupported(e.line, e.col, "this kind of call") };
+                        let (fl, _) = self.gen_local(f, None)?;
+                        return self.call_closure(fl, &ps, &ret, &args.iter().collect::<Vec<_>>(), e);
+                    }
                 };
+                if let (E::Attr(obj, _), true) = (&f.k, srcs.len() == 1) {
+                    // a record field holding a function: op.run(x)
+                    let ot = self.type_of(obj)?;
+                    if let Some((_, Ty::Fn(ps, ret))) = self.field(&ot, &n) {
+                        let (fl, _) = self.gen_local(f, None)?;
+                        return self.call_closure(fl, &ps, &ret, &args.iter().collect::<Vec<_>>(), e);
+                    }
+                }
                 srcs.extend(args.iter());
                 self.call_named(&n, &srcs, kwargs, want, e)
             }
@@ -1030,18 +1596,11 @@ impl<'a, 'p> Fb<'a, 'p> {
             }
             E::Attr(obj, AttrName::Field(n)) => {
                 let ot = self.type_of(obj)?;
-                if let Ty::Named(ti) = &ot {
-                    if ot.is_record() {
-                        if let Some(fields) = self.cx.fields(ti, &ti.name) {
-                            if let Some(i) = fields.iter().position(|(f, _, _)| f == n) {
-                                let ft = fields[i].1.clone();
-                                self.gen(obj, None)?;
-                                self.addr();
-                                self.load_slot(&ft, 8 * i as u32);
-                                return Ok(ft);
-                            }
-                        }
-                    }
+                if let Some((offset, ft)) = self.field(&ot, n) {
+                    self.gen(obj, None)?;
+                    self.addr();
+                    self.load_slot(&ft, offset);
+                    return Ok(ft);
                 }
                 // `x.f` is f(x)
                 let n = n.clone();
@@ -1061,6 +1620,25 @@ impl<'a, 'p> Fb<'a, 'p> {
             E::Match(subject, arms) => self.gen_match(e, subject, arms, want),
             E::Try(x) => self.gen_try(e, x),
             _ => self.cx.unsupported(e.line, e.col, kind(e)),
+        }
+    }
+
+    /// Where field `n` of a value of type t is, and its type. A sum type has the field if every
+    /// variant has it, at the same place.
+    fn field(&self, t: &Ty, n: &str) -> Option<(u32, Ty)> {
+        let Ty::Named(ti) = t else { return None };
+        let at = |variant: &str, base: u32| {
+            let fields = self.cx.fields(ti, variant)?;
+            let i = fields.iter().position(|(f, _, _)| f == n)?;
+            Some((base + 8 * i as u32, fields[i].1.clone()))
+        };
+        match &ti.kind {
+            TiKind::Record(_) => at(&ti.name, 0),
+            TiKind::Sum(vs) => {
+                let first = at(&vs.first()?.0, 8)?;
+                vs.iter().all(|(v, _)| at(v, 8).as_ref() == Some(&first)).then_some(first)
+            }
+            TiKind::Alias(..) => None,
         }
     }
 
@@ -1090,7 +1668,7 @@ impl<'a, 'p> Fb<'a, 'p> {
     fn new_obj(&mut self, tag: Option<i64>, vals: &[(u32, Ty)]) {
         let base = if tag.is_some() { 8 } else { 0 };
         self.alloc((base + 8 * vals.len()).max(8) as u32);
-        let p = self.local(&Ty::Int);
+        let p = self.temp(&Ty::Int);
         self.set(p);
         if let Some(tag) = tag {
             self.get(p);
@@ -1101,7 +1679,9 @@ impl<'a, 'p> Fb<'a, 'p> {
         for (i, (l, t)) in vals.iter().enumerate() {
             self.get(p);
             self.addr();
-            self.get(*l);
+            if t.has_value() {
+                self.get(*l);
+            }
             self.store_slot(t, (base + 8 * i) as u32);
         }
         self.get(p);
@@ -1112,7 +1692,7 @@ impl<'a, 'p> Fb<'a, 'p> {
             Some(Ty::List(t)) if **t != Ty::Never => (**t).clone(),
             _ => {
                 let mut t = Ty::Never;
-                for x in items {
+                for x in lower::typed(items) {
                     let xt = self.type_of(x)?;
                     t = join(&t, &xt);
                 }
@@ -1125,51 +1705,69 @@ impl<'a, 'p> Fb<'a, 'p> {
                 vals.push(self.gen_local(x, Some(&item))?.0);
             }
         }
-        self.new_list_const(items.len() as u32);
-        let p = self.local(&Ty::Int);
+        let n = self.temp(&Ty::Int);
+        self.i64c(items.len() as i64);
+        self.set(n);
+        self.new_list(n, &item);
+        let p = self.temp(&Ty::Int);
         self.set(p);
         for (i, l) in vals.iter().enumerate() {
             self.get(p);
             self.addr();
             self.get(*l);
-            self.store_slot(&item, LIST_ITEMS + 8 * i as u32);
+            self.store_item(&item, i as u32 * item.width() as u32);
         }
         self.get(p);
         Ok(Ty::list(item))
     }
 
-    /// A new list of n items (the items left to fill in); leaves its address.
-    fn new_list_const(&mut self, n: u32) {
-        self.alloc(LIST_ITEMS + 8 * n);
-        let p = self.local(&Ty::Int);
+    /// A new list with room for (and length) the i64 in local `n`; leaves its address.
+    fn new_list(&mut self, n: u32, item: &Ty) {
+        self.get(n);
+        self.addr();
+        self.scale(item);
+        self.i32c(LIST_ITEMS as i32);
+        self.op(0x6a);
+        self.alloc_dyn(if item.is_ptr() { SCAN } else { ATOMIC });
+        let p = self.temp(&Ty::Int);
         self.tee(p);
         self.addr();
-        self.i64c(n as i64);
+        self.get(n);
         self.i64_store(LIST_LEN);
+        self.get(p);
+        self.addr();
+        // shared: no; capacity: n, and the item width (LIST_INFO, the upper half)
+        self.get(n);
+        self.i64c(33);
+        self.op(0x86);
+        self.i64c(((item.width() == 1) as i64) << 32);
+        self.op(0x84);
+        self.i64_store(LIST_SHARED);
         self.get(p);
     }
 
-    /// A new list with room for (and length) the i64 in local `n`; leaves its address.
-    fn new_list(&mut self, n: u32) {
-        self.get(n);
-        self.addr();
-        self.i32c(8);
-        self.op(0x6c);
-        self.i32c(LIST_ITEMS as i32);
-        self.op(0x6a);
-        self.alloc_dyn();
-        let p = self.local(&Ty::Int);
-        self.tee(p);
-        self.addr();
-        self.get(n);
-        self.i64_store(LIST_LEN);
-        self.get(p);
+    /// [i32 count] -> [i32 bytes] for list items
+    fn scale(&mut self, item: &Ty) {
+        if item.width() != 1 {
+            self.i32c(3);
+            self.op(0x74);
+        }
+    }
+
+    /// [i32 address, value] -> stores a list item `offset` bytes into the items
+    fn store_item(&mut self, item: &Ty, offset: u32) {
+        if *item == Ty::Bool {
+            self.ops(&[0x3a, 0x00]);
+            uleb(&mut self.code, (LIST_ITEMS + offset) as u64);
+        } else {
+            self.store_slot(item, LIST_ITEMS + offset);
+        }
     }
 
     /// A new list as long as `n`, in a new local.
-    fn new_list_local(&mut self, n: u32) -> u32 {
-        self.new_list(n);
-        let out = self.local(&Ty::Int);
+    fn new_list_local(&mut self, n: u32, item: &Ty) -> u32 {
+        self.new_list(n, item);
+        let out = self.ptr();
         self.set(out);
         out
     }
@@ -1189,32 +1787,35 @@ impl<'a, 'p> Fb<'a, 'p> {
 
     /// [] -> item i (local, i64) of list (local)
     fn list_get(&mut self, list: u32, i: u32, item: &Ty) {
-        self.item_addr(list, i);
-        self.load_slot(item, LIST_ITEMS);
+        self.item_addr(list, i, item);
+        if *item == Ty::Bool {
+            self.ops(&[0x2d, 0x00, LIST_ITEMS as u8]);
+        } else {
+            self.load_slot(item, LIST_ITEMS);
+        }
     }
 
-    /// [] -> the i32 address of item i's slot, minus LIST_ITEMS
-    fn item_addr(&mut self, list: u32, i: u32) {
+    /// [] -> the i32 address of item i, minus LIST_ITEMS
+    fn item_addr(&mut self, list: u32, i: u32, item: &Ty) {
         self.get(list);
         self.addr();
         self.get(i);
         self.addr();
-        self.i32c(8);
-        self.op(0x6c);
+        self.scale(item);
         self.op(0x6a);
     }
 
     /// [value] -> stores it as item i of list
     fn list_set(&mut self, list: u32, i: u32, item: &Ty) {
-        let v = self.local(item);
+        let v = self.temp(item);
         if item.has_value() {
             self.set(v);
         }
-        self.item_addr(list, i);
+        self.item_addr(list, i, item);
         if item.has_value() {
             self.get(v);
         }
-        self.store_slot(item, LIST_ITEMS);
+        self.store_item(item, 0);
     }
 
     /// Set the length of a list (after filling fewer items than it has room for).
@@ -1228,22 +1829,24 @@ impl<'a, 'p> Fb<'a, 'p> {
     /// Loop over list's items: `body(self, item local, index local)`. Inside the body, `br 1`
     /// leaves the loop.
     fn each(&mut self, list: u32, item: &Ty, body: &mut dyn FnMut(&mut Self, u32, u32) -> R<()>) -> R<()> {
-        let (i, n) = (self.local(&Ty::Int), self.len_local(list));
+        let (i, n) = (self.temp(&Ty::Int), self.len_local(list));
         self.i64c(0);
         self.set(i);
         self.begin(0x02, &Ty::None);
         self.begin(0x03, &Ty::None);
+        let before = self.loop_start();
         self.get(i);
         self.get(n);
         self.op(0x59);
         self.br_if(1);
-        let x = self.local(item);
+        let x = self.temp(item); // (still in the list)
         if item.has_value() {
             self.list_get(list, i, item);
             self.set(x);
         }
         body(self, x, i)?;
         self.incr(i);
+        self.loop_end(before);
         self.br(0);
         self.end();
         self.end();
@@ -1251,40 +1854,96 @@ impl<'a, 'p> Fb<'a, 'p> {
     }
 
     /// Copy items [from, to) of a list (locals, i64) into a new list.
-    fn list_slice(&mut self, list: u32, from: u32, to: u32) -> u32 {
-        let n = self.local(&Ty::Int);
+    fn list_slice(&mut self, list: u32, from: u32, to: u32, item: &Ty) -> u32 {
+        let n = self.temp(&Ty::Int);
         self.get(to);
         self.get(from);
         self.op(0x7d);
         self.set(n);
-        let out = self.new_list_local(n);
-        // memory.copy(out + 16, list + 16 + 8 * from, 8 * n)
+        let out = self.new_list_local(n, item);
+        // memory.copy(out + 16, list + 16 + width * from, width * n)
         self.get(out);
         self.addr();
         self.i32c(LIST_ITEMS as i32);
         self.op(0x6a);
-        self.item_addr(list, from);
+        self.item_addr(list, from, item);
         self.i32c(LIST_ITEMS as i32);
         self.op(0x6a);
         self.get(n);
         self.addr();
-        self.i32c(8);
-        self.op(0x6c);
+        self.scale(item);
         self.memcopy();
         out
     }
 
+    /// Before a loop: lists its code only indexes (or asks the length of) are copied once here
+    /// if they'd be changed and something else can see them, and their length is read once.
+    fn hoist(&mut self, parts: &[&Expr], shadowed: &[String]) -> Vec<u32> {
+        let mut names: Vec<String> = vec![];
+        for p in parts {
+            p.walk(&mut |n: &Expr| {
+                if let E::Index(o, _) = &n.k {
+                    if let E::Name(x) = &o.k {
+                        if !names.contains(x) && !shadowed.contains(x) {
+                            names.push(x.clone());
+                        }
+                    }
+                }
+            });
+        }
+        let mut done = vec![];
+        for x in names {
+            let Some((l, t @ Ty::List(_), _)) = self.lookup(&x) else { continue };
+            // (a function the loop calls could read a mirrored one)
+            if self.hoisted.contains_key(&l) || self.mirror.contains_key(&l) {
+                continue;
+            }
+            let mut writes = false;
+            if !parts.iter().all(|p| indexed_only(p, &x, &mut writes)) {
+                continue;
+            }
+            if writes {
+                self.unshare(l, &t);
+            }
+            let n = self.len_local(l);
+            self.hoisted.insert(l, n);
+            done.push(l);
+        }
+        done
+    }
+
+    fn unhoist(&mut self, lists: Vec<u32>) {
+        for l in lists {
+            self.hoisted.remove(&l);
+        }
+    }
+
     /// A list index (local, i64) checked against the length, negative ones counting from the end.
     fn checked_index(&mut self, list: u32, idx: u32, at: &Expr, read: bool) -> u32 {
-        let (n, i) = (self.len_local(list), self.local(&Ty::Int));
-        self.norm_index(idx, n, i);
-        // unsigned: a still-negative index is out of range too
-        self.get(i);
+        let n = match self.hoisted.get(&list) {
+            Some(n) => *n,
+            None => self.len_local(list),
+        };
+        let i = self.temp(&Ty::Int);
+        self.get(idx);
+        self.tee(i);
+        self.get(n);
+        self.op(0x5a); // unsigned: a negative index is a big one
+        self.begin(0x04, &Ty::None);
+        self.get(idx);
+        self.get(n);
+        self.op(0x7c);
+        self.tee(i);
         self.get(n);
         self.op(0x5a);
+        self.get(idx);
+        self.i64c(0);
+        self.op(0x59);
+        self.op(0x72);
         let fix = read.then(|| "use get(xs, i), which returns none when the index is out of range".to_string());
         let msg = self.cx.msg(at.line, at.col, "E0708", "index \u{1} is out of range (length \u{1})", fix);
         self.fail_if_values(msg, &[(idx, Ty::Int), (n, Ty::Int)]);
+        self.end();
         i
     }
 
@@ -1299,6 +1958,43 @@ impl<'a, 'p> Fb<'a, 'p> {
         self.op(0x53);
         self.op(0x1b);
         self.set(i);
+    }
+
+    // ----- maps -----
+
+    /// map[k] = v, in place (all in locals)
+    fn map_put(&mut self, m: u32, k: u32, kt: &Ty, v: u32, vt: &Ty) {
+        self.get(m);
+        self.get(k);
+        self.to_bits(kt);
+        self.get(v);
+        self.to_bits(vt);
+        let d = self.cx.desc(kt);
+        self.i32c(d as i32);
+        self.host("map_put");
+    }
+
+    /// [] -> the value for key k (a local), or the error that it's missing
+    fn map_get(&mut self, m: u32, k: u32, kt: &Ty, vt: &Ty, at: &Expr) {
+        self.get(m);
+        self.get(k);
+        self.to_bits(kt);
+        let d = self.cx.desc(kt);
+        self.i32c(d as i32);
+        let msg = self.cx.msg(at.line, at.col, "E0708", "key \u{1} is not in the map", Some("use get(m, key), which returns none for a missing key".into()));
+        self.i64c(msg);
+        self.host("map_get");
+        self.from_bits(vt);
+    }
+
+    /// [] -> i32: the position of key k, or -1
+    fn map_find(&mut self, m: u32, k: u32, kt: &Ty) {
+        self.get(m);
+        self.get(k);
+        self.to_bits(kt);
+        let d = self.cx.desc(kt);
+        self.i32c(d as i32);
+        self.host("map_find");
     }
 
     fn gen_index(&mut self, e: &Expr, obj: &Expr, idx: &Expr) -> R<Ty> {
@@ -1319,9 +2015,18 @@ impl<'a, 'p> Fb<'a, 'p> {
                 self.list_get(l, i, &item);
                 Ok(item)
             }
+            Ty::Map(kt, vt) => {
+                let (kt, vt) = ((**kt).clone(), (**vt).clone());
+                let m = match &obj.k {
+                    E::Name(n) if self.lookup(n).is_some() => self.lookup(n).unwrap().0,
+                    _ => self.gen_local(obj, None)?.0,
+                };
+                let (k, _) = self.gen_local(idx, Some(&kt))?;
+                self.map_get(m, k, &kt, &vt, e);
+                Ok(vt)
+            }
             Ty::Str => {
-                self.gen(obj, None)?;
-                self.gen_as(idx, &Ty::Int)?;
+                self.pair(obj, &Ty::Str, idx, &Ty::Int)?;
                 let msg = self.cx.msg(e.line, e.col, "E0708", "index \u{1} is out of range (length \u{1})", Some("use get(xs, i), which returns none when the index is out of range".into()));
                 self.i64c(msg);
                 self.host("str_at");
@@ -1352,16 +2057,22 @@ impl<'a, 'p> Fb<'a, 'p> {
     }
 
     fn assign(&mut self, e: &Expr, target: &Expr, op: &str, value: &Expr) -> R<Ty> {
-        // `x += v` is `x = x + v` (kept for the whole compile: the type memo keys on addresses)
-        let value: &Expr = if op == "=" {
-            value
-        } else {
-            Box::leak(Box::new(Expr::new(E::Binary(op[..op.len() - 1].to_string(), Box::new(target.clone()), Box::new(value.clone())), e.line, e.col)))
+        // `x += v` is `x = x + v`
+        let plain = op == "=";
+        let combined = |cx: &mut Cx, cur: &Expr| -> Rc<Expr> {
+            cx.keep(Expr::new(E::Binary(op[..op.len() - 1].to_string(), Box::new(cur.clone()), Box::new(value.clone())), e.line, e.col))
         };
+        let whole = if plain { self.cx.keep(value.clone()) } else { combined(self.cx, target) };
         match &target.k {
             E::Name(n) => {
                 let Some((l, t, _)) = self.lookup(n) else { return self.cx.unsupported(target.line, target.col, "this name") };
-                self.gen_as(value, &t)?;
+                if let (Ty::List(item), Some(new)) = (&t, lower::appended(n, op, value)) {
+                    if item.has_value() {
+                        self.append(l, &t, item, new)?;
+                        return Ok(Ty::None);
+                    }
+                }
+                self.gen_as(&whole, &t)?;
                 self.set(l);
                 Ok(Ty::None)
             }
@@ -1376,13 +2087,12 @@ impl<'a, 'p> Fb<'a, 'p> {
                 let Some(fields) = fields else { return self.cx.unsupported(target.line, target.col, "assigning into this value") };
                 let Some(i) = fields.iter().position(|(x, _, _)| x == f) else { return self.cx.unsupported(target.line, target.col, "this field") };
                 let (ft, refines) = (fields[i].1.clone(), fields[i].2.clone());
-                let (v, _) = self.gen_local(value, Some(&ft))?;
+                let (v, _) = self.gen_local(&whole, Some(&ft))?;
                 self.check_refines(&refines, v, &ft, &format!("field '{}'", f), e.line, e.col)?;
                 // records are values: change a copy
                 let size = (8 * fields.len()).max(8) as i32;
-                self.i32c(size);
-                self.alloc_dyn();
-                let p = self.local(&Ty::Int);
+                self.alloc(size as u32);
+                let p = self.temp(&Ty::Int);
                 self.tee(p);
                 self.addr();
                 self.get(l);
@@ -1400,35 +2110,98 @@ impl<'a, 'p> Fb<'a, 'p> {
             E::Index(obj, idx) => {
                 let E::Name(n) = &obj.k else { return self.cx.unsupported(target.line, target.col, "assigning into this") };
                 let Some((l, t, _)) = self.lookup(n) else { return self.cx.unsupported(target.line, target.col, "this name") };
-                let Ty::List(item) = &t else { return self.cx.unsupported(target.line, target.col, "assigning into this") };
-                let item = (**item).clone();
-                // the value first (as native code does), then the index
-                self.gen_as(value, &item)?;
-                let v = self.local(&item);
-                self.set(v);
-                let (ix, _) = self.gen_local(idx, Some(&Ty::Int))?;
-                let i = self.checked_index(l, ix, target, false);
-                // copy on write: another name (or object) can see this list
-                self.get(l);
-                self.addr();
-                self.i64_load(LIST_SHARED);
-                self.op(0x50);
-                self.op(0x45);
-                self.begin(0x04, &Ty::None);
-                let zero = self.local(&Ty::Int);
-                self.i64c(0);
-                self.set(zero);
-                let n = self.len_local(l);
-                let copy = self.list_slice(l, zero, n);
-                self.get(copy);
-                self.set(l);
-                self.end();
-                self.get(v);
-                self.list_set(l, i, &item);
-                Ok(Ty::None)
+                // the item now there, for `xs[i] += v`: a name only the combined value uses
+                let current = Expr::new(E::Name("\u{0}item".into()), target.line, target.col);
+                match &t {
+                    Ty::List(item) => {
+                        let item = (**item).clone();
+                        let (i, v);
+                        if plain {
+                            // the value first (as native code does), then the index
+                            v = self.gen_local(value, Some(&item))?.0;
+                            let (ix, _) = self.gen_local(idx, Some(&Ty::Int))?;
+                            i = self.checked_index(l, ix, target, false);
+                        } else {
+                            let (ix, _) = self.gen_local(idx, Some(&Ty::Int))?;
+                            i = self.checked_index(l, ix, target, true);
+                            let cur = self.local(&item);
+                            self.list_get(l, i, &item);
+                            self.set(cur);
+                            let whole = combined(self.cx, &current);
+                            v = self.with_item(cur, &item, &whole)?;
+                        }
+                        if !self.hoisted.contains_key(&l) {
+                            self.unshare(l, &t);
+                        }
+                        self.get(v);
+                        self.list_set(l, i, &item);
+                        Ok(Ty::None)
+                    }
+                    Ty::Map(kt, vt) => {
+                        let (kt, vt) = ((**kt).clone(), (**vt).clone());
+                        let (k, _) = self.gen_local(idx, Some(&kt))?;
+                        let v = if plain {
+                            self.gen_local(value, Some(&vt))?.0
+                        } else {
+                            let cur = self.local(&vt);
+                            self.map_get(l, k, &kt, &vt, idx);
+                            self.set(cur);
+                            let whole = combined(self.cx, &current);
+                            self.with_item(cur, &vt, &whole)?
+                        };
+                        self.unshare(l, &t);
+                        self.map_put(l, k, &kt, v, &vt);
+                        Ok(Ty::None)
+                    }
+                    _ => self.cx.unsupported(target.line, target.col, "assigning into this"),
+                }
             }
             _ => self.cx.unsupported(target.line, target.col, "assigning into this"),
         }
+    }
+
+    /// `xs = xs + [a, ...]`: add to the list in variable l itself, unless something else can see
+    /// it. A full one is replaced by one twice as big.
+    fn append(&mut self, l: u32, t: &Ty, item: &Ty, new: &[Expr]) -> R<()> {
+        let mut vals = vec![];
+        for x in new {
+            vals.push(self.gen_local(x, Some(item))?.0);
+        }
+        self.unshare(l, t);
+        let n = self.temp(&Ty::Int);
+        for v in vals {
+            self.list_len(l);
+            self.tee(n);
+            // the capacity: the second word holds 2 * capacity + (1 for one-byte items)
+            self.get(l);
+            self.addr();
+            self.ops(&[0x28, 0x02, LIST_INFO as u8, 0x41, 1, 0x76, 0xad]);
+            self.op(0x59);
+            self.begin(0x04, &Ty::None);
+            self.get(l);
+            self.i32c(if item.is_ptr() { SCAN } else { ATOMIC });
+            self.host("list_grow");
+            self.set(l);
+            self.end();
+            self.get(v);
+            self.list_set(l, n, item);
+            self.get(l);
+            self.addr();
+            self.get(n);
+            self.i64c(1);
+            self.op(0x7c);
+            self.i64_store(LIST_LEN);
+        }
+        Ok(())
+    }
+
+    /// Compile `value`, in which the name "\0item" is local cur, into a new local.
+    fn with_item(&mut self, cur: u32, t: &Ty, value: &Expr) -> R<u32> {
+        self.scopes.push(HashMap::new());
+        self.bind("\u{0}item", cur, t.clone(), false);
+        let v = self.gen_local(value, Some(t))?.0;
+        self.scopes.pop();
+        Ok(v)
     }
 
     fn binary(&mut self, e: &Expr, op: &str, l: &Expr, r: &Expr) -> R<Ty> {
@@ -1480,8 +2253,7 @@ impl<'a, 'p> Fb<'a, 'p> {
             }
         }
         if lt == Ty::Str && rt == Ty::Str {
-            self.gen(l, None)?;
-            self.gen(r, None)?;
+            self.pair(l, &lt, r, &rt)?;
             return match op {
                 "+" => {
                     self.host("str_concat");
@@ -1513,17 +2285,14 @@ impl<'a, 'p> Fb<'a, 'p> {
             let t = join(&lt, &rt);
             let (a, _) = self.gen_local(l, Some(&t))?;
             let (b, _) = self.gen_local(r, Some(&t))?;
-            self.concat(&[a, b]);
+            self.concat(&[a, b], &t.item());
             return Ok(t);
         }
         if !(lt.is_num() && rt.is_num()) {
             let t = join(&lt, &rt);
             if t.has_value() && !t.is_num() && matches!(op, "==" | "!=" | "<" | ">" | "<=" | ">=") {
                 // structured values: the host compares them
-                self.gen_as(l, &t)?;
-                self.to_bits(&t);
-                self.gen_as(r, &t)?;
-                self.to_bits(&t);
+                self.pair(l, &t, r, &t)?; // (their bits as they are: only numbers and bools need converting)
                 let d = self.cx.desc(&t);
                 self.i32c(d as i32);
                 if op == "==" || op == "!=" {
@@ -1591,6 +2360,22 @@ impl<'a, 'p> Fb<'a, 'p> {
             ">" => self.f(0x55, Ty::Bool),
             "<=" => self.f(0x57, Ty::Bool),
             ">=" => self.f(0x59, Ty::Bool),
+            "+" | "-" if matches!(r.k, E::Lit(Lit::Int(_))) => {
+                // adding a constant (>= 0) overflows when the result is on its other side
+                let E::Lit(Lit::Int(k)) = r.k else { unreachable!() };
+                let (a, res) = (self.temp(&Ty::Int), self.temp(&Ty::Int));
+                self.drop_();
+                self.tee(a);
+                self.i64c(k as i64);
+                self.op(if op == "+" { 0x7c } else { 0x7d });
+                self.tee(res);
+                self.get(a);
+                self.op(if op == "+" { 0x53 } else { 0x55 });
+                let msg = self.overflow_msg(e);
+                self.fail_if(msg);
+                self.get(res);
+                Ok(Ty::Int)
+            }
             "+" | "-" | "*" => {
                 let msg = self.overflow_msg(e);
                 self.checked(op, msg);
@@ -1665,7 +2450,20 @@ impl<'a, 'p> Fb<'a, 'p> {
                 self.fail_if(msg);
             }
             _ => {
+                // both fit in 32 bits: it can't overflow. Otherwise, it did when
                 // a == -1 and b == MIN, or a != 0 and res / a != b
+                self.get(a);
+                self.i64c(1 << 31);
+                self.op(0x7c);
+                self.get(b);
+                self.i64c(1 << 31);
+                self.op(0x7c);
+                self.op(0x84);
+                self.i64c(32);
+                self.op(0x88);
+                self.op(0x50);
+                self.op(0x45);
+                self.begin(0x04, &Ty::None);
                 self.get(a);
                 self.i64c(-1);
                 self.op(0x51);
@@ -1685,6 +2483,7 @@ impl<'a, 'p> Fb<'a, 'p> {
                 self.op(0x52);
                 self.fail_if(msg);
                 self.end();
+                self.end();
             }
         }
         self.get(res);
@@ -1696,7 +2495,7 @@ impl<'a, 'p> Fb<'a, 'p> {
     }
 
     /// The lists (locals) one after another, as a new list; leaves its address.
-    fn concat(&mut self, lists: &[u32]) {
+    fn concat(&mut self, lists: &[u32], item: &Ty) {
         let n = self.local(&Ty::Int);
         self.i64c(0);
         for l in lists {
@@ -1704,7 +2503,7 @@ impl<'a, 'p> Fb<'a, 'p> {
             self.op(0x7c);
         }
         self.set(n);
-        let out = self.new_list_local(n);
+        let out = self.new_list_local(n, item);
         let at = self.local_vt(I32);
         self.get(out);
         self.addr();
@@ -1716,8 +2515,7 @@ impl<'a, 'p> Fb<'a, 'p> {
             let bytes = self.local_vt(I32);
             self.list_len(*l);
             self.addr();
-            self.i32c(8);
-            self.op(0x6c);
+            self.scale(item);
             self.set(bytes);
             self.get(at);
             self.get(*l);
@@ -1742,18 +2540,21 @@ impl<'a, 'p> Fb<'a, 'p> {
             }
         }
         let it = self.type_of(iter)?;
-        let list = match &it {
-            Ty::List(_) => self.gen_local(iter, None)?.0,
-            Ty::Str => {
+        let (list, item) = match &it {
+            Ty::List(item) => (self.gen_local(iter, None)?.0, (**item).clone()),
+            Ty::Str | Ty::Map(..) => {
                 self.gen(iter, None)?;
-                self.host("chars");
-                let l = self.local(&Ty::Int);
+                self.host(if it == Ty::Str { "chars" } else { "map_items" });
+                let l = self.ptr();
                 self.set(l);
-                l
+                match &it {
+                    Ty::Map(k, v) => (l, Ty::Tuple(vec![(**k).clone(), (**v).clone()])),
+                    _ => (l, Ty::Str),
+                }
             }
             _ => return self.cx.unsupported(iter.line, iter.col, "looping over this"),
         };
-        let item = if it == Ty::Str { Ty::Str } else { it.item() };
+        let hoisted = self.hoist(&[body], &pat_binds(pat));
         self.each(list, &item, &mut |fb, x, _| {
             fb.scopes.push(HashMap::new());
             fb.bind_pat(pat, x, &item, false)?;
@@ -1761,18 +2562,28 @@ impl<'a, 'p> Fb<'a, 'p> {
             fb.scopes.pop();
             Ok(())
         })?;
+        self.unhoist(hoisted);
         Ok(Ty::None)
     }
 
     fn for_range(&mut self, pat: &Pat, iter: &Expr, args: &[&Expr], body: &Expr) -> R<Ty> {
         let (i, end, step) = (self.local(&Ty::Int), self.local(&Ty::Int), self.local(&Ty::Int));
         self.range_args(args, i, end, step, iter)?;
+        let up = args.len() < 3; // the step is 1
+        let hoisted = self.hoist(&[body], &pat_binds(pat));
         self.begin(0x02, &Ty::None);
         self.begin(0x03, &Ty::None);
-        self.range_done(i, end, step);
+        let before = self.loop_start();
+        if up {
+            self.get(i);
+            self.get(end);
+            self.op(0x59);
+        } else {
+            self.range_done(i, end, step);
+        }
         self.br_if(1);
         self.scopes.push(HashMap::new());
-        let x = self.local(&Ty::Int);
+        let x = self.temp(&Ty::Int);
         self.get(i);
         self.set(x);
         self.bind_pat(pat, x, &Ty::Int, false)?;
@@ -1782,9 +2593,11 @@ impl<'a, 'p> Fb<'a, 'p> {
         self.get(step);
         self.op(0x7c);
         self.set(i);
+        self.loop_end(before);
         self.br(0);
         self.end();
         self.end();
+        self.unhoist(hoisted);
         Ok(Ty::None)
     }
 
@@ -1842,7 +2655,8 @@ impl<'a, 'p> Fb<'a, 'p> {
             }
             (P::Tuple(ps), Ty::Tuple(ts)) if ps.len() == ts.len() => {
                 for (i, (p, it)) in ps.iter().zip(ts.clone().iter()).enumerate() {
-                    let x = self.local(it);
+                    // a `var` can get another value; a `let` stays part of the tuple
+                    let x = if mutable { self.local(it) } else { self.temp(it) };
                     self.get(v);
                     self.addr();
                     self.load_slot(it, 8 * i as u32);
@@ -1859,11 +2673,15 @@ impl<'a, 'p> Fb<'a, 'p> {
 
     fn check_refines(&mut self, refines: &[Refine], v: u32, t: &Ty, what: &str, line: usize, col: usize) -> R<()> {
         for r in refines {
-            self.scopes.push(HashMap::new());
-            self.bind("it", v, t.clone(), false);
-            self.gen_as(&r.expr, &Ty::Bool)?;
-            self.scopes.pop();
-            self.op(0x45);
+            self.check_refine(r, &r.path, v, t, what, line, col)?;
+        }
+        Ok(())
+    }
+
+    /// Check one rule on the parts of v (a local) that `path` leads to.
+    #[allow(clippy::too_many_arguments)]
+    fn check_refine(&mut self, r: &Refine, path: &[Step], v: u32, t: &Ty, what: &str, line: usize, col: usize) -> R<()> {
+        let Some((step, rest)) = path.split_first() else {
             let msg = self.cx.msg(
                 line,
                 col,
@@ -1871,9 +2689,65 @@ impl<'a, 'p> Fb<'a, 'p> {
                 &format!("{}: \u{1} is not a valid {} (needs `{}`)", what, r.alias, r.text),
                 Some(format!("{} is defined as `{} where {}`", r.alias, r.base, r.text)),
             );
+            self.elsewhere(r.module, vec![("it".to_string(), v, t.clone())], |fb| fb.gen_as(&r.expr, &Ty::Bool).map(|_| ()))?;
+            self.op(0x45);
             self.fail_if_values(msg, &[(v, t.clone())]);
+            return Ok(());
+        };
+        // (offset of the part, its type, the condition it's there)
+        let (offset, part) = match (step, t) {
+            (Step::Item, Ty::List(x)) => {
+                return self.each(v, &x.clone(), &mut |fb, y, _| fb.check_refine(r, rest, y, x, what, line, col));
+            }
+            (Step::Key, Ty::Map(x, _)) | (Step::Val, Ty::Map(_, x)) => {
+                self.get(v);
+                self.i32c(x.width());
+                self.host(if matches!(step, Step::Key) { "map_keys" } else { "map_values" });
+                let l = self.ptr();
+                self.set(l);
+                return self.each(l, &x.clone(), &mut |fb, y, _| fb.check_refine(r, rest, y, x, what, line, col));
+            }
+            (Step::Some, Ty::Opt(x)) => (0, x),
+            (Step::Tag(0), Ty::Res(x, _)) | (Step::Tag(_), Ty::Res(_, x)) => (8, x),
+            (Step::Field(i), Ty::Tuple(ts)) => (8 * *i as u32, &Box::new(ts[*i].clone())),
+            _ => return self.cx.unsupported(line, col, "a refinement type here"),
+        };
+        match step {
+            Step::Some => {
+                self.get(v);
+                self.i64c(0);
+                self.op(0x52);
+            }
+            Step::Tag(k) => {
+                self.get(v);
+                self.addr();
+                self.i64_load(0);
+                self.i64c(*k);
+                self.op(0x51);
+            }
+            _ => self.i32c(1),
         }
+        self.begin(0x04, &Ty::None);
+        let y = self.temp(part);
+        self.get(v);
+        self.addr();
+        self.load_slot(part, offset);
+        self.set(y);
+        self.check_refine(r, rest, y, part, what, line, col)?;
+        self.end();
         Ok(())
+    }
+
+    /// Compile code of another module (a contract, a refinement rule), which sees only these
+    /// names besides that module's.
+    fn elsewhere<X>(&mut self, module: usize, names: Vec<(String, u32, Ty)>, f: impl FnOnce(&mut Self) -> R<X>) -> R<X> {
+        let scope = names.into_iter().map(|(n, l, t)| (n, (l, t, false))).collect();
+        let scopes = std::mem::replace(&mut self.scopes, vec![scope]);
+        let mid = std::mem::replace(&mut self.cx.mid, module);
+        let r = f(self);
+        self.scopes = scopes;
+        self.cx.mid = mid;
+        r
     }
 
     /// Build a record or a variant from arguments (positional or named).
@@ -1929,9 +2803,8 @@ impl<'a, 'p> Fb<'a, 'p> {
         }
         // a copy of the object with the new fields
         let size = (8 * fields.len()).max(8) as i32;
-        self.i32c(size);
-        self.alloc_dyn();
-        let p = self.local(&Ty::Int);
+        self.alloc(size as u32);
+        let p = self.temp(&Ty::Int);
         self.tee(p);
         self.addr();
         self.get(o);
@@ -1946,7 +2819,7 @@ impl<'a, 'p> Fb<'a, 'p> {
         }
         // lists in the copy are now shared with the original
         for (i, (_, ft, _)) in fields.iter().enumerate() {
-            if matches!(ft, Ty::List(_)) {
+            if ft.is_container() {
                 self.get(p);
                 self.addr();
                 self.load_slot(ft, 8 * i as u32);
@@ -2017,17 +2890,13 @@ impl<'a, 'p> Fb<'a, 'p> {
             None => {
                 let mut t = Ty::Never;
                 for (i, (pat, body)) in arms.iter().enumerate() {
-                    self.scopes.push(HashMap::new());
                     let at = arm_type(&st, arms, i);
-                    let pv = self.local(&at);
-                    let saved = std::mem::take(&mut self.code);
-                    let saved_depth = self.depth;
-                    let r = self.test_pat(pat, pv, &at);
-                    self.code = saved;
-                    self.depth = saved_depth;
-                    r?;
-                    let bt = self.type_of(body)?;
-                    self.scopes.pop();
+                    let bt = self.dry_run(|fb| {
+                        fb.scopes.push(HashMap::new());
+                        let pv = fb.temp(&at);
+                        fb.test_pat(pat, pv, &at)?;
+                        fb.type_of(body)
+                    })?;
                     t = join(&t, &bt);
                 }
                 t
@@ -2042,7 +2911,7 @@ impl<'a, 'p> Fb<'a, 'p> {
             // after a `none ->` arm the value is known to be there: match the value itself
             let at = arm_type(&st, arms, i);
             let pv = if at != st {
-                let pv = self.local(&at);
+                let pv = self.temp(&at);
                 self.get(v);
                 self.addr();
                 self.load_slot(&at, 0);
@@ -2127,8 +2996,8 @@ impl<'a, 'p> Fb<'a, 'p> {
                 self.begin_vt(0x04, I32);
                 let mut parts = vec![];
                 for (i, p) in items.iter().enumerate() {
-                    let x = self.local(&item);
-                    let idx = self.local(&Ty::Int);
+                    let x = self.temp(&item);
+                    let idx = self.temp(&Ty::Int);
                     self.i64c(i as i64);
                     self.set(idx);
                     if item.has_value() {
@@ -2143,7 +3012,7 @@ impl<'a, 'p> Fb<'a, 'p> {
                         self.i64c(n);
                         self.set(from);
                         let to = self.len_local(v);
-                        let tail = self.list_slice(v, from, to);
+                        let tail = self.list_slice(v, from, to, &item);
                         self.bind(r, tail, t.clone(), false);
                     }
                 }
@@ -2178,7 +3047,7 @@ impl<'a, 'p> Fb<'a, 'p> {
                 self.begin_vt(0x04, I32);
                 match args.first() {
                     Some(p) if ft.has_value() => {
-                        let x = self.local(&ft);
+                        let x = self.temp(&ft);
                         self.get(v);
                         self.addr();
                         self.load_slot(&ft, 8);
@@ -2221,7 +3090,7 @@ impl<'a, 'p> Fb<'a, 'p> {
     fn test_fields(&mut self, pats: &[Pat], v: u32, parts: &[(u32, Ty)]) -> R<()> {
         let mut locals = vec![];
         for (p, (slot, ft)) in pats.iter().zip(parts) {
-            let x = self.local(ft);
+            let x = self.temp(ft);
             if ft.has_value() {
                 self.get(v);
                 self.addr();
@@ -2269,6 +3138,10 @@ impl<'a, 'p> Fb<'a, 'p> {
                     self.scopes.pop();
                     return self.cx.unsupported(f.line, f.col, "this lambda");
                 }
+                if leaves(body) {
+                    self.scopes.pop();
+                    return self.cx.unsupported(f.line, f.col, "`return` or `?` inside a lambda");
+                }
                 self.in_lambda += 1;
                 let r = match want {
                     Some(w) => self.gen_as(body, w),
@@ -2278,66 +3151,217 @@ impl<'a, 'p> Fb<'a, 'p> {
                 self.scopes.pop();
                 r
             }
-            E::Name(n) if self.lookup(n).is_none() && self.cx.fns.contains_key(n) => {
-                let sig = self.cx.fns[n].clone();
-                if sig.params.len() != args.len() {
-                    return self.cx.unsupported(f.line, f.col, "this function here");
-                }
-                let r = self.call_sig(&sig, args.to_vec(), f)?;
-                match want {
-                    Some(w) => {
-                        self.coerce(&r, w, f)?;
-                        Ok(w.clone())
-                    }
-                    None => Ok(r),
-                }
-            }
-            E::Name(n) if self.lookup(n).is_none() && self.cx.ctor(n).is_none() && args.len() == 1 => {
-                // a builtin: call it on the value, bound to a name only it can see
-                self.scopes.push(HashMap::new());
-                self.bind("\u{0}arg", args[0].0, args[0].1.clone(), false);
+            E::Name(n) => {
+                // a function by name: call it on the values, under names only this call uses,
+                // with errors reported at the pipeline
                 let (line, col) = self.sites.last().copied().unwrap_or((f.line, f.col));
-                let arg: &Expr = Box::leak(Box::new(Expr::new(E::Name("\u{0}arg".into()), line, col)));
-                let at = Expr::new(E::Name(n.clone()), line, col);
+                let at = self.cx.keep(Expr::new(E::Name(n.clone()), line, col));
+                self.scopes.push(HashMap::new());
+                let mut names = vec![];
+                for (i, (l, t)) in args.iter().enumerate() {
+                    let name = format!("\u{0}arg{}", i);
+                    self.bind(&name, *l, t.clone(), false);
+                    names.push(self.cx.keep(Expr::new(E::Name(name), line, col)));
+                }
+                let srcs: Vec<&Expr> = names.iter().map(|e| e.as_ref()).collect();
                 self.in_lambda += 1;
-                let r = self.builtin(n, &[arg], want, &at);
+                let r = self.call_named(n, &srcs, &[], want, &at);
                 self.in_lambda -= 1;
                 self.scopes.pop();
-                let t = r?;
-                match want {
-                    Some(w) => {
-                        self.coerce(&t, w, f)?;
-                        Ok(w.clone())
-                    }
-                    None => Ok(t),
-                }
+                self.wanted(r?, want, f)
             }
-            _ => self.cx.unsupported(f.line, f.col, "this function value"),
+            _ => {
+                // a function computed by an expression: `xs | map adder(1)`
+                let Ty::Fn(ps, ret) = self.type_of(f)? else { return self.cx.unsupported(f.line, f.col, "this function value") };
+                let (fl, _) = self.gen_local(f, None)?;
+                let (line, col) = self.sites.last().copied().unwrap_or((f.line, f.col));
+                let r = self.call_value(fl, &ps, &ret, args, line, col, f)?;
+                self.wanted(r, want, f)
+            }
+        }
+    }
+
+    fn wanted(&mut self, t: Ty, want: Option<&Ty>, e: &Expr) -> R<Ty> {
+        match want {
+            Some(w) => {
+                self.coerce(&t, w, e)?;
+                Ok(w.clone())
+            }
+            None => Ok(t),
         }
     }
 
     /// The type a lambda gives for arguments of these types.
     fn apply_type(&mut self, f: &Expr, args: &[Ty]) -> R<Ty> {
-        let saved_code = std::mem::take(&mut self.code);
-        let saved_locals = self.locals.len();
-        let saved_depth = self.depth;
-        let saved_errors = self.cx.errors.len();
-        let ls: Vec<(u32, Ty)> = args.iter().map(|t| (self.local(t), t.clone())).collect();
-        let r = self.apply(f, &ls, None);
-        self.code = saved_code;
-        self.locals.truncate(saved_locals);
-        self.depth = saved_depth;
-        if r.is_ok() {
-            self.cx.errors.truncate(saved_errors);
+        self.dry_run(|fb| {
+            let ls: Vec<(u32, Ty)> = args.iter().map(|t| (fb.local(t), t.clone())).collect();
+            fb.apply(f, &ls, None)
+        })
+    }
+
+    // ----- function values -----
+
+    /// A new closure for the function at table index `slot`, holding `caps`; leaves its address.
+    fn closure(&mut self, slot: u32, name: &str, caps: &[(u32, Ty)]) {
+        let (code, label) = (self.temp(&Ty::Int), self.temp(&Ty::Int));
+        self.i64c(slot as i64);
+        self.set(code);
+        let s = self.cx.string(name);
+        self.i64c(s);
+        self.set(label);
+        let mut vals = vec![(code, Ty::Int), (label, Ty::Str)];
+        vals.extend(caps.iter().cloned());
+        self.new_obj(None, &vals);
+    }
+
+    fn pend(&mut self, p: Pending) -> u32 {
+        if self.scratch > 0 {
+            return 0; // only looking for a type
         }
-        r
+        self.cx.pending.push(Rc::new(p));
+        self.cx.pending.len() as u32 - 1
+    }
+
+    /// A lambda as a value of type `(ps) -> ret`. Its body is compiled later as a function of
+    /// its own; the variables it uses from around it are copied into the closure.
+    fn make_lambda(&mut self, params: &[String], body: &Expr, ps: &[Ty], ret: &Ty, e: &Expr) -> R<Ty> {
+        if let [Ty::Tuple(ts)] = ps {
+            if params.len() > 1 && ts.len() == params.len() {
+                // `(a, b) -> body` for a function of one tuple: `t -> match t (a, b) -> body`
+                let (l, c) = (e.line, e.col);
+                let pat = Pat { k: P::Tuple(params.iter().map(|n| Pat { k: P::Bind(n.clone()), line: l, col: c }).collect()), line: l, col: c };
+                let subject = Box::new(Expr::new(E::Name("%tuple".into()), l, c));
+                let unpacked = self.cx.keep(Expr::new(E::Match(subject, vec![(pat, body.clone())]), l, c));
+                return self.make_lambda(&["%tuple".to_string()], &unpacked, ps, ret, e);
+            }
+        }
+        if params.len() != ps.len() {
+            return self.cx.unsupported(e.line, e.col, "a lambda with this many parameters here");
+        }
+        if leaves(body) {
+            return self.cx.unsupported(e.line, e.col, "`return` or `?` inside a lambda");
+        }
+        // names the body binds itself: capturing one of those as well would be ambiguous
+        let (mut bound, mut used): (Vec<String>, Vec<String>) = (vec![], vec![]);
+        body.walk(&mut |n: &Expr| match &n.k {
+            E::Let(p, ..) | E::For(p, ..) => bound.extend(pat_binds(p)),
+            E::Lambda(ps, _) => bound.extend(ps.iter().cloned()),
+            E::Match(_, arms) => arms.iter().for_each(|(p, _)| bound.extend(pat_binds(p))),
+            E::Name(x) if !params.contains(x) && !used.contains(x) => used.push(x.clone()),
+            _ => {}
+        });
+        let mut caps: Vec<(String, u32, Ty)> = vec![];
+        for x in used {
+            let Some((l, t, mutable)) = self.lookup(&x) else { continue };
+            if bound.contains(&x) {
+                return self.cx.unsupported(e.line, e.col, &format!("a lambda that both uses and redefines '{}'", x));
+            }
+            if mutable && !lower::var_copy_ok(&self.root, &x, e, body) {
+                let mut err = JabrError::new(
+                    format!("the WebAssembly backend doesn't support a lambda that uses `var {}` when the variable changes after the lambda is made (or the lambda changes it) yet", x),
+                    e.line,
+                    e.col,
+                    "E0801",
+                )
+                .with_fix(Some(format!("copy it first: `let {0}_now = {0}`, and use that in the lambda", x)));
+                err.file = Some(self.cx.file());
+                self.cx.errors.push(err);
+                return Err(());
+            }
+            if t.is_container() {
+                self.get(l);
+                self.mark_shared(); // now two names see it
+            }
+            caps.push((x, l, t));
+        }
+        let body = self.cx.keep(body.clone());
+        let slot = self.pend(Pending {
+            module: self.cx.mid,
+            params: params.iter().cloned().zip(ps.iter().cloned()).collect(),
+            ret: ret.clone(),
+            caps: caps.iter().map(|(n, _, t)| (n.clone(), t.clone())).collect(),
+            body: Ok(body),
+        });
+        let vals: Vec<(u32, Ty)> = caps.into_iter().map(|(_, l, t)| (l, t)).collect();
+        self.closure(slot, "lambda", &vals);
+        Ok(Ty::Fn(ps.to_vec(), Box::new(ret.clone())))
+    }
+
+    /// A user function as a value, through a wrapper with the calling convention of closures.
+    fn fn_value(&mut self, sig: &Rc<FnSig>, e: &Expr) -> R<Ty> {
+        let key = (sig.module, sig.def.name.clone());
+        let slot = match self.cx.wrappers.get(&key) {
+            Some(s) => *s,
+            None => {
+                let params = sig.params.iter().map(|(n, t, _)| (n.clone(), t.clone())).collect();
+                let slot = self.pend(Pending { module: sig.module, params, ret: sig.ret.clone(), caps: vec![], body: Err(sig.clone()) });
+                if self.scratch == 0 {
+                    self.cx.wrappers.insert(key, slot);
+                }
+                slot
+            }
+        };
+        if sig.params.iter().any(|(_, t, _)| !t.has_value()) {
+            return self.cx.unsupported(e.line, e.col, "this function as a value");
+        }
+        self.closure(slot, &sig.def.name, &[]);
+        Ok(Ty::Fn(sig.params.iter().map(|(_, t, _)| t.clone()).collect(), Box::new(sig.ret.clone())))
+    }
+
+    fn call_closure(&mut self, f: u32, ps: &[Ty], ret: &Ty, args: &[&Expr], e: &Expr) -> R<Ty> {
+        if args.len() != ps.len() {
+            return self.cx.unsupported(e.line, e.col, "calling a function value with this many arguments");
+        }
+        let mut vals = vec![];
+        for (a, t) in args.iter().zip(ps) {
+            vals.push(self.gen_local(a, Some(t))?);
+        }
+        self.call_value(f, ps, ret, &vals, e.line, e.col, e)
+    }
+
+    /// Call the function value in local f of type `(ps) -> ret` with values in locals.
+    #[allow(clippy::too_many_arguments)]
+    fn call_value(&mut self, f: u32, ps: &[Ty], ret: &Ty, args: &[(u32, Ty)], line: usize, col: usize, e: &Expr) -> R<Ty> {
+        if args.len() != ps.len() {
+            return self.cx.unsupported(e.line, e.col, "calling a function value with this many arguments");
+        }
+        // where the call is, for errors in the contract of the function called
+        let site = lower::site_message(self.cx.p, self.cx.mid, line, col);
+        let site = self.cx.string(&site);
+        self.i64c(site);
+        self.global_set(SITE);
+        self.get(f);
+        for ((l, t), want) in args.iter().zip(ps) {
+            self.get(*l);
+            self.coerce(t, want, e)?;
+        }
+        self.get(f);
+        self.addr();
+        self.i64_load(0);
+        self.addr();
+        let ti = self.cx.closure_type(ps, ret);
+        self.op(0x11);
+        uleb(&mut self.code, ti as u64);
+        self.op(0x00);
+        self.cx.calls.insert((self.node, ANY_CLOSURE));
+        Ok(ret.clone())
     }
 
     fn call_named(&mut self, n: &str, args: &[&Expr], kwargs: &[(String, Expr)], want: Option<&Ty>, e: &Expr) -> R<Ty> {
-        if self.lookup(n).is_some() {
-            return self.cx.unsupported(e.line, e.col, "calling a variable");
+        let var = self.lookup(n).map(|(l, t, _)| (Some(l), t));
+        let var = var.or_else(|| self.cx.globals.get(&(self.cx.mid, n.to_string())).and_then(|(_, t, _)| Some((None, t.clone()?))));
+        if let Some((l, t)) = var {
+            let Ty::Fn(ps, ret) = t else { return self.cx.unsupported(e.line, e.col, "calling a variable") };
+            let f = match l {
+                Some(l) => l,
+                None => {
+                    let name = self.cx.keep(Expr::new(E::Name(n.to_string()), e.line, e.col));
+                    self.gen_local(&name, None)?.0
+                }
+            };
+            return self.call_closure(f, &ps, &ret, args, e);
         }
-        if let Some(sig) = self.cx.fns.get(n).cloned() {
+        if let Some(sig) = self.cx.user_fn(n) {
             return self.call_user(&sig, args, kwargs, e);
         }
         if n != "Ok" && n != "Err" {
@@ -2366,15 +3390,12 @@ impl<'a, 'p> Fb<'a, 'p> {
             }
         }
         let mut vals = vec![];
-        for (src, (pname, t, refines)) in srcs.iter().zip(sig.params.iter()) {
+        for (src, (_, t, _)) in srcs.iter().zip(sig.params.iter()) {
             let Some(src) = src else { return self.cx.unsupported(e.line, e.col, "this call") };
             let (l, _) = self.gen_local(src, Some(t))?;
-            if !refines.is_empty() {
-                let what = format!("argument '{}' of {}", pname, sig.def.name);
-                self.check_refines(refines, l, t, &what, e.line, e.col)?;
-            }
             vals.push((l, t.clone()));
         }
+        self.check_args(sig, &vals, e)?;
         self.call_sig(sig, vals, e)
     }
 
@@ -2382,25 +3403,22 @@ impl<'a, 'p> Fb<'a, 'p> {
     fn call_sig(&mut self, sig: &Rc<FnSig>, vals: Vec<(u32, Ty)>, e: &Expr) -> R<Ty> {
         let def = sig.def.clone();
         // `requires`, checked at the call (as native code does)
-        if !def.requires.is_empty() {
-            self.scopes.push(sig.params.iter().zip(&vals).map(|((pn, _, _), (l, t))| (pn.clone(), (*l, t.clone(), false))).collect());
-            let names: Vec<String> = sig.params.iter().map(|(pn, _, _)| pn.clone()).collect();
-            for (expr, text) in &def.requires {
-                self.gen_as(expr, &Ty::Bool)?;
-                self.op(0x45);
-                // the trace begins with the fn being called, as in the other toolchains
-                let msg = self.cx.msg_with(
-                    e.line,
-                    e.col,
-                    "E0301",
-                    &format!("requires failed for fn {}: {}", def.name, text),
-                    Some(format!("the caller must pass values where `{}` is true", text)),
-                    &names,
-                    Some(&def.name),
-                );
-                self.fail_if_values(msg, &vals);
-            }
-            self.scopes.pop();
+        let names: Vec<String> = sig.params.iter().map(|(pn, _, _)| pn.clone()).collect();
+        for (expr, text) in &def.requires {
+            let scope = names.iter().zip(&vals).map(|(n, (l, t))| (n.clone(), *l, t.clone())).collect();
+            self.elsewhere(sig.module, scope, |fb| fb.gen_as(expr, &Ty::Bool).map(|_| ()))?;
+            self.op(0x45);
+            // the trace begins with the fn being called, as in the other toolchains
+            let msg = self.cx.msg_with(
+                e.line,
+                e.col,
+                "E0301",
+                &format!("requires failed for fn {}: {}", def.name, text),
+                Some(format!("the caller must pass values where `{}` is true", text)),
+                &names,
+                Some(&def.name),
+            );
+            self.fail_if_values(msg, &vals);
         }
         for (l, _) in &vals {
             self.get(*l);
@@ -2420,6 +3438,7 @@ impl<'a, 'p> Fb<'a, 'p> {
             Some("check that the recursion reaches its base case".into()),
         );
         self.fail_if(msg);
+        self.cx.calls.insert((self.node, sig.index));
         self.call(sig.index);
         self.ops(&[0x23, 0x01]);
         self.i32c(1);
@@ -2433,8 +3452,123 @@ impl<'a, 'p> Fb<'a, 'p> {
         let t = self.type_of(a)?;
         let Ty::List(item) = &t else { return self.cx.unsupported(a.line, a.col, &format!("{} on this value", name)) };
         let item = (**item).clone();
+        if let (E::Name(n), true) = (&a.k, !TAKES_FN.contains(&name)) {
+            // these only read the list: nothing else gets to see it
+            if let Some((l, _, _)) = self.lookup(n) {
+                return Ok((l, item));
+            }
+        }
         let (l, _) = self.gen_local(a, Some(&t))?;
         Ok((l, item))
+    }
+
+    /// Compile a function's keys for the items of a list, into a new list (in a local).
+    fn keys_by(&mut self, l: u32, item: &Ty, f: &Expr) -> R<(u32, Ty)> {
+        let kt = self.apply_type(f, &[item.clone()])?;
+        if !kt.has_value() {
+            return self.cx.unsupported(f.line, f.col, "a key that is none");
+        }
+        let len = self.len_local(l);
+        let keys = self.new_list_local(len, &kt);
+        self.each(l, item, &mut |fb, x, i| {
+            fb.apply(f, &[(x, item.clone())], Some(&kt))?;
+            fb.list_set(keys, i, &kt);
+            Ok(())
+        })?;
+        Ok((keys, kt))
+    }
+
+    /// The builtins on maps, when the first argument is one.
+    fn map_builtin(&mut self, n: &str, args: &[&Expr], kt: &Ty, vt: &Ty, e: &Expr) -> R<Ty> {
+        // `{}`: what it will hold is what it's asked about
+        let (mut k, mut v) = (kt.clone(), vt.clone());
+        if k == Ty::Never && args.len() > 1 {
+            k = self.type_of(args[1])?;
+        }
+        if v == Ty::Never && args.len() > 2 {
+            v = self.type_of(args[2])?;
+        }
+        let (kt, vt) = (&k, &v);
+        let mt = Ty::Map(Box::new(kt.clone()), Box::new(vt.clone()));
+        let m = match &args[0].k {
+            E::Name(x) if self.lookup(x).is_some() => self.lookup(x).unwrap().0,
+            _ => self.gen_local(args[0], Some(&mt))?.0,
+        };
+        match (n, args.len()) {
+            ("len" | "is_empty", 1) => {
+                self.list_len(m); // (at the same place as a list's)
+                if n == "len" {
+                    return Ok(Ty::Int);
+                }
+                self.op(0x50);
+                Ok(Ty::Bool)
+            }
+            ("keys" | "values", 1) => {
+                let t = if n == "keys" { kt } else { vt };
+                self.get(m);
+                self.i32c(t.width());
+                self.host(if n == "keys" { "map_keys" } else { "map_values" });
+                Ok(Ty::list(t.clone()))
+            }
+            ("items", 1) => {
+                self.get(m);
+                self.host("map_items");
+                Ok(Ty::list(Ty::Tuple(vec![kt.clone(), vt.clone()])))
+            }
+            ("contains", 2) => {
+                let (k, _) = self.gen_local(args[1], Some(kt))?;
+                self.map_find(m, k, kt);
+                self.i32c(0);
+                self.op(0x4e);
+                Ok(Ty::Bool)
+            }
+            ("get", 2) => {
+                let (k, _) = self.gen_local(args[1], Some(kt))?;
+                let i = self.local_vt(I32);
+                self.map_find(m, k, kt);
+                self.tee(i);
+                self.i32c(0);
+                self.op(0x48);
+                self.begin(0x04, &Ty::Int);
+                self.i64c(0);
+                self.else_();
+                self.get(m);
+                self.get(i);
+                self.host("map_val");
+                self.from_bits(vt);
+                if vt.has_value() {
+                    let v = self.temp(vt);
+                    self.set(v);
+                    self.boxed(v, vt);
+                } else {
+                    self.op(0x00); // there's never a value
+                }
+                self.end();
+                Ok(Ty::opt(vt.clone()))
+            }
+            ("put", 3) | ("remove", 2) => {
+                // these give a new map; the original is unchanged
+                let (k, _) = self.gen_local(args[1], Some(kt))?;
+                let v = if n == "put" { self.gen_local(args[2], Some(vt))?.0 } else { 0 };
+                self.get(m);
+                self.host("map_copy");
+                let copy = self.ptr();
+                self.set(copy);
+                if n == "put" {
+                    self.map_put(copy, k, kt, v, vt);
+                } else {
+                    self.get(copy);
+                    self.get(k);
+                    self.to_bits(kt);
+                    let d = self.cx.desc(kt);
+                    self.i32c(d as i32);
+                    self.host("map_remove");
+                }
+                self.get(copy);
+                Ok(mt)
+            }
+            _ => self.cx.unsupported(e.line, e.col, &format!("calling '{}' with these arguments", n)),
+        }
     }
 
     fn builtin(&mut self, n: &str, args: &[&Expr], want: Option<&Ty>, e: &Expr) -> R<Ty> {
@@ -2445,16 +3579,68 @@ impl<'a, 'p> Fb<'a, 'p> {
     }
 
     fn builtin_call(&mut self, n: &str, args: &[&Expr], want: Option<&Ty>, e: &Expr) -> R<Ty> {
-        if matches!(n, "count_by" | "group_by" | "to_map" | "keys" | "values" | "items" | "put" | "remove") {
-            return self.cx.unsupported(e.line, e.col, &format!("maps (`{}`)", n));
+        if matches!(n, "keys" | "values" | "items" | "len" | "is_empty" | "contains" | "get" | "put" | "remove") && !args.is_empty() {
+            if let Ty::Map(kt, vt) = self.type_of(args[0])? {
+                return self.map_builtin(n, args, &kt, &vt, e);
+            }
+        }
+        if matches!(n, "sum" | "max" | "min" | "flat" | "somes" | "contains" | "where") && !args.is_empty() && self.type_of(args[0])? == Ty::list(Ty::Never) {
+            // `[]`, whose item type is never known
+            for a in args.iter().take(if n == "where" { 1 } else { 2 }) {
+                let t = self.gen(a, None)?;
+                if t.has_value() {
+                    self.drop_();
+                }
+            }
+            return match n {
+                "sum" => {
+                    self.i64c(0);
+                    Ok(Ty::Int)
+                }
+                "contains" => {
+                    self.i32c(0);
+                    Ok(Ty::Bool)
+                }
+                "max" | "min" => {
+                    let msg = self.cx.msg(e.line, e.col, "E0420", &format!("{} of an empty list", n), Some(format!("check `xs.is_empty` before calling {}", n)));
+                    self.fail_now(msg, &[]);
+                    Ok(Ty::Never)
+                }
+                _ => self.gen_list(&[], None),
+            };
         }
         let types: Vec<Ty> = match n {
             // lambdas can't be typed on their own: only the plain arguments
-            "map" | "where" | "sort_by" | "sort_desc_by" | "count" | "any" | "all" | "find" | "reduce" => vec![],
+            _ if TAKES_FN.contains(&n) => vec![],
             _ => args.iter().map(|a| self.type_of(a)).collect::<R<Vec<_>>>()?,
         };
         let t0 = types.first().cloned().unwrap_or(Ty::Never);
         match (n, args.len()) {
+            ("count_by", 1 | 2) | ("group_by", 2) => {
+                let (l, item) = self.list_arg(args[0], n)?;
+                let (keys, kt) = if args.len() == 2 { self.keys_by(l, &item, args[1])? } else { (l, item.clone()) };
+                if n == "group_by" {
+                    self.get(l);
+                }
+                self.get(keys);
+                let d = self.cx.desc(&kt);
+                self.i32c(d as i32);
+                self.host(n);
+                Ok(Ty::Map(Box::new(kt), Box::new(if n == "count_by" { Ty::Int } else { Ty::list(item) })))
+            }
+            ("to_map", 1) => {
+                let (l, item) = self.list_arg(args[0], n)?;
+                let (kt, vt) = match &item {
+                    Ty::Tuple(ts) if ts.len() == 2 => (ts[0].clone(), ts[1].clone()),
+                    Ty::Never => (Ty::Never, Ty::Never),
+                    _ => return self.cx.unsupported(e.line, e.col, "to_map on this value"),
+                };
+                self.get(l);
+                let d = self.cx.desc(&kt);
+                self.i32c(d as i32);
+                self.host("to_map");
+                Ok(Ty::Map(Box::new(kt), Box::new(vt)))
+            }
             ("print", _) => {
                 for (i, a) in args.iter().enumerate() {
                     if i > 0 {
@@ -2522,7 +3708,10 @@ impl<'a, 'p> Fb<'a, 'p> {
                     }
                     Ty::Bool => {
                         self.gen(args[0], None)?;
-                        self.op(0xad);
+                        self.drop_();
+                        let msg = self.cx.msg(e.line, e.col, "E0709", "can't convert a bool to int", None);
+                        self.fail_now(msg, &[]);
+                        return Ok(Ty::Never);
                     }
                     _ => {
                         self.gen_as(args[0], &Ty::Int)?;
@@ -2647,6 +3836,36 @@ impl<'a, 'p> Fb<'a, 'p> {
                 self.get(q);
                 Ok(Ty::Int)
             }
+            ("type_of", 1) => {
+                fn kind(t: &Ty) -> String {
+                    match t {
+                        Ty::List(_) => "list".into(),
+                        Ty::Map(..) => "map".into(),
+                        Ty::Tuple(_) => "tuple".into(),
+                        Ty::Fn(..) => "fn".into(),
+                        Ty::Res(..) => "result".into(),
+                        Ty::Opt(x) => kind(x),
+                        Ty::None | Ty::Never => "none".into(),
+                        _ => t.show(),
+                    }
+                }
+                let t = self.gen(args[0], None)?;
+                let v = self.temp(&t);
+                if t.has_value() {
+                    self.set(v);
+                }
+                let text = self.cx.string(&kind(&t));
+                self.i64c(text);
+                if matches!(t, Ty::Opt(_)) {
+                    let none = self.cx.string("none");
+                    self.i64c(none);
+                    self.get(v);
+                    self.i64c(0);
+                    self.op(0x52);
+                    self.op(0x1b);
+                }
+                Ok(Ty::Str)
+            }
             ("now", 0) => {
                 self.host("now");
                 Ok(Ty::Float)
@@ -2726,7 +3945,7 @@ impl<'a, 'p> Fb<'a, 'p> {
                 self.op(0x55);
                 self.op(0x1b);
                 self.set(n);
-                let out = self.new_list_local(n);
+                let out = self.new_list_local(n, &Ty::Int);
                 let k = self.local(&Ty::Int);
                 self.i64c(0);
                 self.set(k);
@@ -2786,10 +4005,10 @@ impl<'a, 'p> Fb<'a, 'p> {
                 let (l, item) = self.list_arg(args[0], n)?;
                 let f = args[1];
                 let acc = self.local(&Ty::Int);
-                let found = self.local(&Ty::Int);
+                let found = self.ptr();
                 let out = if n == "where" {
                     let len = self.len_local(l);
-                    self.new_list_local(len)
+                    self.new_list_local(len, &item)
                 } else {
                     0
                 };
@@ -2868,7 +4087,7 @@ impl<'a, 'p> Fb<'a, 'p> {
                     return self.cx.unsupported(f.line, f.col, "map with a function that gives none");
                 }
                 let len = self.len_local(l);
-                let out = self.new_list_local(len);
+                let out = self.new_list_local(len, &out_item);
                 self.each(l, &item, &mut |fb, x, i| {
                     fb.apply(f, &[(x, item.clone())], Some(&out_item))?;
                     fb.list_set(out, i, &out_item);
@@ -2909,18 +4128,7 @@ impl<'a, 'p> Fb<'a, 'p> {
             }
             ("sort_by" | "sort_desc_by", 2) => {
                 let (l, item) = self.list_arg(args[0], n)?;
-                let f = args[1];
-                let kt = self.apply_type(f, &[item.clone()])?;
-                if !kt.has_value() {
-                    return self.cx.unsupported(f.line, f.col, "this sort key");
-                }
-                let len = self.len_local(l);
-                let keys = self.new_list_local(len);
-                self.each(l, &item, &mut |fb, x, i| {
-                    fb.apply(f, &[(x, item.clone())], Some(&kt))?;
-                    fb.list_set(keys, i, &kt);
-                    Ok(())
-                })?;
+                let (keys, kt) = self.keys_by(l, &item, args[1])?;
                 self.check_sortable(keys, &kt, n, e);
                 self.get(l);
                 self.get(keys);
@@ -2958,7 +4166,7 @@ impl<'a, 'p> Fb<'a, 'p> {
                 let zero = self.local(&Ty::Int);
                 self.i64c(0);
                 self.set(zero);
-                let out = if n == "take" { self.list_slice(l, zero, k) } else { self.list_slice(l, k, len) };
+                let out = if n == "take" { self.list_slice(l, zero, k, &item) } else { self.list_slice(l, k, len, &item) };
                 self.get(out);
                 Ok(Ty::list(item))
             }
@@ -3015,8 +4223,7 @@ impl<'a, 'p> Fb<'a, 'p> {
                     Ok(Ty::opt(item))
                 }
                 Ty::Str => {
-                    self.gen(args[0], None)?;
-                    self.gen_as(args[1], &Ty::Int)?;
+                    self.pair(args[0], &Ty::Str, args[1], &Ty::Int)?;
                     self.host("str_get");
                     Ok(Ty::opt(Ty::Str))
                 }
@@ -3031,7 +4238,7 @@ impl<'a, 'p> Fb<'a, 'p> {
                 Ty::List(_) => {
                     let (l, item) = self.list_arg(args[0], n)?;
                     let len = self.len_local(l);
-                    let out = self.new_list_local(len);
+                    let out = self.new_list_local(len, &item);
                     let j = self.local(&Ty::Int);
                     self.each(l, &item, &mut |fb, x, i| {
                         fb.get(len);
@@ -3053,7 +4260,7 @@ impl<'a, 'p> Fb<'a, 'p> {
                 let (l, item) = self.list_arg(args[0], n)?;
                 let pair = Ty::Tuple(vec![Ty::Int, item.clone()]);
                 let len = self.len_local(l);
-                let out = self.new_list_local(len);
+                let out = self.new_list_local(len, &pair);
                 self.each(l, &item, &mut |fb, x, i| {
                     fb.new_obj(None, &[(i, Ty::Int), (x, item.clone())]);
                     fb.list_set(out, i, &pair);
@@ -3074,15 +4281,17 @@ impl<'a, 'p> Fb<'a, 'p> {
                 self.op(0x53);
                 self.op(0x1b);
                 self.set(len);
-                let out = self.new_list_local(len);
-                let y = self.local(&bt);
+                let out = self.new_list_local(len, &pair);
+                let y = self.temp(&bt);
                 self.each(a, &at, &mut |fb, x, i| {
                     fb.get(i);
                     fb.get(len);
                     fb.op(0x59);
                     fb.br_if(1); // out of the loop
-                    fb.list_get(b, i, &bt);
-                    fb.set(y);
+                    if bt.has_value() {
+                        fb.list_get(b, i, &bt);
+                        fb.set(y);
+                    }
                     fb.new_obj(None, &[(x, at.clone()), (y, bt.clone())]);
                     fb.list_set(out, i, &pair);
                     Ok(())
@@ -3104,7 +4313,7 @@ impl<'a, 'p> Fb<'a, 'p> {
                     fb.set(total);
                     Ok(())
                 })?;
-                let out = self.new_list_local(total);
+                let out = self.new_list_local(total, &item);
                 let k = self.local(&Ty::Int);
                 self.i64c(0);
                 self.set(k);
@@ -3124,7 +4333,7 @@ impl<'a, 'p> Fb<'a, 'p> {
                 let Ty::Opt(item) = &ot else { return self.cx.unsupported(e.line, e.col, "somes of this value") };
                 let item = (**item).clone();
                 let len = self.len_local(l);
-                let out = self.new_list_local(len);
+                let out = self.new_list_local(len, &item);
                 let k = self.local(&Ty::Int);
                 self.i64c(0);
                 self.set(k);
@@ -3147,8 +4356,7 @@ impl<'a, 'p> Fb<'a, 'p> {
             }
             ("contains", 2) => match t0 {
                 Ty::Str => {
-                    self.gen(args[0], None)?;
-                    self.gen_as(args[1], &Ty::Str)?;
+                    self.pair(args[0], &Ty::Str, args[1], &Ty::Str)?;
                     self.host("str_contains");
                     Ok(Ty::Bool)
                 }
@@ -3179,12 +4387,15 @@ impl<'a, 'p> Fb<'a, 'p> {
                 if item != Ty::Str && item != Ty::Never {
                     return self.cx.unsupported(e.line, e.col, "join of these values");
                 }
-                self.get(l);
+                let sep = self.local(&Ty::Str);
                 if args.len() == 2 {
                     self.gen_as(args[1], &Ty::Str)?;
                 } else {
                     self.i64c(0);
                 }
+                self.set(sep);
+                self.get(l);
+                self.get(sep);
                 self.host("join");
                 Ok(Ty::Str)
             }
@@ -3203,23 +4414,23 @@ impl<'a, 'p> Fb<'a, 'p> {
                 Ok(Ty::list(Ty::Str))
             }
             ("split", 2) => {
-                self.gen_as(args[0], &Ty::Str)?;
-                self.gen_as(args[1], &Ty::Str)?;
+                self.pair(args[0], &Ty::Str, args[1], &Ty::Str)?;
                 let msg = self.cx.msg(e.line, e.col, "E0420", "split separator can't be empty", Some("use `s.chars` to get single characters".into()));
                 self.i64c(msg);
                 self.host("split");
                 Ok(Ty::list(Ty::Str))
             }
             ("replace", 3) => {
+                let mut parts = vec![];
                 for a in args {
-                    self.gen_as(a, &Ty::Str)?;
+                    parts.push(self.gen_local(a, Some(&Ty::Str))?.0);
                 }
+                parts.into_iter().for_each(|l| self.get(l));
                 self.host("replace");
                 Ok(Ty::Str)
             }
             ("starts_with" | "ends_with", 2) => {
-                self.gen_as(args[0], &Ty::Str)?;
-                self.gen_as(args[1], &Ty::Str)?;
+                self.pair(args[0], &Ty::Str, args[1], &Ty::Str)?;
                 self.host(n);
                 Ok(Ty::Bool)
             }
@@ -3250,6 +4461,9 @@ impl<'a, 'p> Fb<'a, 'p> {
                 self.get(v);
                 self.addr();
                 self.load_slot(&inner, if is_opt { 0 } else { 8 });
+                if !inner.has_value() {
+                    self.op(0x00); // there's never a value: control doesn't get here
+                }
                 self.coerce(&inner, &t, e)?;
                 self.end();
                 Ok(t)
@@ -3349,6 +4563,7 @@ impl<'a, 'p> Fb<'a, 'p> {
         let kind = match item {
             Ty::Bool => "bool",
             Ty::List(_) => "list",
+            Ty::Map(..) => "map",
             _ => return,
         };
         let text = format!("{} can only sort numbers, strings or tuples (all of one kind); got {}", fname, kind);
@@ -3370,7 +4585,7 @@ impl<'a, 'p> Fb<'a, 'p> {
                 self.op(if less { 0x48 } else { 0x4a });
             }
             _ => {
-                let (b, a) = (self.local(t), self.local(t));
+                let (b, a) = (self.temp(t), self.temp(t));
                 self.set(b);
                 self.set(a);
                 self.get(a);
@@ -3394,7 +4609,7 @@ impl<'a, 'p> Fb<'a, 'p> {
             Ty::Bool => self.op(0x46),
             Ty::Str => self.host("str_eq"),
             _ => {
-                let (b, a) = (self.local(t), self.local(t));
+                let (b, a) = (self.temp(t), self.temp(t));
                 self.set(b);
                 self.set(a);
                 self.get(a);
@@ -3425,7 +4640,7 @@ fn same_repr(a: &Ty, b: &Ty) -> bool {
         (Ty::Never, _) => true,
         (Ty::List(x), Ty::List(y)) | (Ty::Opt(x), Ty::Opt(y)) => same_repr(x, y),
         (Ty::Tuple(x), Ty::Tuple(y)) => x.len() == y.len() && x.iter().zip(y).all(|(a, b)| same_repr(a, b)),
-        (Ty::Res(a, b), Ty::Res(c, d)) => same_repr(a, c) && same_repr(b, d),
+        (Ty::Res(a, b), Ty::Res(c, d)) | (Ty::Map(a, b), Ty::Map(c, d)) => same_repr(a, c) && same_repr(b, d),
         _ => a == b,
     }
 }
@@ -3441,7 +4656,7 @@ fn has_unknown(t: &Ty) -> bool {
         Ty::Never | Ty::None => true,
         Ty::List(x) | Ty::Opt(x) => has_unknown(x),
         Ty::Tuple(ts) => ts.iter().any(has_unknown),
-        Ty::Res(a, b) => has_unknown(a) || has_unknown(b),
+        Ty::Res(a, b) | Ty::Map(a, b) => has_unknown(a) || has_unknown(b),
         _ => false,
     }
 }
@@ -3468,21 +4683,137 @@ fn always_returns(e: &Expr) -> bool {
     }
 }
 
-fn kind(e: &Expr) -> &'static str {
+/// Builtins that call a function: compiled as loops with it inlined.
+const TAKES_FN: [&str; 11] = ["map", "where", "sort_by", "sort_desc_by", "count", "any", "all", "find", "reduce", "count_by", "group_by"];
+
+/// Whether code has a `return` or `?`, which would leave the function around a lambda.
+fn leaves(e: &Expr) -> bool {
+    let mut found = false;
+    e.walk(&mut |n: &Expr| found |= matches!(n.k, E::Return(_) | E::Try(_)));
+    found
+}
+
+/// Does `e` use the list `name` only as `name[i]` or `len(name)`, never as a whole value, in a
+/// lambda, or for another variable? `writes` is set if it changes an item.
+fn indexed_only(e: &Expr, name: &str, writes: &mut bool) -> bool {
+    let is_name = |x: &Expr| matches!(&x.k, E::Name(n) if n == name);
+    let mentions = |x: &Expr| {
+        let mut found = false;
+        x.walk(&mut |n: &Expr| found |= is_name(n));
+        found
+    };
     match &e.k {
-        E::Map(_) => "maps",
-        E::Lambda(..) => "lambdas outside pipelines",
-        _ => "this expression",
+        E::Name(n) => n != name,
+        E::Index(o, i) if is_name(o) => indexed_only(i, name, writes),
+        E::Call(f, args, _) if args.len() == 1 && is_name(&args[0]) => matches!(&f.k, E::Name(n) if n == "len"),
+        E::Attr(o, AttrName::Field(f)) if is_name(o) => f == "len",
+        E::Assign(t, _, v) if matches!(&t.k, E::Index(o, _) if is_name(o)) => {
+            *writes = true;
+            let E::Index(_, i) = &t.k else { unreachable!() };
+            indexed_only(i, name, writes) && indexed_only(v, name, writes)
+        }
+        E::Let(p, ..) | E::For(p, ..) if pat_binds(p).iter().any(|n| n == name) => false,
+        E::Lambda(..) if mentions(e) => false,
+        E::Match(_, arms) if arms.iter().any(|(p, _)| pat_binds(p).iter().any(|n| n == name)) => false,
+        _ => e.children().iter().all(|c| indexed_only(c, name, writes)),
     }
 }
 
-/// Compile the main module to a WebAssembly binary.
+fn kind(_: &Expr) -> &'static str {
+    "this expression"
+}
+
+/// Top-level variables that functions use, given the statements to run. One is left out if a
+/// function that uses it could run before it's set.
+fn shared_globals(p: &Program, stmts: &[(usize, Vec<Expr>)], defs: &[((usize, String), Rc<FnDef>)]) -> Vec<((usize, String), bool)> {
+    let uses = |d: &FnDef, x: &str| {
+        let mut found = false;
+        let mut look = |e: &Expr| e.walk(&mut |n: &Expr| found |= matches!(&n.k, E::Name(y) if y == x));
+        look(&d.body);
+        d.requires.iter().chain(&d.ensures).for_each(|(e, _)| look(e));
+        found
+    };
+    let mut out = vec![];
+    let mut called: Vec<(usize, String)> = vec![];
+    for (id, ss) in stmts {
+        for s in ss {
+            let mut names = vec![];
+            called_names(s, &mut names);
+            called.extend(names.into_iter().map(|n| (*id, n)));
+            let E::Let(pat, mutable, ..) = &s.k else { continue };
+            let bound: Vec<String> = pat_binds(pat).into_iter().filter(|x| defs.iter().any(|((m, _), d)| m == id && uses(d, x))).collect();
+            if bound.is_empty() {
+                continue;
+            }
+            let before = lower::reachable(p, called.clone());
+            out.extend(bound.into_iter().filter(|x| !before.iter().any(|((m, _), d)| m == id && uses(d, x))).map(|x| ((*id, x), *mutable)));
+        }
+    }
+    out
+}
+
+/// How much shadow stack the program can need: each function once if it can't call itself,
+/// `MAX_DEPTH` times the largest frame of those that can.
+fn stack_size(calls: &std::collections::HashSet<(u32, u32)>, frames: &[(u32, u32)]) -> u64 {
+    let mut next: HashMap<u32, Vec<u32>> = HashMap::new();
+    for (a, b) in calls {
+        next.entry(*a).or_default().push(*b);
+    }
+    let recursive = |f: u32| {
+        let (mut seen, mut todo) = (std::collections::HashSet::new(), next.get(&f).cloned().unwrap_or_default());
+        while let Some(g) = todo.pop() {
+            if g == f {
+                return true;
+            }
+            if seen.insert(g) {
+                todo.extend(next.get(&g).cloned().unwrap_or_default());
+            }
+        }
+        false
+    };
+    let once: u64 = frames.iter().map(|(_, slots)| 8 * *slots as u64).sum();
+    // (a function value's code calls a function, so twice the depth)
+    let deepest = frames.iter().filter(|(f, _)| recursive(*f)).map(|(_, slots)| 8 * *slots as u64).max().unwrap_or(0);
+    once + 2 * (MAX_DEPTH as u64 + 2) * deepest + 1024
+}
+
+/// Compile the main module (and what it uses from others) to a WebAssembly binary.
 pub fn compile(p: &Program, mid: usize) -> Result<Vec<u8>, Vec<JabrError>> {
     let m = &p.modules[mid];
+    let mut stmts = lower::imported_lets(p, mid);
+    stmts.push((mid, m.stmts.iter().map(|s| lower::qualify(p, mid, s)).collect()));
+    let has_main = matches!(m.env.get("main"), Some(Val::UserFn(d, id)) if *id == mid && d.params.is_empty());
+    let mut seeds: Vec<(usize, String)> = vec![];
+    for (id, ss) in &stmts {
+        for s in ss {
+            // any name can be a function used as a value
+            s.walk(&mut |n: &Expr| {
+                if let E::Name(x) = &n.k {
+                    seeds.push((*id, x.clone()));
+                }
+            });
+            let mut names = vec![];
+            called_names(s, &mut names);
+            seeds.extend(names.into_iter().map(|n| (*id, n)));
+        }
+    }
+    if has_main {
+        seeds.push((mid, "main".into()));
+    }
+    let defs = lower::reachable(p, seeds);
+    let globals = shared_globals(p, &stmts, &defs);
+
     let mut cx = Cx {
         p,
         mid,
         fns: HashMap::new(),
+        types: IMPORTS.iter().map(|(_, ps, r)| (ps.to_vec(), *r)).collect(),
+        pending: vec![],
+        wrappers: HashMap::new(),
+        keep: vec![],
+        calls: Default::default(),
+        globals: globals.iter().enumerate().map(|(i, (k, mutable))| (k.clone(), (DATA + 8 * i as u32, None, *mutable))).collect(),
+        data_base: DATA + 8 * globals.len() as u32,
         data: vec![],
         strings: HashMap::new(),
         errors: vec![],
@@ -3490,13 +4821,8 @@ pub fn compile(p: &Program, mid: usize) -> Result<Vec<u8>, Vec<JabrError>> {
         descs: vec![],
         desc_index: HashMap::new(),
     };
-    for item in &m.items {
-        if let Item::Use(u) = item {
-            let _ = cx.unsupported::<()>(u.line, u.col, "modules (`use`)");
-        }
-    }
-    let defs: Vec<Rc<FnDef>> = m.items.iter().filter_map(|i| if let Item::Fn(d) = i { Some(d.clone()) } else { None }).collect();
-    for (k, d) in defs.iter().enumerate() {
+    for (k, ((home, name), d)) in defs.iter().enumerate() {
+        cx.mid = *home; // types are written in the function's module
         let mut params = vec![];
         for prm in &d.params {
             if let Ok((t, r)) = cx.resolve(&prm.ty) {
@@ -3507,141 +4833,161 @@ pub fn compile(p: &Program, mid: usize) -> Result<Vec<u8>, Vec<JabrError>> {
             None => (Ty::None, vec![]),
             Some(r) => cx.resolve(r).unwrap_or((Ty::None, vec![])),
         };
-        cx.fns.insert(d.name.clone(), Rc::new(FnSig { index: FIRST_USER + k as u32, params, ret, ret_refines, def: d.clone() }));
+        cx.fns.insert((*home, name.clone()), Rc::new(FnSig { index: FIRST_USER + k as u32, module: *home, params, ret, ret_refines, def: d.clone() }));
     }
     if !cx.errors.is_empty() {
         return Err(cx.errors);
     }
-    let mut bodies: Vec<(Vec<u8>, Vec<u8>, u32)> = vec![]; // (locals, code, type index)
-    let mut types: Vec<(Vec<u8>, Option<u8>)> = IMPORTS.iter().map(|(_, ps, r)| (ps.to_vec(), *r)).collect();
-    let type_of_sig = |ps: Vec<u8>, r: Option<u8>, types: &mut Vec<(Vec<u8>, Option<u8>)>| -> u32 {
-        if let Some(i) = types.iter().position(|t| t.0 == ps && t.1 == r) {
-            return i as u32;
-        }
-        types.push((ps, r));
-        (types.len() - 1) as u32
-    };
-    for d in &defs {
-        let sig = cx.fns[&d.name].clone();
-        let ti = type_of_sig(sig.params.iter().map(|(_, t, _)| t.vt().unwrap_or(I32)).collect(), sig.ret.vt(), &mut types);
-        let mut fb = Fb::new(&mut cx, sig.params.len() as u32);
-        for (i, (pn, t, _)) in sig.params.iter().enumerate() {
-            fb.bind(pn, i as u32, t.clone(), false);
-        }
-        let ret = sig.ret.clone();
-        let result = if ret.has_value() { Some(fb.local(&ret)) } else { None };
-        // the body runs in a block, so `return` can jump to the end, where `ensures` is checked
-        fb.begin(0x02, &Ty::None);
-        fb.ret = Some((0, result, ret.clone()));
-        let ok = match result {
-            None => fb.gen_as(&d.body, &Ty::None).map(|_| ()),
-            Some(r) => fb.gen_as(&d.body, &ret).map(|_| fb.set(r)),
-        };
-        fb.end();
-        if ok.is_err() && fb.cx.errors.is_empty() {
-            let _ = fb.cx.unsupported::<()>(d.line, d.col, &format!("something in fn {}", d.name));
-        }
-        if ok.is_ok() {
-            if let Some(r) = result {
-                if !sig.ret_refines.is_empty() {
-                    let what = format!("return value of fn {}", d.name);
-                    let _ = fb.check_refines(&sig.ret_refines, r, &ret, &what, d.body.line, d.body.col);
-                }
-            }
-        }
-        if ok.is_ok() && !d.ensures.is_empty() {
-            let mut sc: HashMap<String, (u32, Ty, bool)> = sig.params.iter().enumerate().map(|(i, (pn, t, _))| (pn.clone(), (i as u32, t.clone(), false))).collect();
-            let mut names: Vec<String> = sig.params.iter().map(|(pn, _, _)| pn.clone()).collect();
-            let mut vals: Vec<(u32, Ty)> = sig.params.iter().enumerate().map(|(i, (_, t, _))| (i as u32, t.clone())).collect();
-            if let Some(r) = result {
-                sc.insert("result".into(), (r, ret.clone(), false));
-                names.push("result".into());
-                vals.push((r, ret.clone()));
-            }
-            fb.scopes.push(sc);
-            for (expr, text) in &d.ensures {
-                if fb.gen_as(expr, &Ty::Bool).is_err() {
-                    break;
-                }
-                fb.op(0x45);
-                let msg = fb.cx.msg_with(
-                    expr.line,
-                    expr.col,
-                    "E0302",
-                    &format!("ensures failed for fn {}: {}", d.name, text),
-                    Some(format!("fn {} returned a value that breaks `{}`; fix the body or the contract", d.name, text)),
-                    &names,
-                    None,
-                );
-                fb.fail_if_values(msg, &vals);
-            }
-        }
-        if let Some(r) = result {
-            fb.get(r);
-        }
-        fb.op(0x0b);
-        let (locals, code) = (fb.locals, fb.code);
-        bodies.push((locals, code, ti));
-    }
-    // main: the top-level statements, then main() if there is one
-    let main_ti = type_of_sig(vec![], None, &mut types);
-    {
-        let mut fb = Fb::new(&mut cx, 0);
-        for s in &m.stmts {
-            match fb.gen(s, Some(&Ty::None)) {
-                Ok(t) if t.has_value() => fb.drop_(),
-                Ok(_) => {}
-                Err(()) => {
-                    if fb.cx.errors.is_empty() {
-                        let _ = fb.cx.unsupported::<()>(s.line, s.col, "this statement");
+
+    // The top level first: it finds the types of the variables functions share.
+    let mut frames: Vec<(u32, u32)> = vec![]; // (call graph node, frame slots)
+    let root = Rc::new(stmts.iter().flat_map(|(_, ss)| ss.iter().cloned()).collect::<Vec<_>>());
+    let top_ti = cx.type_idx(vec![], None);
+    let top = {
+        let mut fb = Fb::new(&mut cx, &[], ANY_CLOSURE - 1, root.clone());
+        fb.top = true;
+        let mut at = 0;
+        'all: for (id, ss) in &stmts {
+            fb.cx.mid = *id;
+            fb.scopes.push(HashMap::new()); // each module's top-level names are its own
+            for s in &root[at..at + ss.len()] {
+                match fb.gen(s, Some(&Ty::None)) {
+                    Ok(t) if t.has_value() => fb.drop_(),
+                    Ok(_) => {}
+                    Err(()) => {
+                        if fb.cx.errors.is_empty() {
+                            let _ = fb.cx.unsupported::<()>(s.line, s.col, "this statement");
+                        }
+                        break 'all; // later statements would only report errors that follow from this one
                     }
-                    break; // later statements would only report errors that follow from this one
                 }
             }
+            at += ss.len();
+            fb.scopes.pop();
         }
-        let main = fb.cx.fns.get("main").map(|sig| (sig.params.is_empty(), sig.index, sig.ret.clone()));
-        if let Some((true, i, ret)) = main {
-            fb.call(i);
-            if ret.has_value() {
+        fb.cx.mid = mid;
+        if has_main {
+            let sig = fb.cx.fns[&(mid, "main".to_string())].clone();
+            let at = Expr::new(E::Lit(Lit::None), sig.def.line, sig.def.col);
+            if fb.call_sig(&sig, vec![], &at).is_ok_and(|t| t.has_value()) {
                 fb.drop_();
             }
         }
-        fb.op(0x0b);
-        let (locals, code) = (fb.locals, fb.code);
-        bodies.push((locals, code, main_ti));
+        fb.finish()
+    };
+    frames.push((ANY_CLOSURE - 1, top.2));
+
+    let mut bodies: Vec<(Vec<u8>, Vec<u8>, u32)> = vec![]; // (locals, code, type index)
+    for ((home, name), d) in &defs {
+        let sig = cx.fns[&(*home, name.clone())].clone();
+        cx.mid = *home;
+        let ti = cx.type_idx(sig.params.iter().map(|(_, t, _)| t.vt().unwrap_or(I32)).collect(), sig.ret.vt());
+        let types: Vec<&Ty> = sig.params.iter().map(|(_, t, _)| t).collect();
+        let mut fb = Fb::new(&mut cx, &types, sig.index, Rc::new(vec![d.body.clone()]));
+        for (i, (pn, t, _)) in sig.params.iter().enumerate() {
+            fb.bind(pn, i as u32, t.clone(), false);
+        }
+        if fb.function(&sig).is_err() && fb.cx.errors.is_empty() {
+            let _ = fb.cx.unsupported::<()>(d.line, d.col, &format!("something in fn {}", d.name));
+        }
+        let (locals, code, slots) = fb.finish();
+        frames.push((sig.index, slots));
+        bodies.push((locals, code, ti));
     }
+
+    // Lambda bodies and function wrappers (they can make more of them while compiling).
+    let mut k = 0;
+    while k < cx.pending.len() {
+        let pd = cx.pending[k].clone();
+        k += 1;
+        cx.mid = pd.module;
+        let types: Vec<Ty> = pd.params.iter().map(|(_, t)| t.clone()).collect();
+        let ti = cx.closure_type(&types, &pd.ret);
+        let me = Ty::Fn(vec![], Box::new(Ty::None)); // the closure itself: an address
+        let params: Vec<&Ty> = std::iter::once(&me).chain(&types).collect();
+        let body = match &pd.body {
+            Ok(b) => vec![(**b).clone()],
+            Err(_) => vec![],
+        };
+        let mut fb = Fb::new(&mut cx, &params, ANY_CLOSURE, Rc::new(body));
+        let res = match &pd.body {
+            Err(sig) => {
+                // a user function as a value: its contract is checked here, and reported where
+                // the value was called
+                let at = Expr::new(E::Lit(Lit::None), AT_SITE, 0);
+                let args: Vec<(u32, Ty)> = types.iter().enumerate().map(|(i, t)| (i as u32 + 1, t.clone())).collect();
+                fb.check_args(sig, &args, &at).and_then(|_| fb.call_sig(sig, args, &at)).map(|_| ())
+            }
+            Ok(body) => {
+                for (i, (n, t)) in pd.caps.iter().enumerate() {
+                    let l = fb.temp(t); // (still in the closure)
+                    fb.get(0);
+                    fb.addr();
+                    fb.load_slot(t, 8 * (i as u32 + 2));
+                    fb.set(l);
+                    fb.bind(n, l, t.clone(), false);
+                }
+                for (i, (n, t)) in pd.params.iter().enumerate() {
+                    fb.bind(n, i as u32 + 1, t.clone(), false);
+                }
+                fb.gen_as(body, &pd.ret).map(|_| ())
+            }
+        };
+        if res.is_err() && fb.cx.errors.is_empty() {
+            let (l, c) = pd.body.as_ref().map(|b| (b.line, b.col)).unwrap_or((0, 0));
+            let _ = fb.cx.unsupported::<()>(l, c, "something in this lambda");
+        }
+        // (the result is on the stack while the frame is released)
+        let (locals, code, slots) = fb.finish();
+        frames.push((ANY_CLOSURE, slots));
+        bodies.push((locals, code, ti));
+    }
+    cx.mid = mid;
     if !cx.errors.is_empty() {
         return Err(cx.errors);
     }
-    // the descriptor table, for the host
-    let descs = format!("[{}]", cx.descs.join(", "));
-    let descs_str = cx.string(&descs);
+    bodies.push((top.0, top.1, top_ti));
 
-    // alloc(n: i32) -> i32: a bump allocator (8-byte aligned; new memory is zeroed)
-    let alloc_ti = type_of_sig(vec![I32], Some(I32), &mut types);
-    let alloc_code: Vec<u8> = {
-        let mut c = vec![];
-        c.extend([0x23, 0x00, 0x21, 0x01]); // ptr = heap
-        c.extend([0x23, 0x00, 0x20, 0x00, 0x6a, 0x41, 0x07, 0x6a, 0x41, 0x78, 0x71, 0x24, 0x00]); // heap = (heap + n + 7) & ~7
-        // while heap > memory.size << 16: memory.grow(memory.size), trapping when out of memory
-        c.extend([0x02, 0x40, 0x03, 0x40]);
-        c.extend([0x23, 0x00, 0x3f, 0x00, 0x41, 0x10, 0x74, 0x4d, 0x0d, 0x01]);
-        c.extend([0x3f, 0x00, 0x40, 0x00, 0x41, 0x7f, 0x46, 0x04, 0x40, 0x00, 0x0b, 0x0c, 0x00, 0x0b, 0x0b]);
-        c.extend([0x20, 0x01, 0x0b]);
-        c
-    };
-    let descs_ti = type_of_sig(vec![], Some(I64), &mut types);
+    // the host's table: type descriptors, and where to look for addresses
+    let stack_after = |cx: &Cx| (cx.data_base as usize + cx.data.len() + 15) as u64 / 16 * 16;
+    let descs = format!("{{\"types\": [{}], \"globals\": [{}, {}], \"heads\": {}, \"stack\": STACK}}", cx.descs.join(", "), DATA, globals.len(), HEADS);
+    // (its own length moves the stack: write the number padded)
+    let start = (stack_after(&cx) + descs.len() as u64 + 32) / 16 * 16;
+    let descs_str = cx.string(&descs.replace("STACK", &start.to_string()));
+    let stack_bytes = stack_size(&cx.calls, &frames);
+    let pages = (start + stack_bytes).div_ceil(65536);
+    if pages > 32768 {
+        let _ = cx.unsupported::<()>(1, 1, "a recursive function with this many variables");
+        return Err(cx.errors);
+    }
+
+    // alloc(bytes, kind) -> address: from the free list for the size, or the host
+    let alloc_ti = cx.type_idx(vec![I32, I32], Some(I32));
+    let mut alloc_code: Vec<u8> = vec![0x23, ALLOCATED, 0x20, 0, 0x6a, 0x24, ALLOCATED]; // allocated += bytes
+    alloc_code.extend([0x20, 0, 0x41, 15, 0x6a, 0x41, 4, 0x76, 0x22, 2, 0x41, SMALL as u8, 0x4d, 0x04, 0x40]); // if (c = (bytes + 15) >> 4) <= SMALL
+    alloc_code.extend([0x20, 1, 0x41, SMALL as u8 + 1, 0x6c, 0x20, 2, 0x6a, 0x41, 2, 0x74, 0x41, HEADS as u8, 0x6a, 0x22, 3]); // head = HEADS + 4 * (kind * 33 + c)
+    alloc_code.extend([0x28, 2, 0, 0x22, 4, 0x04, 0x40]); // if (p = *head)
+    alloc_code.extend([0x20, 3, 0x20, 4, 0x28, 2, 0, 0x36, 2, 0, 0x20, 4, 0x0f, 0x0b, 0x0b]); // *head = *p; return p
+    alloc_code.extend([0x20, 0, 0x20, 1, 0x10]);
+    uleb(&mut alloc_code, import("alloc_slow") as u64);
+    alloc_code.push(0x0b);
+    let descs_ti = cx.type_idx(vec![], Some(I64));
     let mut descs_code = vec![0x42];
     sleb(&mut descs_code, descs_str);
     descs_code.push(0x0b);
+    // collect(): limit = gc(sp); allocated = 0
+    let mut collect_code = vec![0x23, SP, 0x10];
+    uleb(&mut collect_code, import("gc") as u64);
+    collect_code.extend([0x24, LIMIT, 0x41, 0, 0x24, ALLOCATED, 0x0b]);
     // the helpers come first, after the imports
+    bodies.insert(0, (vec![], collect_code, top_ti));
     bodies.insert(0, (vec![], descs_code, descs_ti));
-    bodies.insert(0, (vec![I32], alloc_code, alloc_ti));
+    bodies.insert(0, (vec![I32, I32, I32], alloc_code, alloc_ti));
 
     let mut out = vec![0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
     let mut b = vec![];
-    uleb(&mut b, types.len() as u64);
-    for (ps, r) in &types {
+    uleb(&mut b, cx.types.len() as u64);
+    for (ps, r) in &cx.types {
         b.push(0x60);
         uleb(&mut b, ps.len() as u64);
         b.extend(ps);
@@ -3666,57 +5012,82 @@ pub fn compile(p: &Program, mid: usize) -> Result<Vec<u8>, Vec<JabrError>> {
         uleb(&mut b, *ti as u64);
     }
     section(&mut out, 3, b);
-    // memory: the data, then the heap
-    let heap_start = ((16 + cx.data.len() + 7) / 8 * 8) as i64;
-    let pages = heap_start as u64 / 65536 + 1;
+    // the table of function values' code
+    let closures = cx.pending.len();
+    let mut b = vec![0x01, 0x70, 0x00];
+    uleb(&mut b, closures as u64);
+    section(&mut out, 4, b);
+    // memory: the free lists, the shared variables, the strings, the shadow stack, then the
+    // host's heap
     let mut b = vec![0x01, 0x00];
     uleb(&mut b, pages);
     section(&mut out, 5, b);
-    let mut b = vec![0x02, 0x7f, 0x01, 0x41];
-    sleb(&mut b, heap_start);
+    let mut b = vec![0x05];
+    b.extend([I32, 0x01, 0x41]); // SP
+    sleb(&mut b, start as i64);
     b.push(0x0b);
-    b.extend([0x7f, 0x01, 0x41, 0x00, 0x0b]); // global 1: the call depth
+    for _ in [DEPTH, ALLOCATED, LIMIT] {
+        b.extend([I32, 0x01, 0x41, 0x00, 0x0b]);
+    }
+    b.extend([I64, 0x01, 0x42, 0x00, 0x0b]); // SITE
     section(&mut out, 6, b);
     let nfn = IMPORTS.len() + bodies.len();
     let mut b = vec![];
-    uleb(&mut b, 4);
+    uleb(&mut b, 5);
     name(&mut b, "memory");
     b.extend([0x02, 0x00]);
-    name(&mut b, "main");
-    b.push(0x00);
-    uleb(&mut b, (nfn - 1) as u64);
-    name(&mut b, "alloc");
-    b.push(0x00);
-    uleb(&mut b, ALLOC as u64);
-    name(&mut b, "descs");
-    b.push(0x00);
-    uleb(&mut b, DESCS as u64);
+    name(&mut b, "site");
+    b.extend([0x03, SITE]);
+    for (n, f) in [("main", nfn as u32 - 1), ("alloc", ALLOC), ("descs", DESCS)] {
+        name(&mut b, n);
+        b.push(0x00);
+        uleb(&mut b, f as u64);
+    }
     section(&mut out, 7, b);
+    if closures > 0 {
+        let mut b = vec![0x01, 0x00, 0x41, 0x00, 0x0b];
+        uleb(&mut b, closures as u64);
+        for i in 0..closures {
+            uleb(&mut b, (FIRST_USER as usize + defs.len() + i) as u64);
+        }
+        section(&mut out, 9, b);
+    }
     let mut b = vec![];
     uleb(&mut b, bodies.len() as u64);
     for (locals, code, _) in &bodies {
         let mut f = vec![];
-        uleb(&mut f, locals.len() as u64);
+        // runs of the same type
+        let mut runs: Vec<(u64, u8)> = vec![];
         for t in locals {
-            f.extend([0x01, *t]);
+            match runs.last_mut() {
+                Some((n, u)) if u == t => *n += 1,
+                _ => runs.push((1, *t)),
+            }
+        }
+        uleb(&mut f, runs.len() as u64);
+        for (n, t) in runs {
+            uleb(&mut f, n);
+            f.push(t);
         }
         f.extend(code);
         uleb(&mut b, f.len() as u64);
         b.extend(f);
     }
     section(&mut out, 10, b);
-    let mut b = vec![0x01, 0x00, 0x41, 0x10, 0x0b];
+    let mut b = vec![0x01, 0x00, 0x41];
+    sleb(&mut b, cx.data_base as i64);
+    b.push(0x0b);
     uleb(&mut b, cx.data.len() as u64);
     b.extend(&cx.data);
     section(&mut out, 11, b);
     // names, so the host can read "in fn" lines from the engine's stack trace
     let mut names = vec![];
-    uleb(&mut names, (defs.len() + 3) as u64);
-    uleb(&mut names, ALLOC as u64);
-    name(&mut names, "alloc");
-    uleb(&mut names, DESCS as u64);
-    name(&mut names, "descs");
-    for (k, d) in defs.iter().enumerate() {
+    uleb(&mut names, (defs.len() + 4) as u64);
+    for (i, n) in [(ALLOC, "alloc"), (DESCS, "descs"), (COLLECT, "collect")] {
+        uleb(&mut names, i as u64);
+        name(&mut names, n);
+    }
+    for (k, (_, d)) in defs.iter().enumerate() {
         uleb(&mut names, (FIRST_USER as usize + k) as u64);
         name(&mut names, &format!("jabr:{}", d.name));
     }
@@ -3729,4 +5100,84 @@ pub fn compile(p: &Program, mid: usize) -> Result<Vec<u8>, Vec<JabrError>> {
     b.extend(names);
     section(&mut out, 0, b);
     Ok(out)
+}
+
+impl Fb<'_, '_> {
+    /// A user function's code: the body, then the checks on its result.
+    fn function(&mut self, sig: &FnSig) -> R<()> {
+        let d = &sig.def;
+        let root = self.root.clone();
+        let body = &root[0];
+        let result = if sig.ret.has_value() { Some(self.local(&sig.ret)) } else { None };
+        // the body runs in a block, so `return` can jump to the end, where the checks are
+        self.begin(0x02, &Ty::None);
+        self.ret = Some((0, result, sig.ret.clone()));
+        self.gen_as(body, &sig.ret)?;
+        if let Some(r) = result {
+            self.set(r);
+        }
+        self.end();
+        if let Some(r) = result {
+            self.check_refines(&sig.ret_refines, r, &sig.ret, &format!("return value of fn {}", d.name), d.line, d.col)?;
+        }
+        if !d.ensures.is_empty() {
+            let mut names: Vec<(String, u32, Ty)> = sig.params.iter().enumerate().map(|(i, (n, t, _))| (n.clone(), i as u32, t.clone())).collect();
+            match (result, &sig.ret) {
+                (Some(r), Ty::Res(ok, _)) => {
+                    // `ensures` applies to an Ok result, not to an error
+                    self.get(r);
+                    self.addr();
+                    self.i64_load(0);
+                    self.op(0x50);
+                    self.begin(0x04, &Ty::None);
+                    if ok.has_value() {
+                        let x = self.temp(ok);
+                        self.get(r);
+                        self.addr();
+                        self.load_slot(ok, 8);
+                        self.set(x);
+                        names.push(("result".into(), x, (**ok).clone()));
+                    }
+                    self.check_ensures(sig, names)?;
+                    self.end();
+                }
+                (r, _) => {
+                    names.extend(r.map(|r| ("result".to_string(), r, sig.ret.clone())));
+                    self.check_ensures(sig, names)?;
+                }
+            }
+        }
+        if let Some(r) = result {
+            self.get(r);
+        }
+        Ok(())
+    }
+
+    fn check_ensures(&mut self, sig: &FnSig, names: Vec<(String, u32, Ty)>) -> R<()> {
+        let shown: Vec<String> = names.iter().map(|(n, _, _)| n.clone()).collect();
+        let vals: Vec<(u32, Ty)> = names.iter().map(|(_, l, t)| (*l, t.clone())).collect();
+        for (expr, text) in &sig.def.ensures {
+            self.elsewhere(sig.module, names.clone(), |fb| fb.gen_as(expr, &Ty::Bool).map(|_| ()))?;
+            self.op(0x45);
+            let msg = self.cx.msg_with(
+                expr.line,
+                expr.col,
+                "E0302",
+                &format!("ensures failed for fn {}: {}", sig.def.name, text),
+                Some(format!("fn {} returned a value that breaks `{}`; fix the body or the contract", sig.def.name, text)),
+                &shown,
+                None,
+            );
+            self.fail_if_values(msg, &vals);
+        }
+        Ok(())
+    }
+
+    /// The refinement types of a call's arguments.
+    fn check_args(&mut self, sig: &FnSig, vals: &[(u32, Ty)], e: &Expr) -> R<()> {
+        for ((l, _), (pname, t, refines)) in vals.iter().zip(&sig.params) {
+            self.check_refines(refines, *l, t, &format!("argument '{}' of {}", pname, sig.def.name), e.line, e.col)?;
+        }
+        Ok(())
+    }
 }

@@ -19,6 +19,8 @@ mod error;
 mod fmt;
 #[path = "../../src/lexer.rs"]
 mod lexer;
+#[path = "../../src/lower.rs"]
+mod lower;
 #[path = "../../src/parser.rs"]
 mod parser;
 #[path = "../../src/pkg.rs"]

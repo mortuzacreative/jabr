@@ -1,0 +1,98 @@
+# csv: read and write comma-separated values (RFC 4180): quoted cells, with commas, quotes and
+# line ends inside them.
+pub type CsvErr = UnclosedQuote(line: int) | TextAfterQuote(line: int) | NoHeader
+
+# where the reader is in a cell
+type State = Start | Plain | Quoted | Closed
+
+# the rows of a CSV text, as lists of cells
+pub fn parse(text: str) -> [[str]] ! CsvErr
+  var rows = []
+  var row = []
+  var cell = []
+  var state = Start
+  var line = 1
+  var opened = 1
+  for c in text.replace("\r\n", "\n")
+    if state == Quoted
+      if c == "\""
+        state = Closed
+      else
+        cell = cell + [c]
+    else if c == "\"" and state == Closed
+      # two quotes inside a quoted cell are one
+      cell = cell + [c]
+      state = Quoted
+    else if c == "\"" and state == Start
+      state = Quoted
+      opened = line
+    else if c == "," or c == "\n"
+      row = row + [cell | join]
+      cell = []
+      state = Start
+      if c == "\n"
+        rows = rows + [row]
+        row = []
+    else if state == Closed
+      return TextAfterQuote(line)
+    else
+      cell = cell + [c]
+      state = Plain
+    if c == "\n"
+      line += 1
+  if state == Quoted
+    return UnclosedQuote(opened)
+  # a last line without a line end
+  if len(row) > 0 or state != Start
+    rows = rows + [row + [cell | join]]
+  rows
+
+# the rows after the first as maps, from the names in the first row to the cells
+pub fn records(text: str) -> [{str: str}] ! CsvErr =
+  match parse(text)?
+    [] -> NoHeader
+    [header, ..rows] -> rows | map (r -> zip(header, r) | to_map)
+
+fn quoted(cell: str) -> str =
+  if cell | needs_quotes then "\"{cell.replace("\"", "\"\"")}\"" else cell
+
+fn needs_quotes(cell: str) -> bool =
+  cell.contains(",") or cell.contains("\"") or cell.contains("\n") or cell.contains("\r")
+
+# rows as CSV text
+pub fn format(rows: [[str]]) -> str = rows | map (r -> (r | map quoted | join ",") + "\n") | join
+
+# maps as CSV text: a header with these columns, then a row for each map
+pub fn format_records(items: [{str: str}], columns: [str]) -> str =
+  format([columns] + (items | map (m -> columns | map (c -> unwrap_or(get(m, c), "")))))
+
+test "plain rows"
+  parse("a,b\n1,2\n") == Ok([["a", "b"], ["1", "2"]])
+
+test "no line end after the last row, and empty cells"
+  parse("a,,\n,b") == Ok([["a", "", ""], ["", "b"]])
+
+test "quoted cells"
+  parse("\"x, y\",\"say \"\"hi\"\"\",\"two\nlines\"\r\n\"\"\n") == Ok([["x, y", "say \"hi\"", "two\nlines"], [""]])
+
+test "nothing"
+  parse("") == Ok([])
+
+test "a quote that isn't closed"
+  parse("a\nb,\"c\nd") == Err(UnclosedQuote(2))
+
+test "text after a closing quote"
+  parse("\"a\"b\n") == Err(TextAfterQuote(1))
+
+test "records"
+  records("name,age\nada,36\nbob,25\n") == Ok([{"name": "ada", "age": "36"}, {"name": "bob", "age": "25"}])
+
+test "records need a header"
+  records("") == Err(NoHeader)
+
+test "writing, then reading, gives the same rows"
+  let rows = [["a,b", "c\"d", ""], ["e\nf", "g", "1.5"]]
+  parse(format(rows)) == Ok(rows)
+
+test "writing records"
+  format_records([{"n": "1", "x": "a,b"}, {"n": "2"}], ["n", "x"]) == "n,x\n1,\"a,b\"\n2,\n"

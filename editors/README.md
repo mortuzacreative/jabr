@@ -12,6 +12,11 @@ so any editor with LSP support can use it. It gives you:
 - **Hover:** the type of a name (`xs: [int]`, `greet: (User) -> str`).
 - **Go to definition:** for variables, parameters, functions, types and constructors, also in
   other modules.
+- **Find references:** every use of a variable, parameter, function, type, constructor or field,
+  in all the project's files, unsaved changes included. The ones in the file are highlighted.
+- **Rename:** changes all of those at once: dot calls, patterns, imports, named arguments and
+  names inside `"{...}"` too. The result is checked before anything changes: if the new name
+  would clash, hide another name or break something, nothing is renamed and you're told why.
 - **Completion:** after `.`, the record's fields and the functions that fit the value (string
   functions after a `str`); after `|`, pipeline steps; elsewhere, names in scope, functions,
   types, builtins and keywords.

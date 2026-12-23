@@ -1,0 +1,12 @@
+# Ints where floats are expected are converted, also inside lists, tuples and maps.
+fn total(xs: [float]) -> float = xs | sum
+
+let ints = [1, 2]
+let halves = [0.5]
+var fs = [1.5]
+fs = fs + [2]
+fs += [3, 4.5]
+print(total(fs), total(halves + ints), total(ints + halves), (fs | max) * 2.0)
+print((halves + ints)[1] + 0.25, (fs | map (f -> f / 2.0)))
+print(ints == [1.0, 2.0], [1.0, 2.0] == ints, ints == [1.0, 2.5], (1, 2.5) == (1.0, 2.5), [(1, 0.5)] == [(1.0, 0.5)])
+print({"a": 1} == {"a": 1.0}, {"a": 1} == {"a": 1.5}, [[1], [2]] == [[1.0], [2.0]])

@@ -1,0 +1,40 @@
+# `xs = xs + [x]` adds in place when nothing else can see the list.
+fn build(n: int) -> [int]
+  var xs = []
+  for i in range(n)
+    xs = xs + [i * i]
+  xs
+
+fn flags(n: int) -> [bool]
+  var bs = []
+  var i = 0
+  while i < n
+    bs += [i % 2 == 0, i % 3 == 0]
+    i += 1
+  bs
+
+let big = build(60000)
+print(len(big), big[-1], big | sum, flags(3), flags(40000) | count (b -> b))
+var a = [1]
+let b = a
+a = a + [2]
+let c = a
+a += [3, 4]
+a = a + [len(a), a[0]]
+print(a, b, c)
+var words = ["x"]
+
+for i in range(5)
+  let before = words
+  words = words + ["{words | last | unwrap}{i}", "w"]
+  print(before, len(words))
+
+print(words)
+var nested = [[1]]
+nested = nested + [nested[0]]
+var row = nested[0]
+row = row + [9]
+print(nested, row)
+var fs = [1.5]
+fs = fs + [2]
+print(fs)

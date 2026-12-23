@@ -1,0 +1,65 @@
+# Lists and maps are values: changing one never changes another name's.
+type Bag = {xs: [int], m: {str: int}}
+
+fn bump(xs: [int]) -> [int]
+  var ys = xs
+  for i in range(len(ys))
+    ys[i] += 10
+  ys
+
+fn sieve(n: int) -> int
+  var flags = range(n) | map (i -> i > 1)
+  var i = 2
+  while i * i < len(flags)
+    if flags[i]
+      var j = i * i
+      while j < n
+        flags[j] = false
+        j += i
+    i += 1
+  flags | count (f -> f)
+
+let a = [1, 2, 3]
+var b = a
+b[0] = 99
+print(a, b, bump(a), a, bump(b), b)
+var bag = Bag(xs: a, m: {"k": 1})
+let before = bag
+var inner = bag.xs
+inner[1] = -1
+bag.m = put(bag.m, "z", 2)
+print(before, bag, inner)
+var grid = [[0, 0], [0, 0]]
+var row = grid[0]
+row[1] = 5
+grid[1] = row
+row[0] = 7
+print(grid, row)
+var m = {"a": [1]}
+let old = m
+var got = m["a"]
+got[0] = 2
+m["b"] = got
+got[0] = 3
+print(old, m, got)
+var log = []
+
+for x in b
+  b[1] = b[1] + x
+  log = log + [b[1]]
+
+print(b, log, sieve(1000))
+var bits = [true, false, true, true]
+let kept = bits
+
+for i in range(4)
+  bits[-1 - i] = not bits[-1 - i]
+
+print(kept, bits, kept + bits, bits | reverse)
+let caught = [1, 2, 3]
+let sum_all: int -> int = n -> (caught | sum) + n
+print(sum_all(1), caught)
+
+match b
+  [first, ..rest] -> print(first, rest)
+  [] -> print("empty")

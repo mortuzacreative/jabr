@@ -12,6 +12,7 @@ mod embed;
 mod error;
 mod fmt;
 mod lexer;
+mod lower;
 mod lsp;
 mod link;
 mod parser;
@@ -19,6 +20,7 @@ mod pkg;
 mod program;
 mod prove;
 mod props;
+mod refs;
 mod suggest;
 mod wasm;
 

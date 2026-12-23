@@ -8,7 +8,13 @@
 # dependencies, a jabr.toml. Releases are git tags like v1.0.0; a version range in jabr.toml
 # picks the newest matching one.
 #
+# A repository can hold several packages: add dir = "folder/name", and tag the releases with
+# the folder's name in front, like name-v1.0.0.
+#
 # A project can use its own registry instead: `[registry] index = "URL or folder"` in its
 # jabr.toml, or the JABR_REGISTRY environment variable.
 
 [packages]
+text = { git = "https://github.com/mortuzacreative/jabr", dir = "packages/text", description = "Padding, wrapping, cutting and laying out text" }
+csv = { git = "https://github.com/mortuzacreative/jabr", dir = "packages/csv", description = "Read and write CSV: quoted cells, records by column name" }
+dates = { git = "https://github.com/mortuzacreative/jabr", dir = "packages/dates", description = "Calendar dates: parse, format, add days and months, weekdays" }

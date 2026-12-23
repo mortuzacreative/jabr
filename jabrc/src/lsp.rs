@@ -12,7 +12,8 @@ use std::io::{BufRead, Read, Write};
 use crate::ast::{Item, TypeExpr, T};
 use crate::check::Fact;
 use crate::error::JabrError;
-use crate::program::{Program, Val};
+use crate::program::{overlay_key, Program, Val};
+use crate::refs::{files_under, Project};
 
 // ---------- a little JSON ----------
 
@@ -297,6 +298,8 @@ struct Server {
     analyses: HashMap<String, Analysis>,
     /// the errors last reported for each document (for code actions)
     errors: HashMap<String, Vec<JabrError>>,
+    /// the folder the editor has open
+    root: Option<String>,
     out: std::io::Stdout,
     shut_down: bool,
 }
@@ -329,7 +332,7 @@ impl Server {
             return;
         };
         let path = uri_to_path(uri);
-        let (errors, analysis) = check_text(&text, &path);
+        let (errors, analysis) = check_open(&text, &path, self.open_texts());
         if let Some(a) = analysis {
             self.analyses.insert(uri.to_string(), a);
         }
@@ -354,6 +357,21 @@ impl Server {
         self.notify("textDocument/publishDiagnostics", obj(vec![("uri", s(uri)), ("diagnostics", J::Arr(diags))]));
     }
 
+    /// The project a file belongs to: the folder the editor has open, or the file's own.
+    fn project(&self, path: &std::path::Path) -> Project {
+        let mut files = vec![];
+        let root = self.root.as_ref().map(std::path::PathBuf::from).filter(|r| overlay_key(path).starts_with(&overlay_key(r)));
+        if let Some(dir) = root.or_else(|| path.parent().map(|p| p.to_path_buf())) {
+            files_under(&dir, &mut files);
+        }
+        Project { files, open: self.open_texts() }
+    }
+
+    /// The texts the editor has open, saved or not, by overlay_key.
+    fn open_texts(&self) -> HashMap<String, String> {
+        self.docs.iter().map(|(u, t)| (overlay_key(std::path::Path::new(&uri_to_path(u))), t.clone())).collect()
+    }
+
     fn handle(&mut self, msg: &J) -> bool {
         let method = msg.get("method").str().unwrap_or("").to_string();
         let id = msg.get("id").clone();
@@ -361,12 +379,20 @@ impl Server {
         let uri = params.get("textDocument").get("uri").str().unwrap_or("").to_string();
         match method.as_str() {
             "initialize" => {
+                let folder = match params.get("workspaceFolders") {
+                    J::Arr(fs) => fs.first().and_then(|f| f.get("uri").str()).map(String::from),
+                    _ => None,
+                };
+                self.root = folder.or_else(|| params.get("rootUri").str().map(String::from)).map(|u| uri_to_path(&u));
                 let caps = obj(vec![
                     ("textDocumentSync", obj(vec![("openClose", J::Bool(true)), ("change", n(1)), ("save", J::Bool(true))])),
                     ("documentFormattingProvider", J::Bool(true)),
                     ("documentSymbolProvider", J::Bool(true)),
                     ("hoverProvider", J::Bool(true)),
                     ("definitionProvider", J::Bool(true)),
+                    ("referencesProvider", J::Bool(true)),
+                    ("documentHighlightProvider", J::Bool(true)),
+                    ("renameProvider", obj(vec![("prepareProvider", J::Bool(true))])),
                     ("completionProvider", obj(vec![("triggerCharacters", J::Arr(vec![s("."), s("|")]))])),
                     ("codeActionProvider", obj(vec![("codeActionKinds", J::Arr(vec![s("quickfix")]))])),
                 ]);
@@ -392,7 +418,14 @@ impl Server {
                 }
                 self.diagnose(&uri);
             }
-            "textDocument/didSave" => self.diagnose(&uri),
+            "textDocument/didSave" => {
+                // files that use this one may have new errors, or none
+                let mut all: Vec<String> = self.docs.keys().cloned().collect();
+                all.sort();
+                for u in all {
+                    self.diagnose(&u);
+                }
+            }
             "textDocument/didClose" => {
                 self.docs.remove(&uri);
                 self.diagnose(&uri);
@@ -432,6 +465,55 @@ impl Server {
                     })
                     .collect();
                 self.reply(&id, J::Arr(actions));
+            }
+            "textDocument/references" | "textDocument/documentHighlight" | "textDocument/prepareRename" | "textDocument/rename" => {
+                let text = self.docs.get(&uri).cloned().unwrap_or_default();
+                let line = params.get("position").get("line").num().unwrap_or(0.0) as usize + 1;
+                let col = char_col(&text, line, params.get("position").get("character").num().unwrap_or(0.0) as usize);
+                let path = uri_to_path(&uri);
+                let path = std::path::Path::new(&path);
+                let project = self.project(path);
+                // keep the editor's own spelling of an open file's address
+                let uri_of = |p: &std::path::Path| {
+                    let key = overlay_key(p);
+                    self.docs.keys().find(|u| overlay_key(std::path::Path::new(&uri_to_path(u))) == key).cloned().unwrap_or_else(|| path_to_uri(&p.to_string_lossy()))
+                };
+                let result = match method.as_str() {
+                    "textDocument/rename" => {
+                        let new = params.get("newName").str().unwrap_or("");
+                        project.rename(path, line, col, new).map(|files| {
+                            let changes = files.iter().map(|(f, text, places, len)| {
+                                let edits = places.iter().map(|(l, c)| obj(vec![("range", range_len(text, *l, *c, *len)), ("newText", s(new))])).collect();
+                                (uri_of(f), J::Arr(edits))
+                            });
+                            obj(vec![("changes", J::Obj(changes.collect()))])
+                        })
+                    }
+                    "textDocument/prepareRename" => project.renamable(path, line, col).map(|(at, name)| {
+                        obj(vec![("range", range_len(&text, line, at, name.chars().count())), ("placeholder", s(&name))])
+                    }),
+                    _ => {
+                        let all = method.ends_with("references");
+                        let def = !all || params.get("context").get("includeDeclaration") == &J::Bool(true);
+                        // nothing here is an empty answer, not a failure
+                        let found = project.references(path, line, col, def).unwrap_or_default();
+                        let here = overlay_key(path);
+                        Ok(J::Arr(
+                            found
+                                .iter()
+                                .filter(|(f, ..)| all || overlay_key(f) == here)
+                                .map(|(f, text, l, c, len)| {
+                                    let r = ("range", range_len(text, *l, *c, *len));
+                                    if all { obj(vec![("uri", s(&uri_of(f))), r]) } else { obj(vec![r]) }
+                                })
+                                .collect(),
+                        ))
+                    }
+                };
+                match result {
+                    Ok(r) => self.reply(&id, r),
+                    Err(why) => self.reply_error(&id, -32803, &why),
+                }
             }
             "textDocument/documentSymbol" => {
                 let text = self.docs.get(&uri).cloned().unwrap_or_default();
@@ -474,9 +556,11 @@ impl Server {
 
 /// The errors `jabr check` would report for this text (as the file at `path`), and what the
 /// checker found out about its names (none if it doesn't parse).
-fn check_text(text: &str, path: &str) -> (Vec<JabrError>, Option<Analysis>) {
+/// Modules it uses are taken from `open` (by overlay_key) when the editor has them open.
+fn check_open(text: &str, path: &str, open: HashMap<String, String>) -> (Vec<JabrError>, Option<Analysis>) {
     let mut p = Program::new();
     p.collect_facts = true;
+    p.overlay = open;
     match p.load_main(text, path) {
         Err(mut e) => {
             if e.file.is_none() {
@@ -675,7 +759,7 @@ fn symbols(text: &str) -> Vec<J> {
 pub fn run() -> i32 {
     let stdin = std::io::stdin();
     let mut input = stdin.lock();
-    let mut server = Server { docs: HashMap::new(), analyses: HashMap::new(), errors: HashMap::new(), out: std::io::stdout(), shut_down: false };
+    let mut server = Server { docs: HashMap::new(), analyses: HashMap::new(), errors: HashMap::new(), root: None, out: std::io::stdout(), shut_down: false };
     loop {
         let mut length = None;
         loop {
@@ -901,6 +985,10 @@ fn match_end(lines: &[&str], line: usize) -> Option<(usize, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn check_text(text: &str, path: &str) -> (Vec<JabrError>, Option<Analysis>) {
+        check_open(text, path, HashMap::new())
+    }
 
     fn actions(src: &str) -> Vec<Action> {
         let (errors, _) = check_text(src, "t.jabr");

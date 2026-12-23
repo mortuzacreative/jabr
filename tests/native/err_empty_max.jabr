@@ -1,0 +1,3 @@
+# The largest of nothing is an error, also when the list is written as `[]`.
+print([] | sum)
+print([] | max)

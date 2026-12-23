@@ -1,0 +1,14 @@
+# Builtins that need the same answer everywhere, down to the last digit.
+type Color = Red | Green
+type Point = {x: int, y: int}
+
+print([1, 2] | zip ["a", "b", "c"], ["x", "y"] | enumerate, range(3) | enumerate, zip([1], []))
+print(["a", "b"] | zip [1, 2] | to_map, ["a", "b"] | enumerate | map ((i, x) -> "{i}{x}"))
+print(round(2.675, 2), round(0.125, 2), round(1234.5, -2), round(250, -2), round(-0.04, 1), round(2.5), round(3.5))
+print(type_of(1), type_of([1]), type_of("x"), type_of(Red), type_of(Point(1, 2)), type_of({"a": 1}), type_of((1, 2)))
+print(type_of(get([1], 0)), type_of(get([1], 5)), type_of(1.5), type_of(true))
+print(Ok([]) == Ok([1]), Ok([1]) == Ok([1.0]), unwrap_or(Err("e"), 4), unwrap(Ok(3)))
+let pairs = [[1], [2]] | zip [[3], [4]]
+var first = pairs[0].0
+first[0] = 9
+print(pairs, first)

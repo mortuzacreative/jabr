@@ -1,0 +1,64 @@
+# Values that must survive a collection: held while other code allocates and collects.
+type Node = Leaf | Tree(left: Node, value: int, right: Node)
+type Item = {name: str, tags: [str]}
+
+fn word(n: int) -> str = "w{n}-{n * 7}"
+
+fn busy(n: int) -> int
+  var total = 0
+  for i in range(n)
+    let parts = ["{i}", word(i)]
+    total += parts | map .len | sum
+  total
+
+fn noisy(s: str) -> str
+  busy(5)
+  s + "!"
+
+fn insert(t: Node, v: int) -> Node =
+  match t
+    Leaf -> Tree(Leaf, v, Leaf)
+    Tree(l, x, r) if v < x -> Tree(insert(l, v), x, r)
+    Tree(l, x, r) -> Tree(l, x, insert(r, v))
+
+fn walk(t: Node) -> [int] =
+  match t
+    Leaf -> []
+    Tree(l, x, r) -> walk(l) + [x] + walk(r)
+
+fn pick(n: int) -> str?
+  if n == 0
+    return none
+  word(n)
+
+fn tagged(n: int) -> Item = Item(name: word(n), tags: [word(n + 1), word(n + 2)])
+
+print("{noisy("a")} {noisy("b")} {noisy("c")}")
+print(noisy("x") + noisy("y") + noisy("z"), noisy("same") == noisy("same"), noisy("a") < noisy("b"))
+print([noisy("1"), noisy("2"), noisy("3")], (noisy("l"), [noisy("m")]), {noisy("k"): noisy("v")})
+var tree = Leaf
+
+for v in [5, 2, 8, 1, 9, 3, 7]
+  tree = insert(tree, v)
+
+print(walk(tree), tree)
+var counts = {}
+
+for i in range(40)
+  let key = word(i % 7)
+  if key in counts
+    counts[key] += 1
+  else
+    counts[key] = busy(1)
+
+print(counts, len(counts))
+let items = range(4) | map tagged
+print(items | map .name, items | map (i -> i.tags | join "+"), items[2] with name: noisy("new"))
+print(range(3) | map pick, range(3) | map pick | somes, unwrap_or(pick(0), noisy("none")))
+let by_len = range(30) | map word | group_by .len
+
+for (n, ws) in by_len
+  print(n, len(ws), ws | first, noisy(ws[-1]))
+
+print(noisy("a b c").split(noisy(" ")[0]), noisy("abc").replace(noisy("b")[0], noisy("-")), "ab".contains(noisy("a")[0]))
+print(range(20) | map word | sort_desc_by (w -> noisy(w)) | take 3, range(12) | map word | reduce "" ((a, w) -> a + w[0]))

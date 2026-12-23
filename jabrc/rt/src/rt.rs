@@ -1090,9 +1090,20 @@ fn call_trace() -> String {
     out
 }
 
+/// The message id of the place of the last call through a function value (lower::site_message).
+#[export_name = "jabr_site"]
+pub static SITE: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
 fn fail_with(i: i64, values: Vec<String>) -> ! {
     let _ = std::io::stdout().flush();
-    let mut text = MESSAGES.get().expect("messages are set before running")[i as usize].clone();
+    let messages = MESSAGES.get().expect("messages are set before running");
+    let mut text = messages[i as usize].clone();
+    if let Some(at_site) = text.strip_prefix('\u{2}') {
+        // an error in the contract of a function called through a value: \u{2}CODE\u{3}TEXT\u{3}REST
+        let parts: Vec<&str> = at_site.splitn(3, '\u{3}').collect();
+        let site = &messages[SITE.load(std::sync::atomic::Ordering::Relaxed) as usize];
+        text = site.replace('\u{5}', parts[0]).replace('\u{4}', parts[1]) + parts[2];
+    }
     for v in values {
         text = text.replacen('\u{1}', &v, 1);
     }
@@ -1255,6 +1266,43 @@ pub extern "C" fn jabr_now() -> f64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
 }
 
+/// round(x, digits) as Python does it: the exact value of x to that many decimal places (or, for
+/// negative digits, to tens, hundreds...), an exact half going to the even digit.
+#[no_mangle]
+pub extern "C" fn jabr_round_to(x: f64, digits: i64) -> f64 {
+    if !x.is_finite() || digits > 323 {
+        return x;
+    }
+    if digits >= 0 {
+        return format!("{:.*}", digits as usize, x).parse().unwrap_or(x);
+    }
+    // the digits of the whole part, and whether anything follows the ones that go
+    let whole = format!("{:.0}", x.abs().trunc());
+    let drop = digits.unsigned_abs() as usize;
+    if drop > whole.len() {
+        return 0.0f64.copysign(x);
+    }
+    let (keep, gone) = whole.split_at(whole.len() - drop);
+    let rest_zero = gone[1..].bytes().all(|b| b == b'0') && x.fract() == 0.0;
+    let odd = keep.bytes().last().is_some_and(|b| (b - b'0') % 2 == 1);
+    let first = gone.as_bytes()[0];
+    let up = first > b'5' || (first == b'5' && (!rest_zero || odd));
+    let zeros = "0".repeat(drop);
+    let mut kept: Vec<u8> = std::iter::once(b'0').chain(keep.bytes()).collect();
+    if up {
+        for d in kept.iter_mut().rev() {
+            if *d == b'9' {
+                *d = b'0';
+            } else {
+                *d += 1;
+                break;
+            }
+        }
+    }
+    let r: f64 = format!("{}{}", String::from_utf8(kept).unwrap(), zeros).parse().unwrap_or(0.0);
+    r.copysign(x)
+}
+
 /// Python's float modulo: the result has the sign of the divisor.
 #[no_mangle]
 pub extern "C" fn jabr_fmod(a: f64, b: f64) -> f64 {
@@ -1320,6 +1368,7 @@ pub fn functions() -> Vec<(&'static str, *const u8, Vec<A>, Option<A>)> {
         f!(jabr_fail_index, [I, I, I], None),
         f!(jabr_now, [], Some(F)),
         f!(jabr_fmod, [F, F], Some(F)),
+        f!(jabr_round_to, [F, I], Some(F)),
         f!(jabr_pow_float, [F, F], Some(F)),
         f!(jabr_pow_int, [I, I, I], Some(I)),
         f!(jabr_str_lit, [I, I], Some(I)),

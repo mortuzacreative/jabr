@@ -1,0 +1,120 @@
+# text: padding, wrapping, cutting and laying out text.
+
+# n copies of s, one after another
+pub fn repeat(s: str, n: int) -> str
+  requires n >= 0
+  ensures len(result) == len(s) * n
+  = range(n) | map (i -> s) | join
+
+# the characters from position `start` up to (not including) `end`
+pub fn slice(s: str, start: int, end: int) -> str
+  requires 0 <= start and start <= end
+  ensures len(result) <= end - start
+  = s.chars | take end | skip start | join
+
+# s with `fill` added on the left until it is `width` characters
+pub fn pad_left(s: str, width: int, fill: str) -> str
+  requires len(fill) == 1
+  ensures len(result) == max(len(s), width)
+  = repeat(fill, max(width - len(s), 0)) + s
+
+pub fn pad_right(s: str, width: int, fill: str) -> str
+  requires len(fill) == 1
+  ensures len(result) == max(len(s), width)
+  = s + repeat(fill, max(width - len(s), 0))
+
+pub fn center(s: str, width: int, fill: str) -> str
+  requires len(fill) == 1
+  ensures len(result) == max(len(s), width)
+  let gap = max(width - len(s), 0)
+  let left = div(gap, 2)
+  repeat(fill, left) + s + repeat(fill, gap - left)
+
+# "hello world" -> "Hello world"
+pub fn capitalize(s: str) -> str =
+  match s.chars
+    [] -> ""
+    [first, ..rest] -> first.upper + (rest | join)
+
+# "hello world" -> "Hello World"
+pub fn title(s: str) -> str = s.split(" ") | map capitalize | join " "
+
+# s cut to `width` characters, ending in "..." if anything was cut
+pub fn truncate(s: str, width: int) -> str
+  requires width >= 3
+  ensures len(result) <= width
+  = if len(s) <= width then s else slice(s, 0, width - 3) + "..."
+
+pub fn strip_prefix(s: str, prefix: str) -> str =
+  if s.starts_with(prefix) then s.chars | skip len(prefix) | join else s
+
+pub fn strip_suffix(s: str, suffix: str) -> str =
+  if s.ends_with(suffix) then slice(s, 0, len(s) - len(suffix)) else s
+
+# how many times `part` is in s, not overlapping
+pub fn count_of(s: str, part: str) -> int
+  requires part != ""
+  ensures result >= 0
+  = len(s.split(part)) - 1
+
+# "Hello, World!" -> "hello-world"
+pub fn slug(s: str) -> str =
+  s.lower.chars | map (c -> if c.is_digits or c.is_letters then c else " ") | join | split | join "-"
+
+# the words of s in lines of at most `width` characters (a longer word gets a line of its own)
+pub fn wrap(s: str, width: int) -> [str]
+  requires width > 0
+  var lines = []
+  var line = ""
+  for word in s.split
+    if line == ""
+      line = word
+    else if len(line) + 1 + len(word) <= width
+      line = "{line} {word}"
+    else
+      lines = lines + [line]
+      line = word
+  if line == "" then lines else lines + [line]
+
+# every line of s with `by` spaces before it
+pub fn indent(s: str, by: int) -> str
+  requires by >= 0
+  = s.split("\n") | map (l -> if l == "" then l else repeat(" ", by) + l) | join "\n"
+
+fn widest(rows: [[str]], column: int) -> int =
+  rows | map (r -> len(unwrap_or(get(r, column), ""))) | reduce 0 ((a, b) -> max(a, b))
+
+# rows of cells as lines with the columns lined up, two spaces apart
+pub fn table(rows: [[str]]) -> str
+  let columns = rows | map (r -> len(r)) | reduce 0 ((a, b) -> max(a, b))
+  let widths = range(columns) | map (c -> widest(rows, c))
+  rows | map (r -> zip(r, widths) | map ((cell, w) -> pad_right(cell, w, " ")) | join "  " | strip_right) | join "\n"
+
+# s without the spaces, tabs and line ends after its last word
+pub fn strip_right(s: str) -> str
+  ensures len(result) <= len(s)
+  = slice(s, 0, len("|{s}".trim) - 1)
+
+test "padding"
+  [pad_left("7", 3, "0"), pad_right("ab", 4, "."), center("x", 4, "-"), pad_left("long", 2, " ")] == ["007", "ab..", "-x--", "long"]
+
+test "words"
+  (capitalize("hello world"), title("the old man"), capitalize(""), slug("  Hello, Wörld! 42 ")) == ("Hello world", "The Old Man", "", "hello-wörld-42")
+
+test "cutting"
+  [truncate("abcdefgh", 6), truncate("abc", 3), slice("héllo", 1, 3), strip_prefix("v1.2", "v"), strip_suffix("a.jabr", ".jabr")] == ["abc...", "abc", "él", "1.2", "a"]
+
+test "counting"
+  (count_of("banana", "an"), count_of("abc", "z")) == (2, 0)
+
+test "wrapping"
+  wrap("the quick brown fox jumps", 9) == ["the quick", "brown fox", "jumps"]
+
+test "a word longer than the line"
+  wrap("a extraordinary b", 5) == ["a", "extraordinary", "b"]
+
+test "tables"
+  table([["name", "age"], ["ada", "36"], ["bob"]]) == "name  age\nada   36\nbob"
+
+test "indenting"
+  indent("a\n\nb", 2) == "  a\n\n  b"

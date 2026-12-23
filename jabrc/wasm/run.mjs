@@ -1,9 +1,14 @@
 // Runs a Jabr program compiled to WebAssembly (`jabr build FILE --wasm`):
 //   node jabrc/wasm/run.mjs program.wasm
-// The host functions are in host.mjs.
+// The host functions are in host.mjs. JABR_GC_STRESS=1 collects garbage at every safe point.
 import { readFileSync, writeSync } from "node:fs";
 import { Worker, isMainThread, workerData, parentPort } from "node:worker_threads";
+import { setFlagsFromString } from "node:v8";
 import { runModule } from "./host.mjs";
+
+// Compile with V8's optimizing compiler from the start: a function that is one long loop would
+// otherwise run in the baseline compiler's code to its end.
+setFlagsFromString("--no-liftoff");
 
 // The program runs in a worker with a big stack, so deep recursion (up to the 100000 nested
 // calls Jabr allows) fits; the main thread only waits for its exit code.
@@ -30,6 +35,7 @@ if (isMainThread) {
       flush();
       writeSync(2, text + "\n\n");
     },
+    { stress: process.env.JABR_GC_STRESS === "1" },
   );
   flush();
   parentPort.postMessage(code);

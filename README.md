@@ -35,7 +35,7 @@ Without the launcher: `python -m jabr run FILE` from this folder.
 | `jabr fmt FILE... [--check]` | Rewrites files in the one canonical layout (native toolchain) |
 | `jabr new NAME` | Starts a package: `jabr.toml`, `main.jabr`, `.gitignore` (native) |
 | `jabr deps [--update]` | Fetches the git dependencies in `jabr.toml`, pinned in `jabr.lock` (native) |
-| `jabr lsp` | A language server for editors: errors as you type, quick fixes, hover, go to definition, completion, formatting, outline (native; see `editors/README.md`) |
+| `jabr lsp` | A language server for editors: errors as you type, quick fixes, rename, find references, hover, go to definition, completion, formatting, outline (native; see `editors/README.md`) |
 | `--json` | Errors and test results as JSON, for editors and AI agents |
 
 ## Native toolchain (no Python needed)
@@ -72,7 +72,7 @@ Native runtime errors list the calls that led to them (`in fn pct`, `in fn ratio
 
 Native `jabr test` also runs the contract tests with random inputs (below). It makes exactly the same inputs as the interpreter, because it reproduces Python's random number generator. So it finds the same failures and shrinks them to the same counterexamples, and each call runs in its own thread with a time limit. Not native yet: lambdas that use a `var` that changes later.
 
-**WebAssembly:** `jabr build app.jabr --wasm` writes `app.wasm`, a dependency-free WebAssembly module; `node jabrc/wasm/run.mjs app.wasm` runs it. It covers numbers, strings, lists, tuples, records, sum types, optionals and results (with `?`), `match` with nested, list and guarded patterns, `with`, loops, pipelines with inline lambdas, contracts, refinement types and most builtins. Every check is kept (overflow, division by zero, bad indexes, contracts, stack overflow), with the same error messages, `values:` lines and `in fn` traces as native code. Maps, modules, files and the network give a clear E0801 error for now. Memory is never freed yet, which is fine for short programs. Recursive fib runs as fast as native code; list-heavy code is about 4× slower. `python tests/compare_wasm.py` checks it against native code on every program it can build (28 now, all identical).
+**WebAssembly:** `jabr build app.jabr --wasm` writes `app.wasm`, a dependency-free WebAssembly module; `node jabrc/wasm/run.mjs app.wasm` runs it. It covers the whole language except files, JSON, HTTP and the environment: maps, function values and closures, modules and packages, everything in the paragraphs above, and also top-level variables used inside functions, which native code can't do yet. Every check is kept, with the same error messages, `values:` lines and `in fn` traces as native code. Memory is reclaimed by a mark-and-sweep collector in the host code (`jabrc/wasm/host.mjs`), which finds what's in use from a shadow stack the program keeps. In Node, the recursive fib and the sieve run as fast as native code (39 and 91 ms); in a browser, a function that is one long loop runs a few times slower, because the engine's quick first compiler runs it to the end. `python tests/compare_wasm.py` checks every program it can build against native code (75 now, all identical), and `--gc-stress` does it with a collection at every safe point.
 
 **Playground:** `playground/` is a web page where you type Jabr and get errors as you type, formatting, and a Run button. The whole front end (lexer, parser, type checker, formatter and the WebAssembly backend) is compiled to WebAssembly too (`jabrc/web`), so programs are checked, compiled and run in the browser, and nothing is sent anywhere. Build it with `python playground/build.py` (it needs `rustup target add wasm32-unknown-unknown`), then serve the folder: `python -m http.server -d playground`. `node tests/test_web.mjs` checks that the browser front end gives the same errors as `jabr check`.
 
@@ -111,6 +111,8 @@ shared = { path = "../shared" }
 ```
 
 - **Versions:** a package's releases are its git tags (`v1.4.2` or `1.4.2`). A version range picks the newest release that matches: `^1.2` (or just `1.2`) means 1.2.0 up to, but not including, 2.0.0 (for 0.x versions, up to the next minor), `~1.2` means 1.2.x, `=1.2.3` exactly that, `>=1.0, <1.5` both, and `*` any. A `rev` pins a tag, branch or commit instead.
+- **Packages so far:** `text` (padding, wrapping, tables), `csv` (reading and writing, records by column) and `dates` (parsing, arithmetic, weekdays), in `packages/`. Each has tests and contracts.
+- **Several packages in one repository:** `dir = "packages/text"` says where one is, and its release tags start with the folder's name (`text-v1.2.0`).
 - **Registry:** a dependency written as just a version range comes from the registry, `registry/index.toml` in this repository, which maps names to git URLs. `jabr add NAME` adds the newest release to `jabr.toml` (as `^X.Y.Z`) and installs it, and `jabr search WORD` lists packages. A project can use another registry (a git repository or a folder with an `index.toml`) with `[registry] index = "..."` or the `JABR_REGISTRY` environment variable.
 - **Fetching:** `jabr deps` fetches git and registry dependencies into `.jabr/deps/` using the `git` you have, and writes the exact commits (and releases) to `jabr.lock`. Later runs reuse the locked commits until `jabr deps --update`, or until the range in `jabr.toml` no longer fits the locked release.
 - **Imports:** `use textkit` loads the package's `lib.jabr`, and `use textkit.words` loads its `words.jabr`. This works the same way in the interpreter and the native toolchain.
@@ -238,6 +240,7 @@ demo.jabr:13:36: error[E0401]: return value of fn labels: expected [str], got [i
 | `tests/compare_wasm.py`, `tests/wasm/`, `jabrc/wasm/` | The WebAssembly target: checks it against native code; the host functions (`host.mjs`) and the Node runner |
 | `jabrc/web/`, `playground/`, `tests/test_web.mjs` | The front end for the browser, the playground page, and its test |
 | `registry/index.toml` | The package registry: names and git URLs |
+| `packages/` | The packages kept in this repository: `text`, `csv`, `dates` |
 | `bench/` | Speed benchmarks of other languages |
 | `bench/tokens/` | Token benchmark: 15 programs in Jabr and Python |
 | `bench/ai/` | AI-correctness benchmark: does a model write working Jabr as often as working Python? (`python bench/ai/run.py --dry-run`) |

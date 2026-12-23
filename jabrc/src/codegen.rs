@@ -24,6 +24,7 @@ use cranelift_module::{default_libcall_names, DataDescription, DataId, FuncId, L
 
 use crate::ast::*;
 use crate::error::JabrError;
+use crate::lower::{called_names, index_only, let_name, pat_binds, qualify, var_copy_ok, AT_SITE};
 use crate::program::{Program, TiKind, TypeInfo, Val};
 use crate::rt;
 
@@ -138,6 +139,27 @@ struct Refine {
     text: String,
     alias: String,
     base: String,
+    /// where the refined value is inside the checked one (empty: it's the value itself)
+    path: Vec<Step>,
+}
+
+/// One step from a value to a part of it: list items, map keys and values, an optional's value,
+/// an Ok (0) or Err (1) value, a tuple's field.
+#[derive(Clone, Copy)]
+enum Step {
+    Item,
+    Key,
+    Val,
+    Some,
+    Tag(i64),
+    Field(usize),
+}
+
+impl Refine {
+    fn inside(mut self, step: Step) -> Self {
+        self.path.insert(0, step);
+        self
+    }
 }
 
 /// Code for a function value, compiled after the function that makes it.
@@ -173,6 +195,8 @@ struct Cx<'p, M: Module> {
     rt: HashMap<&'static str, FuncId>,
     depth: DataId,
     gc_flag: DataId,
+    /// rt::SITE: the message id of the last indirect call's place
+    site: DataId,
     /// rt::CALL_NAMES: the running function at each depth
     call_names: DataId,
     strings: HashMap<String, DataId>,
@@ -285,13 +309,7 @@ impl<'p, M: Module> Cx<'p, M> {
     /// What a name means in module `mid`. A name "lib.x" (see qualify) is item x of the
     /// module imported as lib.
     fn env_get(&self, mid: usize, name: &str) -> Option<Val> {
-        if let Some((m, item)) = name.split_once('.') {
-            if let Some(Val::Module(sub)) = self.p.modules[mid].env.get(m) {
-                return self.p.modules[*sub].env.get(item).cloned();
-            }
-            return None;
-        }
-        self.p.modules[mid].env.get(name).or_else(|| self.p.globals.get(name)).cloned()
+        crate::lower::env_get(self.p, mid, name)
     }
 
     /// The compiled user function a name refers to in the current module.
@@ -343,11 +361,8 @@ impl<'p, M: Module> Cx<'p, M> {
 
     /// Register a runtime error message; returns its id.
     fn msg(&mut self, line: usize, col: usize, code: &str, text: String, fix: Option<String>) -> i64 {
-        let mut e = JabrError::new(text, line, col, code).with_fix(fix);
-        let file = self.p.modules[self.mid].file.clone();
-        let src = self.p.sources.get(&file).map(|s| s.as_str());
-        e.file = Some(file);
-        self.messages.push(e.format(src));
+        let text = crate::lower::message(self.p, self.mid, line, col, code, &text, fix);
+        self.messages.push(text);
         (self.messages.len() - 1) as i64
     }
 
@@ -371,85 +386,78 @@ impl<'p, M: Module> Cx<'p, M> {
         self.resolve_in(te, self.mid)
     }
 
-    /// A type written in module `mid`, as a native type with its refinement rules.
+    /// A type written in module `mid`, as a native type with its refinement rules (also those of
+    /// the types inside it: `[Pos]`, `Pos?`, ...).
     fn resolve_in(&self, te: &TypeExpr, mid: usize) -> Option<(NT, Vec<Refine>)> {
-        let mut refines = vec![];
-        let mut te = te.clone();
-        loop {
-            match &te.k {
-                T::List(inner) => {
-                    let (t, r) = self.resolve_in(inner, mid)?;
-                    if !r.is_empty() {
-                        return None; // refined item types aren't checked natively yet
-                    }
-                    return Some((NT::list(t), refines));
-                }
-                T::Name(n) => {
-                    let nt = match n.as_str() {
-                        "int" => Some(NT::Int),
-                        "float" => Some(NT::Float),
-                        "bool" => Some(NT::Bool),
-                        "str" => Some(NT::Str),
-                        "none" => Some(NT::None),
-                        _ => None,
-                    };
-                    if let Some(nt) = nt {
-                        return Some((nt, refines));
-                    }
+        let one = |x: &TypeExpr, step: Step| -> Option<(NT, Vec<Refine>)> {
+            let (t, rs) = self.resolve_in(x, mid)?;
+            Some((t, rs.into_iter().map(|r| r.inside(step)).collect()))
+        };
+        Some(match &te.k {
+            T::Name(n) => match n.as_str() {
+                "int" => (NT::Int, vec![]),
+                "float" => (NT::Float, vec![]),
+                "bool" => (NT::Bool, vec![]),
+                "str" => (NT::Str, vec![]),
+                "none" => (NT::None, vec![]),
+                _ => {
                     let ti = self.p.modules[mid].types.get(n).or_else(|| self.p.prelude_types.get(n))?.clone();
-                    let (base, refine) = match &ti.kind {
-                        TiKind::Record(_) => return Some((NT::Rec(TI(ti.clone())), refines)),
-                        TiKind::Sum(_) => return Some((NT::Sum(TI(ti.clone())), refines)),
-                        TiKind::Alias(base, refine) => (base, refine),
-                    };
-                    if let Some((expr, text)) = refine {
-                        let base_text = if let T::Name(b) = &base.k { b.clone() } else { "?".into() };
-                        refines.push(Refine { expr: expr.clone(), text: text.clone(), alias: ti.name.clone(), base: base_text });
-                    }
-                    te = base.clone();
-                }
-                T::Map(k, v) => {
-                    let (kt, _) = self.resolve_in(k, mid)?;
-                    let (vt, _) = self.resolve_in(v, mid)?;
-                    return Some((NT::Map(Box::new(kt), Box::new(vt)), refines));
-                }
-                T::Opt(inner) => {
-                    let (t, _) = self.resolve_in(inner, mid)?;
-                    return Some((NT::Opt(Box::new(t)), refines));
-                }
-                T::Res(ok, er) => {
-                    let (o, _) = self.resolve_in(ok, mid)?;
-                    let (e, _) = self.resolve_in(er, mid)?;
-                    return Some((NT::Res(Box::new(o), Box::new(e)), refines));
-                }
-                T::Tuple(items) => {
-                    let mut ts = vec![];
-                    for x in items {
-                        let (t, r) = self.resolve_in(x, mid)?;
-                        if !r.is_empty() {
-                            return None;
+                    match &ti.kind {
+                        TiKind::Record(_) => (NT::Rec(TI(ti.clone())), vec![]),
+                        TiKind::Sum(_) => (NT::Sum(TI(ti.clone())), vec![]),
+                        TiKind::Alias(base, refine) => {
+                            let (t, mut refines) = self.resolve_in(base, ti.module)?;
+                            if let Some((expr, text)) = refine {
+                                refines.push(Refine { expr: expr.clone(), text: text.clone(), alias: ti.name.clone(), base: crate::lower::fmt_type(base), path: vec![] });
+                            }
+                            (t, refines)
                         }
-                        ts.push(t);
                     }
-                    return Some((NT::Tuple(ts), refines));
                 }
-                T::Fn(params, ret) => {
-                    let mut ps = vec![];
-                    for x in params {
-                        let (t, r) = self.resolve_in(x, mid)?;
-                        if !r.is_empty() || !has_value(&t) {
-                            return None;
-                        }
-                        ps.push(t);
-                    }
-                    let (r, rr) = self.resolve_in(ret, mid)?;
-                    if !rr.is_empty() {
+            },
+            T::List(x) => {
+                let (t, r) = one(x, Step::Item)?;
+                (NT::list(t), r)
+            }
+            T::Opt(x) => {
+                let (t, r) = one(x, Step::Some)?;
+                (NT::Opt(Box::new(t)), r)
+            }
+            T::Map(k, v) => {
+                let ((kt, mut r), (vt, rv)) = (one(k, Step::Key)?, one(v, Step::Val)?);
+                r.extend(rv);
+                (NT::Map(Box::new(kt), Box::new(vt)), r)
+            }
+            T::Res(ok, er) => {
+                let ((o, mut r), (e, re)) = (one(ok, Step::Tag(0))?, one(er, Step::Tag(1))?);
+                r.extend(re);
+                (NT::Res(Box::new(o), Box::new(e)), r)
+            }
+            T::Tuple(items) => {
+                let (mut ts, mut rs) = (vec![], vec![]);
+                for (i, x) in items.iter().enumerate() {
+                    let (t, r) = one(x, Step::Field(i))?;
+                    ts.push(t);
+                    rs.extend(r);
+                }
+                (NT::Tuple(ts), rs)
+            }
+            T::Fn(params, ret) => {
+                let mut ps = vec![];
+                for x in params {
+                    let (t, r) = self.resolve_in(x, mid)?;
+                    if !r.is_empty() || !has_value(&t) {
                         return None;
                     }
-                    return Some((NT::Fn(ps, Box::new(r)), refines));
+                    ps.push(t);
                 }
+                let (r, rr) = self.resolve_in(ret, mid)?;
+                if !rr.is_empty() {
+                    return None;
+                }
+                (NT::Fn(ps, Box::new(r)), vec![])
             }
-        }
+        })
     }
 }
 
@@ -798,6 +806,27 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
             {
                 return Ok(v)
             }
+            // the parts need converting: a new result, of the same kind
+            (NT::Res(a, b), NT::Res(c, d)) if v.is_some() => {
+                let v = v.unwrap();
+                let tag = self.b.ins().load(types::I64, MemFlags::trusted(), v, 0);
+                let (ok_b, err_b, merge) = (self.b.create_block(), self.b.create_block(), self.b.create_block());
+                self.b.append_block_param(merge, types::I64);
+                self.b.ins().brif(tag, err_b, &[], ok_b, &[]);
+                for (block, tag, from, to) in [(ok_b, 0, a, c), (err_b, 1, b, d)] {
+                    self.b.switch_to_block(block);
+                    let y = if **from == NT::Never || from == to {
+                        v
+                    } else {
+                        let x = self.obj_get(v, 0, from);
+                        let y = self.coerce(Some(x), from, to, e)?.unwrap_or(x);
+                        self.boxed(tag, y, to)
+                    };
+                    self.b.ins().jump(merge, &[BlockArg::Value(y)]);
+                }
+                self.b.switch_to_block(merge);
+                return Ok(Some(self.b.block_params(merge)[0]));
+            }
             // a function returning `T ! E` gives back a plain T (Ok) or an E (Err)
             (f, NT::Res(ok, er)) if !matches!(f, NT::Res(..)) => {
                 if f == &**er && er.is_obj() {
@@ -821,8 +850,60 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
             // `{}` fits any map type
             (NT::Map(a, b), NT::Map(c, d)) if (**a == NT::Never || a == c) && (**b == NT::Never || b == d) => Ok(Some(v)),
             (a, b) if a == b => Ok(Some(v)),
+            // the parts need converting ([int] where a [float] is expected): a new value
+            (NT::List(a), NT::List(b)) => {
+                let n = self.list_len(v);
+                let out = self.new_list(n, b);
+                let (lp, x) = self.loop_begin(v, a);
+                let y = self.coerce(Some(x), a, b, e)?.unwrap_or(x);
+                self.list_push(out, y, b);
+                self.loop_end(&lp);
+                Ok(Some(out))
+            }
+            (NT::Tuple(a), NT::Tuple(b)) if a.len() == b.len() => {
+                let mut parts = vec![];
+                for (i, (f, t)) in a.iter().zip(b).enumerate() {
+                    let x = self.obj_get(v, i, f);
+                    parts.push(self.coerce(Some(x), f, t, e)?.unwrap_or(x));
+                }
+                let o = self.obj_new(0, b.len());
+                for (i, (x, t)) in parts.into_iter().zip(b).enumerate() {
+                    self.obj_set(o, i, x, t);
+                }
+                Ok(Some(o))
+            }
+            (NT::Opt(a), NT::Opt(b)) => {
+                let (some, merge) = (self.b.create_block(), self.b.create_block());
+                self.b.append_block_param(merge, types::I64);
+                self.b.ins().brif(v, some, &[], merge, &[BlockArg::Value(v)]);
+                self.b.switch_to_block(some);
+                let x = self.obj_get(v, 0, a);
+                let y = self.coerce(Some(x), a, b, e)?.unwrap_or(x);
+                let bx = self.boxed(0, y, b);
+                self.b.ins().jump(merge, &[BlockArg::Value(bx)]);
+                self.b.switch_to_block(merge);
+                Ok(Some(self.b.block_params(merge)[0]))
+            }
+            (NT::Map(a, b), NT::Map(c, d)) => {
+                let items = self.rt1("jabr_map_items", &[v]);
+                let pair = |k: &NT, x: &NT| NT::list(NT::Tuple(vec![k.clone(), x.clone()]));
+                let items = self.coerce(Some(items), &pair(a, b), &pair(c, d), e)?.unwrap_or(items);
+                let kd = self.dc(c);
+                Ok(Some(self.rt1("jabr_to_map", &[items, kd])))
+            }
             _ => self.unsupported(e.line, e.col, &format!("converting {:?} to {:?}", from, to)),
         }
+    }
+
+    /// Two values to compare, both as the type that fits either ([1] == [1.0]).
+    fn same_type(&mut self, a: Value, at: &NT, b: Value, bt: &NT, e: &Expr) -> R<(Value, Value, NT)> {
+        let t = join(at, bt);
+        if !has_value(&t) {
+            return Ok((a, b, t));
+        }
+        let a = self.coerce(Some(a), at, &t, e)?.unwrap_or(a);
+        let b = self.coerce(Some(b), bt, &t, e)?.unwrap_or(b);
+        Ok((a, b, t))
     }
 
     fn gen_as(&mut self, e: &Expr, t: &NT) -> R<Option<Value>> {
@@ -867,7 +948,7 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
             E::Lit(Lit::Str(_)) | E::Str(_) => NT::Str,
             E::List(items) => {
                 let mut t = NT::Never;
-                for x in items {
+                for x in crate::lower::typed(items) {
                     let xt = self.ty_of(x, extra)?;
                     t = join(&t, &xt);
                 }
@@ -1131,7 +1212,7 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                     NT::Map(Box::new(kt), Box::new(NT::Int))
                 }
                 "count" => NT::Int,
-                "sum" => item,
+                "sum" => if item == NT::Never { NT::Int } else { item },
                 "reduce" => all.get(1).cloned().flatten().unwrap_or(NT::Never),
                 _ => NT::None,
             });
@@ -1168,6 +1249,10 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                 NT::Map(k, v) => NT::list(NT::Tuple(vec![(**k).clone(), (**v).clone()])),
                 _ => return self.unsupported(e.line, e.col, "items on this value"),
             },
+            ("zip", 2) => NT::list(NT::Tuple(vec![first.item(), ts[1].item()])),
+            ("enumerate", 1) => NT::list(NT::Tuple(vec![NT::Int, first.item()])),
+            ("round", 2) => NT::Float,
+            ("type_of", 1) => NT::Str,
             ("somes", 1) => match first.item() {
                 NT::Opt(inner) => NT::List(inner),
                 NT::Never => NT::list(NT::Never),
@@ -1178,7 +1263,14 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                 NT::Never => NT::Map(Box::new(NT::Never), Box::new(NT::Never)),
                 _ => return self.unsupported(e.line, e.col, "to_map on this value"),
             },
-            ("put", 3) | ("remove", 2) => first.clone(),
+            ("put", 3) | ("remove", 2) => match first {
+                // `{}` holds what's put in it
+                NT::Map(k, v) => {
+                    let known = |t: Box<NT>, i: usize| if *t == NT::Never { Box::new(ts.get(i).cloned().unwrap_or(NT::Never)) } else { t };
+                    NT::Map(known(k, 1), known(v, 2))
+                }
+                t => t,
+            },
             ("get", 2) => match &first {
                 NT::List(x) => NT::Opt(x.clone()),
                 NT::Map(_, v) => NT::Opt(v.clone()),
@@ -1210,6 +1302,7 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
             ("panic", _) => NT::Never,
             ("abs", 1) | ("pow", 2) => num,
             ("min", 2) | ("max", 2) => num,
+            ("sum", 1) if first.item() == NT::Never => NT::Int,
             ("min", 1) | ("max", 1) | ("sum", 1) => first.item(),
             ("div", _) | ("floor", _) | ("ceil", _) | ("int", _) | ("len", _) | ("count", 1) => NT::Int,
             ("round", 1) => NT::Int,
@@ -1221,7 +1314,7 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
             ("split", _) | ("chars", 1) | ("lines", 1) => NT::list(NT::Str),
             ("range", _) => NT::list(NT::Int),
             ("take", 2) | ("skip", 2) | ("sort", 1) | ("sort_desc", 1) | ("unique", 1) => first,
-            ("flat", 1) => first.item(),
+            ("flat", 1) => if first.item() == NT::Never { first } else { first.item() },
             _ => return self.unsupported(e.line, e.col, &format!("calling '{}'", name)),
         })
     }
@@ -1509,9 +1602,13 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                 Ok(last)
             }
             E::Let(pat, mutable, ann, value) => {
+                let mut refines = vec![];
                 let mut t = match ann {
                     Some(a) => match self.cx.resolve(a) {
-                        Some((t, _)) => t,
+                        Some((t, r)) => {
+                            refines = r;
+                            t
+                        }
                         None => return self.unsupported(a.line, a.col, "this type"),
                     },
                     None if matches!(value.k, E::Lambda(..)) => {
@@ -1540,6 +1637,7 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                 if has_value(&t) {
                     let v = self.gen_val(value, &t)?;
                     self.share(value, v, &t);
+                    self.check_refines(&refines, v, &t, &format!("let {}", let_name(pat)), e.line, e.col)?;
                     self.bind_pat(pat, v, &t, *mutable)?;
                 } else if matches!(pat.k, P::Wild) {
                     self.gen(value, None)?;
@@ -2275,7 +2373,7 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
             if bound.contains(&x) {
                 return self.unsupported(e.line, e.col, &format!("a lambda that both uses and redefines '{}'", x));
             }
-            if mutable && !self.var_copy_ok(&x, e, body) {
+            if mutable && !var_copy_ok(&self.root, &x, e, body) {
                 self.cx.errors.push(
                     JabrError::new(
                         format!("the native backend doesn't support a lambda that uses `var {}` when the variable changes after the lambda is made (or the lambda changes it) yet", x),
@@ -2307,67 +2405,6 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
         });
         let vals: Vec<(Value, NT)> = caps.into_iter().map(|(_, v, t)| (v, t)).collect();
         Ok(self.closure_obj(id, "lambda", &vals))
-    }
-
-    /// Can the lambda at `lam` (with body `body`) keep a copy of `var x`? Only when the copy
-    /// can't differ from the variable: every change to x comes before the lambda in the code,
-    /// no loop holds both a change and the lambda, and the lambda doesn't change x.
-    fn var_copy_ok(&self, x: &str, lam: &Expr, body: &Expr) -> bool {
-        fn changes(e: &Expr, x: &str) -> bool {
-            let target_is = |t: &Expr| -> bool {
-                let mut t = t;
-                loop {
-                    match &t.k {
-                        E::Name(n) => return n == x,
-                        E::Index(o, _) | E::Attr(o, _) => t = o,
-                        _ => return false,
-                    }
-                }
-            };
-            matches!(&e.k, E::Assign(t, _, _) if target_is(t))
-        }
-        let mut inside = false;
-        body.walk(&mut |n: &Expr| inside |= changes(n, x));
-        if inside {
-            return false;
-        }
-        // walk the enclosing code, keeping the loops we're in
-        fn visit<'a>(e: &'a Expr, x: &str, lam: &Expr, loops: &mut Vec<*const Expr>, lam_loops: &mut Option<Vec<*const Expr>>, bad: &mut bool) {
-            if std::ptr::eq(e, lam) || (matches!(e.k, E::Lambda(..)) && e.line == lam.line && e.col == lam.col) {
-                *lam_loops = Some(loops.clone());
-                return;
-            }
-            if changes(e, x) {
-                let after = (e.line, e.col) > (lam.line, lam.col);
-                let shared_loop = lam_loops.as_ref().map_or(false, |ll| ll.iter().any(|l| loops.contains(l)));
-                if after || shared_loop {
-                    *bad = true;
-                }
-                // a change before the lambda inside a loop that also holds the lambda: checked
-                // when the lambda is found (below), from the loops it shares
-                if lam_loops.is_none() {
-                    PENDING_CHANGE_LOOPS.with(|p| p.borrow_mut().push(loops.clone()));
-                }
-            }
-            let is_loop = matches!(e.k, E::For(..) | E::While(..));
-            if is_loop {
-                loops.push(e as *const Expr);
-            }
-            for c in e.children() {
-                visit(c, x, lam, loops, lam_loops, bad);
-            }
-            if is_loop {
-                loops.pop();
-            }
-        }
-        PENDING_CHANGE_LOOPS.with(|p| p.borrow_mut().clear());
-        let (mut loops, mut lam_loops, mut bad) = (vec![], None, false);
-        for e in self.root.iter() {
-            visit(e, x, lam, &mut loops, &mut lam_loops, &mut bad);
-        }
-        let Some(ll) = lam_loops else { return false };
-        let earlier_in_shared_loop = PENDING_CHANGE_LOOPS.with(|p| p.borrow().iter().any(|cl| cl.iter().any(|l| ll.contains(l))));
-        !bad && !earlier_in_shared_loop
     }
 
     /// A user function as a value, through a wrapper with the closure calling convention.
@@ -2403,6 +2440,13 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
         for (s, t) in srcs.into_iter().zip(ps) {
             args.push(self.arg_val(s, t, e)?);
         }
+        // where the call is, for errors in the contract of the function called (see fn_value)
+        let site = crate::lower::site_message(self.cx.p, self.cx.mid, e.line, e.col);
+        self.cx.messages.push(site);
+        let site = self.ic(self.cx.messages.len() as i64 - 1);
+        let gv = self.cx.module.declare_data_in_func(self.cx.site, self.b.func);
+        let addr = self.b.ins().global_value(types::I64, gv);
+        self.b.ins().store(MemFlags::trusted(), site, addr, 0);
         let code = self.b.ins().load(types::I64, MemFlags::trusted(), f, 16);
         let sig = self.closure_sig(ps, ret);
         let sref = self.b.import_signature(sig);
@@ -2502,6 +2546,9 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
             self.rt("jabr_map_count_add", &[m, bits, kd]);
             self.loop_end(&lp);
             return Ok((Some(m), NT::Map(Box::new(item), Box::new(NT::Int))));
+        }
+        if name == "sum" && item == NT::Never {
+            return Ok((Some(self.ic(0)), NT::Int)); // `[] | sum`
         }
         if name == "sum" || (name == "count" && rest.is_empty()) {
             if name == "count" {
@@ -2665,6 +2712,8 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                 (NT::Str, NT::Str) => return Ok((self.rt1("jabr_str_concat", &[a, b]), NT::Str)),
                 (NT::List(_), NT::List(_)) => {
                     let t = join(ta, tb);
+                    let a = self.coerce(Some(a), ta, &t, e)?.unwrap_or(a);
+                    let b = self.coerce(Some(b), tb, &t, e)?.unwrap_or(b);
                     let w = self.ic(width(&t.item()));
                     return Ok((self.rt1("jabr_list_concat", &[a, b, w]), t));
                 }
@@ -2828,7 +2877,8 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                     }
                 }
                 (NT::List(_), NT::List(_)) | (NT::Map(..), NT::Map(..)) if op == "==" || op == "!=" => {
-                    let d = self.dc(&join(&lt, &rt));
+                    let (a, b, t) = self.same_type(a, &lt, b, &rt, e)?;
+                    let d = self.dc(&t);
                     let eq = self.rt1("jabr_list_eq", &[a, b, d]);
                     if op == "==" {
                         eq
@@ -2837,7 +2887,8 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                     }
                 }
                 (x, _) if x.is_obj() => {
-                    let d = self.dc(&join(&lt, &rt));
+                    let (a, b, t) = self.same_type(a, &lt, b, &rt, e)?;
+                    let d = self.dc(&t);
                     if op == "==" || op == "!=" {
                         let eq = self.rt1("jabr_list_eq", &[a, b, d]);
                         if op == "==" {
@@ -2865,12 +2916,48 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
         Ok((Some(v), t))
     }
 
+    /// Before changing the list in `var`: copy it if another name may see it (lists are values).
+    fn own_list(&mut self, var: Variable) {
+        let list = self.b.use_var(var);
+        let shared = self.b.ins().load(types::I64, MemFlags::trusted(), list, LIST_SHARED);
+        let copy_b = self.b.create_block();
+        let cont = self.b.create_block();
+        self.b.ins().brif(shared, copy_b, &[], cont, &[]);
+        self.b.switch_to_block(copy_b);
+        let copied = self.rt1("jabr_list_copy", &[list]);
+        self.b.def_var(var, copied);
+        self.b.ins().jump(cont, &[]);
+        self.b.switch_to_block(cont);
+    }
+
     fn gen_assign(&mut self, e: &Expr, target: &Expr, op: &str, value: &Expr) -> R<(Option<Value>, NT)> {
         match &target.k {
             E::Name(n) => {
                 let Some((var, t, _)) = self.lookup(n) else {
                     return self.unsupported(target.line, target.col, &format!("the name '{}' here", n));
                 };
+                if let (NT::List(item), Some(new)) = (&t, crate::lower::appended(n, op, value)) {
+                    // `xs = xs + [x]`: add to the list itself, unless something else can see it
+                    let mut it = (**item).clone();
+                    for x in new {
+                        it = join(&it, &self.ty_of(x, &mut vec![])?);
+                    }
+                    if it == **item || **item == NT::Never {
+                        let mut vals = vec![];
+                        for x in new {
+                            let v = self.gen_val(x, &it)?;
+                            self.share(x, v, &it);
+                            vals.push(v);
+                        }
+                        self.own_list(var);
+                        let list = self.b.use_var(var);
+                        for v in vals {
+                            self.list_push(list, v, &it);
+                        }
+                        self.set_type(n, NT::list(it));
+                        return Ok((None, NT::None));
+                    }
+                }
                 let v = if op == "=" {
                     let vt = self.ty_of(value, &mut vec![])?;
                     let t2 = if t.is_container() { join(&t, &vt) } else { t.clone() };
@@ -2924,17 +3011,7 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                     self.store_at(data, j, v, &item);
                     return Ok((None, NT::None));
                 }
-                // copy first if another name may see this list (lists are values)
-                let list = self.b.use_var(var);
-                let shared = self.b.ins().load(types::I64, MemFlags::trusted(), list, LIST_SHARED);
-                let copy_b = self.b.create_block();
-                let cont = self.b.create_block();
-                self.b.ins().brif(shared, copy_b, &[], cont, &[]);
-                self.b.switch_to_block(copy_b);
-                let copied = self.rt1("jabr_list_copy", &[list]);
-                self.b.def_var(var, copied);
-                self.b.ins().jump(cont, &[]);
-                self.b.switch_to_block(cont);
+                self.own_list(var);
                 let list = self.b.use_var(var);
                 let i = self.gen_val(idx, &NT::Int)?;
                 let v = if op == "=" {
@@ -3194,6 +3271,62 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
 
     fn check_refines(&mut self, refines: &[Refine], v: Value, t: &NT, what: &str, line: usize, col: usize) -> R<()> {
         for r in refines {
+            self.check_refine(r, &r.path, v, t, what, line, col)?;
+        }
+        Ok(())
+    }
+
+    /// Check one rule on the parts of v that `path` leads to.
+    #[allow(clippy::too_many_arguments)]
+    fn check_refine(&mut self, r: &Refine, path: &[Step], v: Value, t: &NT, what: &str, line: usize, col: usize) -> R<()> {
+        if let Some((step, rest)) = path.split_first() {
+            // the check is skipped when there's no such part (none, or the other kind of result)
+            let cond = match step {
+                Step::Some => Some(self.b.ins().icmp_imm(IntCC::NotEqual, v, 0)),
+                Step::Tag(k) => {
+                    let tag = self.b.ins().load(types::I64, MemFlags::trusted(), v, 0);
+                    Some(self.b.ins().icmp_imm(IntCC::Equal, tag, *k))
+                }
+                _ => None,
+            };
+            let done = cond.map(|c| {
+                let (inner, done) = (self.b.create_block(), self.b.create_block());
+                self.b.ins().brif(c, inner, &[], done, &[]);
+                self.b.switch_to_block(inner);
+                done
+            });
+            let looped = match (step, t) {
+                (Step::Item, NT::List(x)) => Some((v, (**x).clone())),
+                (Step::Key, NT::Map(k, _)) => {
+                    let w = self.ic(width(k));
+                    Some((self.rt1("jabr_map_keys", &[v, w]), (**k).clone()))
+                }
+                (Step::Val, NT::Map(_, x)) => {
+                    let w = self.ic(width(x));
+                    Some((self.rt1("jabr_map_values", &[v, w]), (**x).clone()))
+                }
+                _ => None,
+            };
+            if let Some((list, item)) = looped {
+                let (lp, x) = self.loop_begin(list, &item);
+                self.check_refine(r, rest, x, &item, what, line, col)?;
+                self.loop_end(&lp);
+            } else {
+                let (i, part) = match (step, t) {
+                    (Step::Some, NT::Opt(x)) | (Step::Tag(0), NT::Res(x, _)) | (Step::Tag(_), NT::Res(_, x)) => (0, (**x).clone()),
+                    (Step::Field(i), NT::Tuple(ts)) => (*i, ts[*i].clone()),
+                    _ => return self.unsupported(line, col, "a refinement type here"),
+                };
+                let x = self.obj_get(v, i, &part);
+                self.check_refine(r, rest, x, &part, what, line, col)?;
+            }
+            if let Some(done) = done {
+                self.b.ins().jump(done, &[]);
+                self.b.switch_to_block(done);
+            }
+            return Ok(());
+        }
+        {
             self.scopes.push(HashMap::new());
             self.bind("it", v, t.clone(), false);
             let ok = self.gen_val(&r.expr, &NT::Bool)?;
@@ -3307,6 +3440,84 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                 });
             }
             ("read_line", 0) => return Ok((Some(self.rt1("jabr_read_line", &[])), NT::Opt(Box::new(NT::Str)))),
+            ("zip", 2) | ("enumerate", 1) => {
+                let mut lists = vec![];
+                for x in srcs {
+                    let (l, t) = self.arg_any(x)?;
+                    if !t.is_list() {
+                        return self.unsupported(e.line, e.col, &format!("{} on this value", name));
+                    }
+                    lists.push((l, t.item()));
+                }
+                let t = NT::Tuple(if name == "zip" { vec![lists[0].1.clone(), lists[1].1.clone()] } else { vec![NT::Int, lists[0].1.clone()] });
+                let zero = self.ic(0);
+                let out = self.new_list(zero, &t);
+                if lists.iter().any(|(_, it)| *it == NT::Never) {
+                    return Ok((Some(out), NT::list(t))); // nothing to pair with
+                }
+                let (lp, x) = self.loop_begin(lists[0].0, &lists[0].1.clone());
+                let i = self.b.use_var(lp.idx);
+                let mut parts = vec![(x, lists[0].1.clone())];
+                if name == "zip" {
+                    let (other, it) = lists[1].clone();
+                    let len = self.list_len(other);
+                    let more = self.b.ins().icmp(IntCC::SignedLessThan, i, len);
+                    let go = self.b.create_block();
+                    self.b.ins().brif(more, go, &[], lp.exit, &[]);
+                    self.b.switch_to_block(go);
+                    parts.push((self.load_item(other, i, &it), it));
+                } else {
+                    parts.insert(0, (i, NT::Int));
+                }
+                let o = self.obj_new(0, 2);
+                for (k, (v, vt)) in parts.into_iter().enumerate() {
+                    if vt.is_container() {
+                        let one = self.ic(1);
+                        self.b.ins().store(MemFlags::trusted(), one, v, LIST_SHARED); // now two places see it
+                    }
+                    self.obj_set(o, k, v, &vt);
+                }
+                self.list_push(out, o, &t);
+                self.loop_end(&lp);
+                return Ok((Some(out), NT::list(t)));
+            }
+            ("round", 2) => {
+                let mut it = srcs.into_iter();
+                let x = self.arg_val(it.next().unwrap(), &NT::Float, e)?;
+                let k = self.arg_val(it.next().unwrap(), &NT::Int, e)?;
+                return Ok((Some(self.rt1("jabr_round_to", &[x, k])), NT::Float));
+            }
+            ("type_of", 1) => {
+                let (v, t) = self.arg_any(srcs.into_iter().next().unwrap())?;
+                fn kind(t: &NT) -> String {
+                    match t {
+                        NT::Int => "int".into(),
+                        NT::Float => "float".into(),
+                        NT::Bool => "bool".into(),
+                        NT::Str => "str".into(),
+                        NT::List(_) => "list".into(),
+                        NT::Map(..) => "map".into(),
+                        NT::Tuple(_) => "tuple".into(),
+                        NT::Fn(..) => "fn".into(),
+                        NT::Res(..) => "result".into(),
+                        NT::Rec(ti) | NT::Sum(ti) => ti.0.name.clone(),
+                        NT::Opt(x) => kind(x),
+                        NT::None | NT::Never => "none".into(),
+                    }
+                }
+                let text = self.str_lit(&kind(&t));
+                if !matches!(t, NT::Opt(_)) {
+                    return Ok((Some(text), NT::Str));
+                }
+                let none = self.str_lit("none");
+                return Ok((Some(self.b.ins().select(v, text, none)), NT::Str));
+            }
+            ("int", 1) if matches!(self.arg_type(&srcs[0]), Ok(NT::Bool)) => {
+                self.arg_any(srcs.into_iter().next().unwrap())?;
+                let msg = self.cx.msg(e.line, e.col, "E0709", "can't convert a bool to int".into(), None);
+                self.fail_now(msg);
+                return Ok((None, NT::Never));
+            }
             ("somes", 1) => {
                 let (l, lt) = self.arg_any(srcs.into_iter().next().unwrap())?;
                 let t = self.call_type_with(name, vec![lt], e)?;
@@ -3371,6 +3582,10 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                 let mut it = srcs.into_iter();
                 let (m, mt) = self.arg_any(it.next().unwrap())?;
                 let NT::Map(kt, vt) = mt else { unreachable!() };
+                if *vt == NT::Never {
+                    self.arg_any(it.next().unwrap())?;
+                    return Ok((Some(self.ic(0)), NT::Opt(vt))); // nothing is in `{}`
+                }
                 let k = self.arg_val(it.next().unwrap(), &kt, e)?;
                 let i = self.map_find(m, k, &kt);
                 let found = self.b.ins().icmp_imm(IntCC::SignedGreaterThanOrEqual, i, 0);
@@ -3392,8 +3607,14 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
             {
                 let mut it = srcs.into_iter();
                 let (m, mt) = self.arg_any(it.next().unwrap())?;
-                let NT::Map(kt, vt) = mt.clone() else { unreachable!() };
+                let NT::Map(mut kt, mut vt) = mt else { unreachable!() };
                 let rest: Vec<Src> = it.collect();
+                for (t, i) in [(&mut kt, 0), (&mut vt, 1)] {
+                    if let (NT::Never, Some(x)) = (&**t, rest.get(i)) {
+                        **t = self.arg_type(x)?; // `{}` holds what's put in it
+                    }
+                }
+                let mt = NT::Map(kt.clone(), vt.clone());
                 return match (name, rest.len()) {
                     ("keys", 0) => {
                         let w = self.ic(width(&kt));
@@ -3707,6 +3928,7 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                 let sep = if n == 2 { vals[1] } else { self.ic(0) };
                 (self.rt1("jabr_str_join", &[vals[0], sep]), NT::Str)
             }
+            ("contains", 2, NT::List(item)) if **item == NT::Never => (self.b.ins().iconst(types::I8, 0), NT::Bool),
             ("contains", 2, NT::List(item)) => {
                 let item = (**item).clone();
                 let x = self.coerce(Some(vals[1]), &ts[1], &item, e)?.unwrap();
@@ -3727,7 +3949,7 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
             }
             ("flat", 1, NT::List(_)) => {
                 let w = self.ic(width(&t0.item().item()));
-                (self.rt1("jabr_list_flat", &[vals[0], w]), t0.item())
+                (self.rt1("jabr_list_flat", &[vals[0], w]), if t0.item() == NT::Never { t0.clone() } else { t0.item() })
             }
             ("take" | "skip", 2, NT::List(_)) => {
                 let neg = self.b.ins().icmp_imm(IntCC::SignedLessThan, vals[1], 0);
@@ -3880,9 +4102,13 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
 
     fn emit_return(&mut self, v: Option<Value>) -> R<()> {
         if let Some(info) = self.info.clone() {
+            if let Some(v) = v {
+                let what = format!("return value of fn {}", info.def.name);
+                self.check_refines(&info.ret_refines, v, &info.ret.clone(), &what, info.def.line, info.def.col)?;
+            }
             if let (Some(v), NT::Res(ok, _)) = (v, &info.ret) {
-                // `ensures` and refinements apply to an Ok result, not to an error
-                if !info.def.ensures.is_empty() || !info.ret_refines.is_empty() {
+                // `ensures` applies to an Ok result, not to an error
+                if !info.def.ensures.is_empty() {
                     let ok_t = (**ok).clone();
                     let tag = self.b.ins().load(types::I64, MemFlags::trusted(), v, 0);
                     let is_ok = self.b.ins().icmp_imm(IntCC::Equal, tag, 0);
@@ -3906,12 +4132,10 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
         Ok(())
     }
 
-    /// Refinement and `ensures` checks on a function's result.
+    /// The `ensures` checks on a function's result.
     fn check_return(&mut self, info: &Rc<FnInfo>, v: Value, t: &NT) -> R<()> {
         {
             {
-                let what = format!("return value of fn {}", info.def.name);
-                self.check_refines(&info.ret_refines, v, t, &what, info.def.line, info.def.col)?;
                 if !info.def.ensures.is_empty() {
                     self.scopes.push(HashMap::new());
                     self.bind("result", v, t.clone(), false);
@@ -3946,46 +4170,7 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
     }
 }
 
-thread_local! {
-    /// var_copy_ok: the loops around each change of the variable found before the lambda.
-    static PENDING_CHANGE_LOOPS: std::cell::RefCell<Vec<Vec<*const Expr>>> = std::cell::RefCell::new(vec![]);
-}
-
 /// A container type whose items aren't known yet (`[]`, `{}`).
-/// Does `e` use the list `name` only as `name[i]` (reads, and changes of single items), never
-/// as a whole value and never rebinding the name? `writes` is set if it changes an item.
-fn index_only(e: &Expr, name: &str, writes: &mut bool) -> bool {
-    let is_name = |x: &Expr| matches!(&x.k, E::Name(n) if n == name);
-    match &e.k {
-        E::Name(n) => n != name,
-        E::Index(o, i) if is_name(o) => index_only(i, name, writes),
-        E::Assign(t, _, v) if matches!(&t.k, E::Index(o, _) if is_name(o)) => {
-            *writes = true;
-            let E::Index(_, i) = &t.k else { unreachable!() };
-            index_only(i, name, writes) && index_only(v, name, writes)
-        }
-        E::Let(p, ..) | E::For(p, ..) if pat_binds(p).iter().any(|n| n == name) => false,
-        E::Lambda(ps, _) if ps.iter().any(|p| p == name) => false,
-        E::Match(_, arms) if arms.iter().any(|(p, _)| pat_binds(p).iter().any(|n| n == name)) => false,
-        _ => e.children().iter().all(|c| index_only(c, name, writes)),
-    }
-}
-
-/// The names a pattern binds.
-fn pat_binds(p: &Pat) -> Vec<String> {
-    match &p.k {
-        P::Bind(n) => vec![n.clone()],
-        P::Ctor(_, ps) | P::Tuple(ps) => ps.iter().flat_map(pat_binds).collect(),
-        P::List(ps, rest) => {
-            let mut v: Vec<String> = ps.iter().flat_map(pat_binds).collect();
-            v.extend(rest.iter().filter(|r| *r != "_").cloned());
-            v
-        }
-        P::Guard(p, _) => pat_binds(p),
-        _ => vec![],
-    }
-}
-
 fn has_unknown(t: &NT) -> bool {
     match t {
         NT::Never => true,
@@ -4020,45 +4205,6 @@ fn kind_name(e: &Expr) -> &'static str {
         E::Attr(..) => "this field access",
         _ => "this expression",
     }
-}
-
-/// Names of user functions an expression may call.
-/// A copy of `e` (code in module `mid`) where `lib.x`, for a module imported as `use lib`,
-/// becomes the single name "lib.x"; Cx::env_get looks such names up in that module.
-fn qualify(p: &Program, mid: usize, e: &Expr) -> Expr {
-    fn go(p: &Program, mid: usize, e: &mut Expr) {
-        if let E::Attr(obj, AttrName::Field(x)) = &e.k {
-            if let E::Name(m) = &obj.k {
-                if matches!(p.modules[mid].env.get(m), Some(Val::Module(_))) {
-                    e.k = E::Name(format!("{}.{}", m, x));
-                    return;
-                }
-            }
-        }
-        for c in e.children_mut() {
-            go(p, mid, c);
-        }
-    }
-    let mut e = e.clone();
-    go(p, mid, &mut e);
-    e
-}
-
-fn called_names(e: &Expr, out: &mut Vec<String>) {
-    e.walk(&mut |n: &Expr| match &n.k {
-        E::Call(f, args, _) | E::Pipe(_, f, args) => {
-            if let E::Name(x) | E::Attr(_, AttrName::Field(x)) = &f.k {
-                out.push(x.clone());
-            }
-            for a in args {
-                if let E::Name(x) = &a.k {
-                    out.push(x.clone()); // a function passed to map, where, ...
-                }
-            }
-        }
-        E::Attr(_, AttrName::Field(x)) => out.push(x.clone()),
-        _ => {}
-    });
 }
 
 pub struct Native {
@@ -4126,6 +4272,7 @@ pub fn compile_props(p: &Program, mid: usize, spec: &PropSpec) -> Result<PropNat
         jb.symbol(*name, *ptr);
     }
     jb.symbol("jabr_gc_flag", crate::gc::GC_FLAG.as_ptr() as *const u8);
+    jb.symbol("jabr_site", rt::SITE.as_ptr() as *const u8);
     jb.symbol("jabr_call_top", rt::CALL_TOP.as_ptr() as *const u8);
     jb.symbol("jabr_call_names", std::ptr::addr_of!(rt::CALL_NAMES) as *const u8);
     let g = generate_with(p, mid, JITModule::new(jb), None, Some(spec))?;
@@ -4151,6 +4298,7 @@ fn compile_jit(p: &Program, mid: usize, test: Option<usize>) -> Result<Native, V
         jb.symbol(*name, *ptr);
     }
     jb.symbol("jabr_gc_flag", crate::gc::GC_FLAG.as_ptr() as *const u8);
+    jb.symbol("jabr_site", rt::SITE.as_ptr() as *const u8);
     jb.symbol("jabr_call_top", rt::CALL_TOP.as_ptr() as *const u8);
     jb.symbol("jabr_call_names", std::ptr::addr_of!(rt::CALL_NAMES) as *const u8);
     let g = generate(p, mid, JITModule::new(jb), test)?;
@@ -4244,6 +4392,7 @@ fn generate_with<M: Module>(p: &Program, mid: usize, mut module: M, test: Option
     }
     let depth = module.declare_data("jabr_call_top", Linkage::Import, true, false).expect("declare call top");
     let call_names = module.declare_data("jabr_call_names", Linkage::Import, true, false).expect("declare call names");
+    let site = module.declare_data("jabr_site", Linkage::Import, true, false).expect("declare site");
     let gc_flag = module.declare_data("jabr_gc_flag", Linkage::Import, true, false).expect("declare gc flag");
 
     let mut cx = Cx {
@@ -4254,6 +4403,7 @@ fn generate_with<M: Module>(p: &Program, mid: usize, mut module: M, test: Option
         rt: rt_ids,
         depth,
         gc_flag,
+        site,
         call_names,
         strings: HashMap::new(),
         messages: vec![],
@@ -4275,13 +4425,7 @@ fn generate_with<M: Module>(p: &Program, mid: usize, mut module: M, test: Option
         }).collect()
     };
 
-    // Imported modules' top-level `let`s run first, in the order their loading finished (as in
-    // the interpreter, which skips their other statements); then the main module's statements.
-    let mut stmts: Vec<(usize, Vec<Expr>)> = vec![];
-    for &id in p.load_order.iter().filter(|&&id| id != 0 && id != mid) {
-        let lets = p.modules[id].stmts.iter().filter(|s| matches!(s.k, E::Let(..))).map(|s| qualify(p, id, s)).collect();
-        stmts.push((id, lets));
-    }
+    let mut stmts = crate::lower::imported_lets(p, mid);
     // `jabr test`: the main module's `let`s, then one test's statements; its last line is
     // checked (TestCheck) instead of run as a statement.
     let mut check: Option<TestCheck> = None;
@@ -4338,26 +4482,7 @@ fn generate_with<M: Module>(p: &Program, mid: usize, mut module: M, test: Option
     if test.is_none() && props.is_none() && matches!(m.env.get("main"), Some(Val::UserFn(d, id)) if *id == mid && d.params.is_empty()) {
         queue.push((mid, "main".into()));
     }
-    let mut defs: HashMap<(usize, String), Rc<FnDef>> = HashMap::new();
-    while let Some((id, n)) = queue.pop() {
-        let Some(Val::UserFn(d, home)) = cx.env_get(id, &n) else { continue };
-        let key = (home, d.name.clone());
-        if defs.contains_key(&key) {
-            continue;
-        }
-        let mut d = (*d).clone();
-        d.body = qualify(p, home, &d.body);
-        for (e, _) in d.requires.iter_mut().chain(d.ensures.iter_mut()) {
-            *e = qualify(p, home, e);
-        }
-        let mut names = vec![];
-        called_names(&d.body, &mut names);
-        for (e, _) in d.requires.iter().chain(d.ensures.iter()) {
-            called_names(e, &mut names);
-        }
-        queue.extend(names.into_iter().map(|n| (home, n)));
-        defs.insert(key, Rc::new(d));
-    }
+    let defs: HashMap<(usize, String), Rc<FnDef>> = crate::lower::reachable(p, queue).into_iter().collect();
     let mut reachable: Vec<(usize, String)> = defs.keys().cloned().collect();
     reachable.sort();
 
@@ -4596,7 +4721,8 @@ fn generate_with<M: Module>(p: &Program, mid: usize, mut module: M, test: Option
                 let mut res = Ok(());
                 if let Some((nt, refines)) = &resolved {
                     let v = g.from_bits(bits, nt);
-                    for r in refines {
+                    // (rules on parts of the value are checked part by part, by props.rs)
+                    for r in refines.iter().filter(|r| r.path.is_empty()) {
                         g.scopes.push(HashMap::new());
                         g.bind("it", v, nt.clone(), false);
                         match g.gen_val(&r.expr, &NT::Bool) {
@@ -4646,12 +4772,13 @@ fn generate_with<M: Module>(p: &Program, mid: usize, mut module: M, test: Option
             let mut g = Gen { cx: &mut cx, b, scopes: vec![HashMap::new()], info: None, frefs: HashMap::new(), toplevel_names: HashSet::new(), hoisted: HashMap::new(), root };
             let res = match &pd.body {
                 Err(info) => {
-                    // a user function used as a value: call it
-                    let f = g.fref(info.id);
-                    let call = g.b.ins().call(f, &vals[1..]);
-                    let r: Vec<Value> = g.b.inst_results(call).to_vec();
-                    g.b.ins().return_(&r);
-                    Ok(())
+                    // a user function used as a value: call it, with its contract checked and
+                    // reported where the value was called
+                    let at = Expr::new(E::Lit(Lit::None), AT_SITE, 0);
+                    let srcs = vals[1..].iter().zip(&info.params).map(|(v, t)| Src::V(*v, t.clone())).collect();
+                    g.call_user(info, srcs, &[], &at).map(|(r, _)| {
+                        g.b.ins().return_(&r.into_iter().collect::<Vec<_>>());
+                    })
                 }
                 Ok(body) => {
                     for (i, (n, t)) in pd.caps.iter().enumerate() {

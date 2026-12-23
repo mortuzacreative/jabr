@@ -1,0 +1,8 @@
+fn half(n: int) -> int
+  requires n > 0
+  = div(n, 2)
+
+fn call(f: int -> int, x: int) -> int = f(x)
+
+print(call(half, 4))
+print(call(half, -4))

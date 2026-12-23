@@ -19,6 +19,9 @@
 //! folder) with an `index.toml` mapping package names to git URLs: the one in `[registry]
 //! index = "..."`, else $JABR_REGISTRY, else the Jabr repository's `registry/` folder.
 //!
+//! A repository can hold several packages: `dir = "packages/text"` (in a dependency or the
+//! index) is where one is, and its release tags start with the folder's name: `text-v1.2.0`.
+//!
 //! `use textkit` loads the package's `lib.jabr`; `use textkit.words` loads its `words.jabr`. A
 //! git dependency lives in `.jabr/deps/NAME` next to the `jabr.toml` that asks for it (so a
 //! dependency's own dependencies live inside it, and two packages never clash).
@@ -28,7 +31,7 @@ use std::process::Command;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Source {
-    Git { url: String, rev: Option<String>, version: Option<String> },
+    Git { url: String, dir: Option<String>, rev: Option<String>, version: Option<String> },
     Path(String),
     /// a package from the registry, with a version range
     Registry(String),
@@ -100,7 +103,9 @@ pub fn parse_manifest(text: &str) -> Result<Manifest, String> {
                         if let Some(v) = &version {
                             parse_req(v).map_err(|e| at(&e))?;
                         }
-                        Source::Git { url, rev, version }
+                        let dir = get("dir");
+                        check_dir(&dir).map_err(|e| at(&e))?;
+                        Source::Git { url, dir, rev, version }
                     }
                     (None, Some(p)) => Source::Path(p),
                     _ => return Err(at("a dependency needs exactly one of `git` and `path`")),
@@ -222,9 +227,27 @@ pub fn matches(req: &Req, v: Version) -> bool {
     })
 }
 
-/// The newest of these tags that is a release matching the range.
-pub fn best_tag(tags: &[String], req: &Req) -> Option<(String, Version)> {
-    tags.iter().filter_map(|t| parse_version(t).map(|v| (t.clone(), v))).filter(|(_, v)| matches(req, *v)).max_by_key(|(_, v)| *v)
+/// A package's folder in its repository must stay inside it.
+fn check_dir(dir: &Option<String>) -> Result<(), String> {
+    match dir {
+        Some(d) if d.is_empty() || d.starts_with('/') || d.contains(':') || d.split(['/', '\\']).any(|p| p == ".." || p.is_empty()) => {
+            Err(format!("`dir` must be a folder inside the repository, like \"packages/text\" (got \"{}\")", d))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// A release tag's version. The tags of a package in a folder start with the folder's name.
+fn tag_version(tag: &str, dir: &Option<String>) -> Option<Version> {
+    match dir {
+        Some(d) => parse_version(tag.strip_prefix(d.rsplit(['/', '\\']).next()?)?.strip_prefix('-')?),
+        None => parse_version(tag),
+    }
+}
+
+/// The newest of these tags that is a release (of the package in `dir`) matching the range.
+pub fn best_tag(tags: &[String], dir: &Option<String>, req: &Req) -> Option<(String, Version)> {
+    tags.iter().filter_map(|t| tag_version(t, dir).map(|v| (t.clone(), v))).filter(|(_, v)| matches(req, *v)).max_by_key(|(_, v)| *v)
 }
 
 fn show_version(v: Version) -> String {
@@ -312,8 +335,17 @@ fn read_lock(dir: &Path) -> Vec<(String, String, String, Option<Version>)> {
 
 // ---------- the registry ----------
 
-/// The registry's packages: name -> (git URL, description).
-pub fn registry_index(manifest: Option<&Manifest>, refresh: bool) -> Result<(String, Vec<(String, String, String)>), String> {
+/// A package listed in a registry.
+#[derive(Clone)]
+pub struct Entry {
+    pub name: String,
+    pub url: String,
+    pub dir: Option<String>,
+    pub description: String,
+}
+
+/// The registry's packages, and the place they were listed.
+pub fn registry_index(manifest: Option<&Manifest>, refresh: bool) -> Result<(String, Vec<Entry>), String> {
     let place = manifest
         .and_then(|m| m.registry.clone())
         .or_else(|| std::env::var("JABR_REGISTRY").ok().filter(|v| !v.is_empty()))
@@ -355,19 +387,21 @@ pub fn registry_index(manifest: Option<&Manifest>, refresh: bool) -> Result<(Str
         let (k, v) = line.split_once('=').ok_or_else(bad)?;
         let fields = table(v).ok_or_else(bad)?;
         let get = |f: &str| fields.iter().find(|(x, _)| x == f).map(|(_, v)| v.clone());
-        out.push((k.trim().to_string(), get("git").ok_or_else(bad)?, get("description").unwrap_or_default()));
+        let dir = get("dir");
+        check_dir(&dir)?;
+        out.push(Entry { name: k.trim().to_string(), url: get("git").ok_or_else(bad)?, dir, description: get("description").unwrap_or_default() });
     }
     Ok((place, out))
 }
 
-fn registry_url(manifest: &Manifest, name: &str, refresh: bool) -> Result<String, String> {
+fn registry_entry(manifest: &Manifest, name: &str, refresh: bool) -> Result<Entry, String> {
     let (place, index) = registry_index(Some(manifest), refresh)?;
-    if let Some((_, url, _)) = index.iter().find(|(n, _, _)| n == name) {
-        return Ok(url.clone());
+    if let Some(e) = index.iter().find(|e| e.name == name) {
+        return Ok(e.clone());
     }
     if !refresh {
         // maybe it was added since the registry was fetched
-        return registry_url(manifest, name, true);
+        return registry_entry(manifest, name, true);
     }
     Err(format!("there's no package named '{}' in the registry ({}): see `jabr search`", name, place))
 }
@@ -401,11 +435,17 @@ pub fn install(dir: &Path, update: bool, depth: usize, out: &mut Vec<String>) ->
                 out.push(format!("{}{} (path {})", indent, name, p));
             }
             Source::Git { .. } | Source::Registry(_) => {
-                let (url, rev, version) = match source {
-                    Source::Git { url, rev, version } => (url.clone(), rev.clone(), version.clone()),
-                    Source::Registry(range) => (registry_url(&manifest, name, update)?, None, Some(range.clone())),
+                let (url, sub, rev, version) = match source {
+                    Source::Git { url, dir, rev, version } => (url.clone(), dir.clone(), rev.clone(), version.clone()),
+                    Source::Registry(range) => {
+                        let e = registry_entry(&manifest, name, update)?;
+                        (e.url, e.dir, None, Some(range.clone()))
+                    }
                     Source::Path(_) => unreachable!(),
                 };
+                // a package in a folder: the repository is kept aside, and the folder copied
+                let package = root.clone();
+                let root = if sub.is_some() { dir.join(".jabr").join("deps").join(".src").join(name) } else { package.clone() };
                 let req = version.as_deref().map(parse_req).transpose()?;
                 let entry = lock.iter().find(|(n, u, _, _)| n == name && *u == url);
                 // a locked commit stays unless its version no longer fits the range
@@ -430,8 +470,8 @@ pub fn install(dir: &Path, update: bool, depth: usize, out: &mut Vec<String>) ->
                     }
                     (_, _, _, Some(r)) => {
                         let tags: Vec<String> = git(&["tag", "--list"], Some(&root))?.lines().map(String::from).collect();
-                        let Some((tag, v)) = best_tag(&tags, r) else {
-                            let mut have: Vec<Version> = tags.iter().filter_map(|t| parse_version(t)).collect();
+                        let Some((tag, v)) = best_tag(&tags, &sub, r) else {
+                            let mut have: Vec<Version> = tags.iter().filter_map(|t| tag_version(t, &sub)).collect();
                             have.sort();
                             let have: Vec<String> = have.iter().map(|v| show_version(*v)).collect();
                             return Err(format!(
@@ -462,6 +502,20 @@ pub fn install(dir: &Path, update: bool, depth: usize, out: &mut Vec<String>) ->
                     None => String::new(),
                 };
                 out.push(format!("{}{} {}{} ({})", indent, name, shown, &commit[..12.min(commit.len())], url));
+                if let Some(sub) = &sub {
+                    let mark = root.with_file_name(format!("{}.commit", name));
+                    if !package.exists() || std::fs::read_to_string(&mark).ok().as_deref() != Some(&commit) {
+                        let from = root.join(sub);
+                        if !from.is_dir() {
+                            return Err(format!("package '{}': there's no folder {} in {}", name, sub, url));
+                        }
+                        if package.exists() {
+                            std::fs::remove_dir_all(&package).map_err(|e| format!("can't replace {}: {}", package.display(), e))?;
+                        }
+                        copy_dir(&from, &package).map_err(|e| format!("can't write {}: {}", package.display(), e))?;
+                        std::fs::write(&mark, &commit).map_err(|e| e.to_string())?;
+                    }
+                }
                 new_lock.push((name.clone(), url.clone(), commit, picked));
             }
         }
@@ -482,6 +536,20 @@ pub fn install(dir: &Path, update: bool, depth: usize, out: &mut Vec<String>) ->
     Ok(())
 }
 
+fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let dest = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_dir(&entry.path(), &dest)?;
+        } else {
+            std::fs::copy(entry.path(), dest)?;
+        }
+    }
+    Ok(())
+}
+
 /// `jabr add NAME [RANGE]`: add a registry package to jabr.toml (by default its newest
 /// release, as `^X.Y.Z`), then install.
 pub fn add(dir: &Path, name: &str, range: Option<&str>, out: &mut Vec<String>) -> Result<(), String> {
@@ -492,15 +560,15 @@ pub fn add(dir: &Path, name: &str, range: Option<&str>, out: &mut Vec<String>) -
     if manifest.deps.iter().any(|(n, _)| n == name) {
         return Err(format!("'{}' is already a dependency in {}", name, dir.join("jabr.toml").display()));
     }
-    let url = registry_url(&manifest, name, false)?;
+    let entry = registry_entry(&manifest, name, false)?;
     let range = match range {
         Some(r) => {
             parse_req(r)?;
             r.to_string()
         }
         None => {
-            let tags = remote_tags(&url)?;
-            match best_tag(&tags, &vec![]) {
+            let tags = remote_tags(&entry.url)?;
+            match best_tag(&tags, &entry.dir, &vec![]) {
                 Some((_, v)) => format!("^{}", show_version(v)),
                 None => return Err(format!("package '{}' has no releases yet (tags like v1.0.0)", name)),
             }
@@ -540,8 +608,11 @@ pub fn search(dir: &Path, word: &str) -> Result<Vec<String>, String> {
     let w = word.to_lowercase();
     Ok(index
         .into_iter()
-        .filter(|(n, _, d)| n.to_lowercase().contains(&w) || d.to_lowercase().contains(&w))
-        .map(|(n, url, d)| if d.is_empty() { format!("{}  {}", n, url) } else { format!("{}  {}\n    {}", n, d, url) })
+        .filter(|e| e.name.to_lowercase().contains(&w) || e.description.to_lowercase().contains(&w))
+        .map(|e| {
+            let place = e.dir.map_or(e.url.clone(), |d| format!("{} ({})", e.url, d));
+            if e.description.is_empty() { format!("{}  {}", e.name, place) } else { format!("{}  {}\n    {}", e.name, e.description, place) }
+        })
         .collect())
 }
 
@@ -577,7 +648,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(m.name, "app");
-        assert_eq!(m.deps[0], ("text".into(), Source::Git { url: "https://x/t#1".into(), rev: Some("v1".into()), version: None }));
+        assert_eq!(m.deps[0], ("text".into(), Source::Git { url: "https://x/t#1".into(), dir: None, rev: Some("v1".into()), version: None }));
         assert_eq!(m.deps[1], ("local".into(), Source::Path("../l".into())));
         assert!(parse_manifest("[dependencies]\nx = { git = \"a\", path = \"b\" }\n").is_err());
         let m = parse_manifest("[registry]\nindex = \"../reg\"\n[dependencies]\ntk = \"^1.2\"\nc = { git = \"u\", version = \"~0.3\" }\n").unwrap();
@@ -590,7 +661,7 @@ mod tests {
     #[test]
     fn version_ranges() {
         let tags: Vec<String> = ["v0.9.0", "v1.0.0", "1.2.0", "v1.4.2", "v1.5.0-beta", "v2.0.0", "nightly"].iter().map(|s| s.to_string()).collect();
-        let best = |r: &str| best_tag(&tags, &parse_req(r).unwrap()).map(|(t, _)| t);
+        let best = |r: &str| best_tag(&tags, &None, &parse_req(r).unwrap()).map(|(t, _)| t);
         assert_eq!(best("^1.2").as_deref(), Some("v1.4.2"));
         assert_eq!(best("1.0").as_deref(), Some("v1.4.2"));
         assert_eq!(best("~1.2").as_deref(), Some("1.2.0"));
@@ -599,6 +670,11 @@ mod tests {
         assert_eq!(best("*").as_deref(), Some("v2.0.0"));
         assert_eq!(best("^0.9").as_deref(), Some("v0.9.0"));
         assert_eq!(best("^3"), None);
+        // a package in a folder has its own tags
+        let tags: Vec<String> = ["v9.0.0", "text-v1.0.0", "text-v1.1.0", "textual-v2.0.0", "text-1.0.5"].iter().map(|s| s.to_string()).collect();
+        let of = |d: &str| best_tag(&tags, &Some(d.to_string()), &vec![]).map(|(t, _)| t);
+        assert_eq!((of("packages/text").as_deref(), of("textual").as_deref(), of("csv")), (Some("text-v1.1.0"), Some("textual-v2.0.0"), None));
+        assert!(check_dir(&Some("../x".into())).is_err() && check_dir(&Some("a/b".into())).is_ok());
         assert!(parse_req("one").is_err());
         assert!(matches(&parse_req("^0.3.1").unwrap(), (0, 3, 9)) && !matches(&parse_req("^0.3.1").unwrap(), (0, 4, 0)));
     }

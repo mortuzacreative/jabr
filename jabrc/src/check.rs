@@ -275,7 +275,11 @@ fn is_lambda_arg(a: &Arg) -> bool {
 
 /// Type-check a module. Also returns the inferred type of every `let` / `var` name, as text
 /// keyed by the statement's position, for the native code generator (`var m = {}`).
-pub fn typecheck(p: &Program, mid: usize) -> (Vec<JabrError>, Vec<((usize, usize), String)>, Vec<Fact>) {
+/// What each `x.name` (and `x with name: ...`) means, by position: a field of a type (its module
+/// and name), or None for a function called with a dot.
+pub type Dots = HashMap<(usize, usize), Option<(usize, String)>>;
+
+pub fn typecheck(p: &Program, mid: usize) -> (Vec<JabrError>, Vec<((usize, usize), String)>, Vec<Fact>, Dots) {
     Checker::new(p, mid).run()
 }
 
@@ -294,6 +298,7 @@ struct Checker<'p> {
     mod_scope: Option<Rc<Scope>>,
     let_types: Vec<((usize, usize), Ty)>,
     facts: Option<Vec<RawFact>>,
+    dots: Dots,
 }
 
 impl<'p> Checker<'p> {
@@ -311,6 +316,7 @@ impl<'p> Checker<'p> {
             mod_scope: None,
             let_types: vec![],
             facts: if p.collect_facts { Some(vec![]) } else { None },
+            dots: HashMap::new(),
         }
     }
 
@@ -684,7 +690,7 @@ impl<'p> Checker<'p> {
 
     // ---------- entry point ----------
 
-    fn run(mut self) -> (Vec<JabrError>, Vec<((usize, usize), String)>, Vec<Fact>) {
+    fn run(mut self) -> (Vec<JabrError>, Vec<((usize, usize), String)>, Vec<Fact>, Dots) {
         let builtin_scope = Scope::new(None);
         let globals: Vec<(String, Val)> = self.p.globals.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
         for (name, v) in globals {
@@ -752,7 +758,7 @@ impl<'p> Checker<'p> {
                 out.push(e);
             }
         }
-        (out, types, facts)
+        (out, types, facts, self.dots)
     }
 
     fn check_fn(&mut self, d: &Rc<FnDef>) {
@@ -1170,12 +1176,14 @@ impl<'p> Checker<'p> {
             }
             if let Ty::Named(ti) = &o {
                 if let Some(ft) = self.field_type(ti, name, f.line, f.col, true) {
+                    self.dots.insert((f.line, f.col), Some((ti.module, ti.name.clone())));
                     return self.call(&ft, items, kws, e, name);
                 }
             }
             let entry = sc.lookup(name);
             match entry {
                 Some((t, _)) if self.is_callable(&t) => {
+                    self.dots.insert((f.line, f.col), None);
                     let mut all = vec![Arg::T(ot, obj.line, obj.col)];
                     all.extend(items);
                     return self.call(&t, all, kws, e, name);
@@ -1480,11 +1488,13 @@ impl<'p> Checker<'p> {
         }
         if let Ty::Named(ti) = &o {
             if let Some(ft) = self.field_type(ti, name, e.line, e.col, false) {
+                self.dots.insert((e.line, e.col), Some((ti.module, ti.name.clone())));
                 return ft;
             }
         }
         if let Some((t, _)) = sc.lookup(name) {
             if self.is_callable(&t) {
+                self.dots.insert((e.line, e.col), None);
                 if self.min_arity(&t) == 1 {
                     return self.call(&t, vec![Arg::T(ot, obj.line, obj.col)], vec![], e, name);
                 }
@@ -1673,6 +1683,7 @@ impl<'p> Checker<'p> {
             let msg = format!("`with` needs a record value, got {}", self.fmt(&o));
             return self.err(e.line, e.col, msg, "E0401", None);
         };
+        self.dots.insert((e.line, e.col), Some((ti.module, ti.name.clone())));
         for (fname, vexpr) in updates {
             match self.field_type(ti, fname, vexpr.line, vexpr.col, false) {
                 None => {

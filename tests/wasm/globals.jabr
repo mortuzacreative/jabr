@@ -1,0 +1,30 @@
+# Top-level variables used inside functions (native code can't yet; the interpreter can).
+let rate = 1.5
+let names = ["ada", "bob"]
+let ages = {"ada": 36}
+var calls = 0
+let greeting: str -> str = s -> "hi {s}"
+let (low, high) = (1, 10)
+
+fn price(n: int) -> float = float(n) * rate
+
+fn known(s: str) -> bool = s in names
+
+fn age(s: str) -> int = unwrap_or(get(ages, s), 0)
+
+fn count_seen() -> int = calls
+
+fn greet_all() -> [str] = names | map greeting
+
+fn clamp(n: int) -> int
+  requires low < high
+  if n < low then low else if n > high then high else n
+
+print(price(4), known("bob"), known("cy"), age("ada"), age("bob"))
+
+for i in range(3)
+  calls += i
+  print(count_seen())
+
+print(greet_all(), greeting("x"), clamp(50), clamp(-3), clamp(4))
+print(names, names[0] in ages)

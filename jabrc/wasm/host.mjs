@@ -1,13 +1,13 @@
 // The host functions a Jabr WebAssembly module (`jabr build FILE --wasm`) imports from `env`:
-// printing, strings, showing / comparing / sorting values, and errors. Shared by run.mjs (Node)
-// and the browser playground. They follow the native runtime (jabrc/rt) exactly.
+// printing, strings, maps, showing / comparing / sorting values, errors, and the garbage
+// collector. Shared by run.mjs (Node) and the browser playground. They follow the native
+// runtime (jabrc/rt) exactly. How values are laid out in memory: see jabrc/src/wasm.rs.
 //
-// Memory layout (see jabrc/src/wasm.rs): every slot is 8 bytes. A string is an i64 holding
-// (address << 32) | byte length. A list is the address of [len, shared, items...]; a record or
-// tuple of [fields...]; a sum type of [tag, fields...]; T? is 0 or the address of [value];
-// T ! E the address of [tag, value]. The module's descs() is a JSON table of type descriptors:
-//   ["int"] ["float"] ["bool"] ["str"] ["none"] ["list", d] ["opt", d] ["res", ok, err]
-//   ["tuple", [d...]] ["rec" | "sum", name, [[variant, [[field, d]...]]...]]
+// The module's descs() is a JSON table: `types` are type descriptors
+//   ["int"] ["float"] ["bool"] ["str"] ["none"] ["fn"] ["list", d] ["opt", d] ["res", ok, err]
+//   ["map", key, value] ["tuple", [d...]] ["rec" | "sum", name, [[variant, [[field, d]...]]...]]
+// and `globals`, `heads`, `stack` say where the shared variables, the free lists and the
+// shadow stack are.
 
 /** Thrown to stop the program after a Jabr error has been reported. */
 export class JabrStop extends Error {
@@ -81,46 +81,394 @@ export const isStackOverflow = (e) =>
 const I64_MIN = -(1n << 63n), I64_MAX = (1n << 63n) - 1n;
 
 /**
- * Run a compiled Jabr module. `out(text)` gets standard output (whole lines), `err(text)` an
- * error report. Returns the exit code: 0, or 1 after an error.
+ * The heap: pages of 64 KB after the module's own memory. A page holds blocks of one size and
+ * kind (kind 1: no addresses inside), or is part of one big block. The module takes small
+ * blocks from the free lists in its memory; `allocSlow` refills them. `collect` marks what the
+ * shared variables and the shadow stack lead to, treating anything that looks like the address
+ * of a block as one, and puts every other block on a free list.
  */
-export async function runModule(bytes, out, err) {
-  let memory, alloc, descs;
+class Heap {
+  static PAGE = 65536;
+  // block sizes: every multiple of 16 up to 512 (the module's free lists), then steps
+  static SIZES = [...Array.from({ length: 33 }, (_, i) => i * 16), 768, 1024, 1536, 2048, 3072, 4096, 5456, 8192, 10912, 16384, 21840, 32768];
+
+  constructor(memory, table, stress) {
+    this.memory = memory;
+    this.table = table;
+    this.stress = stress;
+    this.first = memory.buffer.byteLength / Heap.PAGE; // the module's own pages come before
+    this.pages = []; // by page - first: 0 free, {size, kind, bump} or {big: pages, kind}, or -1 inside a big block
+    this.big = [new Map(), new Map()]; // per kind: free blocks larger than 512 bytes, by size
+    this.maps = new Map(); // address of a map -> its index (key -> position)
+    this.refresh();
+  }
+
+  refresh() {
+    this.i32 = new Int32Array(this.memory.buffer);
+    this.u32 = new Uint32Array(this.memory.buffer);
+  }
+
+  /** The first of n free pages in a row, growing memory if there are none. */
+  span(n) {
+    let run = 0;
+    for (let i = 0; i < this.pages.length; i++) {
+      run = this.pages[i] === 0 ? run + 1 : 0;
+      if (run === n) return i - n + 1;
+    }
+    const at = this.pages.length - run; // the free pages at the end count
+    const need = n - run;
+    // grow by at least a quarter, so growing stays rare
+    const want = Math.max(need, Math.min(1024, (this.first + this.pages.length) >> 2));
+    const extra = this.grow(want) ? want : this.grow(need) ? need : 0;
+    if (!extra) throw new Error("out of memory");
+    for (let i = 0; i < extra; i++) this.pages.push(0);
+    this.refresh();
+    return at;
+  }
+
+  grow(n) {
+    try {
+      this.memory.grow(n);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  allocSlow(n, kind) {
+    if (n > 32768) {
+      const count = Math.ceil(n / Heap.PAGE);
+      const p = this.span(count);
+      this.pages[p] = { big: count, kind };
+      for (let i = 1; i < count; i++) this.pages[p + i] = -1;
+      return (this.first + p) * Heap.PAGE;
+    }
+    const size = n <= 512 ? Math.max(16, (n + 15) & ~15) : Heap.SIZES.find((s) => s >= n);
+    if (size > 512) {
+      const free = this.big[kind].get(size);
+      if (free?.length) return free.pop();
+    }
+    const p = this.span(1);
+    this.pages[p] = { size, kind };
+    const start = (this.first + p) * Heap.PAGE;
+    const blocks = Math.floor(Heap.PAGE / size);
+    if (size > 512) {
+      const free = [];
+      for (let i = blocks - 1; i > 0; i--) free.push(start + i * size);
+      this.big[kind].set(size, free);
+    } else {
+      // the rest of the page goes on the module's (empty) free list for the size
+      const { i32 } = this, step = size >> 2;
+      let at = (start >> 2) + step;
+      for (let i = 1; i < blocks - 1; i++, at += step) i32[at] = (at + step) << 2;
+      if (blocks > 1) i32[at] = 0;
+      i32[this.head(size, kind)] = blocks > 1 ? start + size : 0;
+    }
+    return start;
+  }
+
+  head(size, kind) {
+    return (this.table.heads >> 2) + kind * 33 + (size >> 4);
+  }
+
+  /** Free every block nothing leads to. Returns how much may be allocated before the next time. */
+  collect(sp) {
+    const { u32, i32, pages, first } = this;
+    const PAGE = Heap.PAGE;
+    // one mark per 16 bytes of heap
+    const marks = this.marks?.length >= pages.length * 4096 ? this.marks.fill(0, 0, pages.length * 4096) : (this.marks = new Uint8Array(pages.length * 4096 * 2));
+    const base = first * PAGE;
+    const todo = [];
+    const mark = (addr) => {
+      const at = addr - base;
+      if (at < 0) return;
+      const page = pages[at >>> 16];
+      if (!page || page === -1) return;
+      if (page.big ? (at & 0xffff) !== 0 : (at & 0xffff) % page.size !== 0) return;
+      if (marks[at >>> 4]) return;
+      marks[at >>> 4] = 1;
+      if (page.kind === 0) todo.push(addr, page.big ? page.big * PAGE : page.size);
+    };
+    const scan = (from, bytes) => {
+      for (let i = from >>> 2, end = (from + bytes) >>> 2; i < end; i += 2) {
+        // an address, or a string: (address << 32) | length
+        const hi = u32[i + 1];
+        const a = hi === 0 ? u32[i] : hi;
+        if (a >= base) mark(a);
+      }
+    };
+    scan(this.table.globals[0], 8 * this.table.globals[1]);
+    scan(this.table.stack, sp - this.table.stack);
+    while (todo.length) {
+      const bytes = todo.pop();
+      scan(todo.pop(), bytes);
+    }
+    if (this.stress) {
+      // overwrite what's free, so using it by mistake shows
+      for (let p = 0; p < pages.length; p++) {
+        const size = pages[p] === 0 ? PAGE : pages[p].size ?? 0;
+        for (let at = 0; size && at + size <= PAGE; at += size) {
+          if (!marks[p * 4096 + (at >> 4)]) u32.fill(0x5a5a5a5a, (base + p * PAGE + at) >> 2, (base + p * PAGE + at + size) >> 2);
+        }
+      }
+    }
+    // rebuild the free lists from the unmarked blocks; pages with nothing in use become free
+    let live = 0;
+    i32.fill(0, this.table.heads >> 2, (this.table.heads >> 2) + 66);
+    this.big = [new Map(), new Map()];
+    for (let p = 0; p < pages.length; p++) {
+      const page = pages[p];
+      if (!page || page === -1) continue;
+      const m = p * 4096;
+      if (page.big) {
+        const n = page.big;
+        if (marks[m]) live += n * PAGE;
+        else for (let i = 0; i < n; i++) pages[p + i] = 0;
+        continue;
+      }
+      const step = page.size >> 4, blocks = Math.floor(PAGE / page.size);
+      let used = 0;
+      for (let i = 0, k = m; i < blocks; i++, k += step) used += marks[k];
+      if (used === 0) {
+        pages[p] = 0;
+        continue;
+      }
+      live += used * page.size;
+      if (used === blocks) continue;
+      const start = base + p * PAGE;
+      if (page.size > 512) {
+        const lists = this.big[page.kind];
+        if (!lists.has(page.size)) lists.set(page.size, []);
+        const free = lists.get(page.size);
+        for (let i = 0, k = m; i < blocks; i++, k += step) if (!marks[k]) free.push(start + i * page.size);
+      } else {
+        const head = this.head(page.size, page.kind);
+        let next = i32[head];
+        for (let i = blocks - 1, k = m + (blocks - 1) * step; i >= 0; i--, k -= step) {
+          if (marks[k]) continue;
+          const addr = start + i * page.size;
+          i32[addr >> 2] = next;
+          next = addr;
+        }
+        i32[head] = next;
+      }
+    }
+    for (const a of this.maps.keys()) if (!marks[(a - base) >>> 4]) this.maps.delete(a);
+    return this.stress ? 0 : Math.min(0x40000000, Math.max(32 << 20, live));
+  }
+}
+
+/**
+ * Run a compiled Jabr module. `out(text)` gets standard output (whole lines), `err(text)` an
+ * error report. Returns the exit code: 0, or 1 after an error. `stress` collects garbage at
+ * every safe point (for tests).
+ */
+export async function runModule(bytes, out, err, { stress = false } = {}) {
+  let memory, alloc, heap, types;
   let line = [];
   let values = [];
   const bits = new DataView(new ArrayBuffer(8));
   const f64 = (b) => (bits.setBigInt64(0, b, true), bits.getFloat64(0, true));
-  const view = () => new DataView(memory.buffer);
+  // views of the module's memory, made again when it grows
+  let u8 = new Uint8Array(0), dv;
+  const bytesOf = () => {
+    if (u8.length === 0) {
+      u8 = new Uint8Array(memory.buffer);
+      dv = new DataView(memory.buffer);
+    }
+    return u8;
+  };
+  const view = () => (bytesOf(), dv);
   const load = (addr) => view().getBigInt64(addr, true);
 
+  const addrOf = (s) => Number(BigInt.asUintN(64, s) >> 32n);
+  const lenOf = (s) => Number(s & 0xffffffffn);
   const text = (s) => {
-    const ptr = Number(BigInt.asUintN(64, s) >> 32n), len = Number(s & 0xffffffffn);
-    return len === 0 ? "" : dec.decode(new Uint8Array(memory.buffer, ptr, len));
+    const len = lenOf(s);
+    if (len === 0) return "";
+    const ptr = addrOf(s), m = bytesOf();
+    if (len < 32) {
+      // short and ASCII: quicker by hand
+      let t = "";
+      for (let i = ptr; i < ptr + len; i++) {
+        if (m[i] > 127) return dec.decode(m.subarray(ptr, ptr + len));
+        t += String.fromCharCode(m[i]);
+      }
+      return t;
+    }
+    return dec.decode(m.subarray(ptr, ptr + len));
   };
+  const strBlock = (n) => alloc(n, 1); // a block with no addresses inside
   const make = (str) => {
+    if (str.length === 0) return 0n;
+    if (str.length < 32) {
+      let ascii = true;
+      for (let i = 0; i < str.length; i++) if (str.charCodeAt(i) > 127) ascii = false;
+      if (ascii) {
+        const ptr = strBlock(str.length), m = bytesOf();
+        for (let i = 0; i < str.length; i++) m[ptr + i] = str.charCodeAt(i);
+        return (BigInt(ptr) << 32n) | BigInt(str.length);
+      }
+    }
     const b = enc.encode(str);
-    if (b.length === 0) return 0n;
-    const ptr = alloc(b.length);
-    new Uint8Array(memory.buffer, ptr, b.length).set(b);
+    const ptr = strBlock(b.length);
+    bytesOf().set(b, ptr);
     return (BigInt(ptr) << 32n) | BigInt(b.length);
   };
+  const sameBytes = (a, b) => {
+    if (a === b) return true;
+    const n = lenOf(a);
+    if (n !== lenOf(b)) return false;
+    const m = bytesOf(), p = addrOf(a), q = addrOf(b);
+    for (let i = 0; i < n; i++) if (m[p + i] !== m[q + i]) return false;
+    return true;
+  };
+  // lists: [len i64, shared i32, 2 * capacity + (1 if an item takes one byte, not 8) i32, items...]
+  const width = (list) => (view().getInt32(Number(list) + 12, true) & 1 ? 1 : 8);
   const items = (list) => {
-    const a = Number(list), n = Number(load(a));
-    const v = view(), xs = new Array(n);
-    for (let i = 0; i < n; i++) xs[i] = v.getBigInt64(a + 16 + 8 * i, true);
+    const a = Number(list), n = Number(load(a)), v = view(), xs = new Array(n);
+    if (width(list) === 1) for (let i = 0; i < n; i++) xs[i] = BigInt(u8[a + 16 + i]);
+    else for (let i = 0; i < n; i++) xs[i] = v.getBigInt64(a + 16 + 8 * i, true);
     return xs;
   };
-  const makeList = (xs) => {
-    const a = alloc(16 + 8 * xs.length);
+  const makeList = (xs, w = 8) => {
+    const a = alloc(16 + w * xs.length, 0);
     const v = view();
     v.setBigInt64(a, BigInt(xs.length), true);
-    v.setBigInt64(a + 8, 0n, true);
-    xs.forEach((x, i) => v.setBigInt64(a + 16 + 8 * i, x, true));
+    v.setInt32(a + 8, 0, true);
+    v.setInt32(a + 12, 2 * xs.length + (w === 1 ? 1 : 0), true);
+    if (w === 1) for (let i = 0; i < xs.length; i++) u8[a + 16 + i] = Number(xs[i]);
+    else for (let i = 0; i < xs.length; i++) v.setBigInt64(a + 16 + 8 * i, xs[i], true);
+    return BigInt(a);
+  };
+  const makeSlots = (xs) => {
+    const a = alloc(8 * xs.length, 0), v = view();
+    for (let i = 0; i < xs.length; i++) v.setBigInt64(a + 8 * i, xs[i], true);
     return BigInt(a);
   };
   const strList = (ss) => makeList(ss.map(make));
-  const desc = (d) => (descs ??= JSON.parse(text(instance.exports.descs())))[d];
+  const desc = (d) => types[d];
   const fields = (b, n, from) => Array.from({ length: n }, (_, i) => load(Number(b) + 8 * (from + i)));
+
+  // ---------- maps ----------
+  // [len i64, shared i32, _, keys, values, capacity]: arrays of slots in insertion order. The
+  // index (key -> position) is a JavaScript Map kept beside the heap.
+
+  // a key as something a JavaScript Map compares the way Jabr does (1 and 1.0 are the same)
+  const number = (b) => {
+    const n = Number(b);
+    return Number.isSafeInteger(n) ? n : b;
+  };
+  function keyOf(b, d) {
+    const t = desc(d);
+    switch (t[0]) {
+      case "int":
+        return number(BigInt.asIntN(64, b));
+      case "bool":
+        return b !== 0n ? 1 : 0;
+      case "float": {
+        const f = f64(b);
+        return Number.isInteger(f) && Math.abs(f) < 9.2e18 ? number(BigInt(f)) : f;
+      }
+      case "str":
+        return text(b);
+      case "fn":
+        return Number(b);
+      case "opt":
+        return b === 0n ? null : keyOf(load(Number(b)), t[1]);
+      case "none":
+        return null;
+      default:
+        return partKey(b, d);
+    }
+  }
+  // the key of a value with parts, as a text only equal values share
+  function partKey(b, d) {
+    const t = desc(d);
+    const part = (x, xd) => {
+      const k = keyOf(x, xd);
+      return typeof k === "string" ? k.length + ":" + k : String(k);
+    };
+    switch (t[0]) {
+      case "list":
+        return "[" + items(b).map((x) => part(x, t[1])).join() + "]";
+      case "map":
+        return "{}";
+      case "tuple":
+        return "(" + fields(b, t[1].length, 0).map((x, i) => part(x, t[1][i])).join() + ")";
+      case "res": {
+        const tag = load(Number(b));
+        return tag + "(" + part(load(Number(b) + 8), t[tag === 0n ? 1 : 2]) + ")";
+      }
+      default: {
+        const sum = t[0] === "sum";
+        const tag = sum ? Number(load(Number(b))) : 0;
+        const fds = t[2][tag][1];
+        return tag + "(" + fields(b, fds.length, sum ? 1 : 0).map((x, i) => part(x, fds[i][1])).join() + ")";
+      }
+    }
+  }
+  const mapLen = (m) => Number(load(Number(m)));
+  const mapKeys = (m) => slots(load(Number(m) + 16), mapLen(m));
+  const mapVals = (m) => slots(load(Number(m) + 24), mapLen(m));
+  const slots = (at, n) => {
+    const v = view(), a = Number(at), xs = new Array(n);
+    for (let i = 0; i < n; i++) xs[i] = v.getBigInt64(a + 8 * i, true);
+    return xs;
+  };
+  const makeMap = (keys, vals, index) => {
+    const n = keys.length;
+    const m = alloc(40, 0);
+    const [k, w] = n ? [makeSlots(keys), makeSlots(vals)] : [0n, 0n];
+    const v = view();
+    v.setBigInt64(m, BigInt(n), true);
+    v.setBigInt64(m + 8, 0n, true);
+    v.setBigInt64(m + 16, k, true);
+    v.setBigInt64(m + 24, w, true);
+    v.setBigInt64(m + 32, BigInt(n), true);
+    heap.maps.set(m, index);
+    return BigInt(m);
+  };
+  const mapPut = (m, k, x, kd) => {
+    const a = Number(m), index = heap.maps.get(a), key = keyOf(k, kd);
+    const i = index.get(key);
+    if (i !== undefined) {
+      view().setBigInt64(Number(load(a + 24)) + 8 * i, x, true);
+      return;
+    }
+    const n = index.size;
+    if (n === Number(load(a + 32))) {
+      // full: arrays twice as long
+      const cap = Math.max(4, 2 * n);
+      for (const at of [16, 24]) {
+        const bigger = alloc(8 * cap, 0);
+        const old = Number(load(a + at));
+        if (n) bytesOf().copyWithin(bigger, old, old + 8 * n);
+        view().setBigInt64(a + at, BigInt(bigger), true);
+      }
+      view().setBigInt64(a + 32, BigInt(cap), true);
+    }
+    index.set(key, n);
+    const v = view();
+    v.setBigInt64(Number(load(a + 16)) + 8 * n, k, true);
+    v.setBigInt64(Number(load(a + 24)) + 8 * n, x, true);
+    v.setBigInt64(a, BigInt(n + 1), true);
+  };
+  const mapFind = (m, k, kd) => heap.maps.get(Number(m)).get(keyOf(k, kd)) ?? -1;
+  const mapOf = (pairs, kd) => {
+    // (built here, then written once)
+    const keys = [], vals = [], index = new Map();
+    for (const [k, x] of pairs) {
+      const key = keyOf(k, kd), i = index.get(key);
+      if (i !== undefined) vals[i] = x;
+      else {
+        index.set(key, keys.length);
+        keys.push(k);
+        vals.push(x);
+      }
+    }
+    return makeMap(keys, vals, index);
+  };
 
   function show(b, d, nested) {
     const t = desc(d);
@@ -135,6 +483,12 @@ export async function runModule(bytes, out, err) {
         return nested ? quote(text(b)) : text(b);
       case "none":
         return "none";
+      case "fn":
+        return "<fn " + text(load(Number(b) + 8)) + ">";
+      case "map": {
+        const vals = mapVals(b);
+        return "{" + mapKeys(b).map((k, i) => show(k, t[1], true) + ": " + show(vals[i], t[2], true)).join(", ") + "}";
+      }
       case "list":
         return "[" + items(b).map((x) => show(x, t[1], true)).join(", ") + "]";
       case "opt":
@@ -163,7 +517,14 @@ export async function runModule(bytes, out, err) {
       case "float":
         return f64(a) === f64(b);
       case "str":
-        return text(a) === text(b);
+        return sameBytes(a, b);
+      case "map": {
+        const vals = mapVals(a), others = mapVals(b);
+        return mapLen(a) === mapLen(b) && mapKeys(a).every((k, i) => {
+          const j = mapFind(b, k, t[1]);
+          return j >= 0 && eq(vals[i], others[j], t[2]);
+        });
+      }
       case "list": {
         const x = items(a), y = items(b);
         return x.length === y.length && x.every((p, i) => eq(p, y[i], t[1]));
@@ -218,7 +579,13 @@ export async function runModule(bytes, out, err) {
 
   const failWith = (msg, vals) => {
     let m = text(msg);
-    for (const v of vals) m = m.replace("\u0001", v);
+    if (m[0] === "\u0002") {
+      // in the contract of a function called through a value: \u0002CODE\u0003TEXT\u0003REST, and
+      // the place of the call has \u0005 for the code and \u0004 for the text
+      const [code, what, rest] = m.slice(1).split("\u0003");
+      m = text(instance.exports.site.value).replace("\u0005", () => code).replace("\u0004", () => what) + rest;
+    }
+    for (const v of vals) m = m.replace("\u0001", () => v);
     err(m + trace());
     throw new JabrStop();
   };
@@ -245,24 +612,38 @@ export async function runModule(bytes, out, err) {
     sort: (list, d, desc_) => {
       const xs = items(list).sort((a, b) => cmp(a, b, d));
       if (desc_) xs.reverse();
-      return makeList(xs);
+      return makeList(xs, width(list));
     },
     sort_by: (list, keys, d, desc_) => {
       const xs = items(list), ks = items(keys);
       const idx = xs.map((_, i) => i).sort((a, b) => (desc_ ? -1 : 1) * cmp(ks[a], ks[b], d));
-      return makeList(idx.map((i) => xs[i]));
+      return makeList(idx.map((i) => xs[i]), width(list));
     },
     unique: (list, d) => {
       const outs = [];
       for (const x of items(list)) if (!outs.some((y) => eq(x, y, d))) outs.push(x);
-      return makeList(outs);
+      return makeList(outs, width(list));
     },
     str_of_int: (v) => make(String(v)),
     str_of_float: (v) => make(pyFloat(v)),
     str_of_bool: (v) => make(v ? "true" : "false"),
-    str_concat: (a, b) => (a === 0n ? b : b === 0n ? a : make(text(a) + text(b))),
-    str_eq: (a, b) => (text(a) === text(b) ? 1 : 0),
-    str_len: (s) => BigInt([...text(s)].length),
+    str_concat: (a, b) => {
+      const n = lenOf(a), m = lenOf(b);
+      if (n === 0) return b;
+      if (m === 0) return a;
+      const at = strBlock(n + m), p = addrOf(a), q = addrOf(b);
+      bytesOf().copyWithin(at, p, p + n);
+      u8.copyWithin(at + n, q, q + m);
+      return (BigInt(at) << 32n) | BigInt(n + m);
+    },
+    str_eq: (a, b) => (sameBytes(a, b) ? 1 : 0),
+    str_len: (s) => {
+      // characters: the bytes that don't continue one
+      const m = bytesOf(), p = addrOf(s), end = p + lenOf(s);
+      let n = 0;
+      for (let i = p; i < end; i++) if ((m[i] & 0xc0) !== 0x80) n++;
+      return BigInt(n);
+    },
     str_cmp: (a, b) => strCmp(text(a), text(b)),
     str_at: (s, i, msg) => {
       const cs = [...text(s)], n = BigInt(cs.length);
@@ -274,9 +655,7 @@ export async function runModule(bytes, out, err) {
       const cs = [...text(s)], n = BigInt(cs.length);
       const j = i < 0n ? i + n : i;
       if (j < 0n || j >= n) return 0n;
-      const p = alloc(8);
-      view().setBigInt64(p, make(cs[Number(j)]), true);
-      return BigInt(p);
+      return makeSlots([make(cs[Number(j)])]);
     },
     lower: (s) => make(text(s).toLowerCase()),
     upper: (s) => make(text(s).toUpperCase()),
@@ -320,13 +699,22 @@ export async function runModule(bytes, out, err) {
       }
       return failWith(msg, [quote(text(s))]);
     },
+    // as Python: the exact value of x to n decimal places, an exact half to the even digit
     round_to: (x, n) => {
-      const k = Number(n);
-      const r = Number(x.toFixed(Math.max(0, Math.min(100, k))));
-      // Python rounds an exact half to even
-      const scaled = x * 10 ** k;
-      if (Math.abs(scaled % 1) === 0.5) return (2 * Math.round(scaled / 2)) / 10 ** k;
-      return r;
+      if (!Number.isFinite(x) || n > 323n) return x;
+      if (n < -330n) return x < 0 ? -0 : 0;
+      // |x| = mantissa * 2^exponent, exactly
+      bits.setFloat64(0, Math.abs(x), true);
+      const b = bits.getBigInt64(0, true), e = Number(b >> 52n);
+      const mantissa = (b & 0xfffffffffffffn) | (e ? 1n << 52n : 0n), exponent = (e || 1) - 1075;
+      let num = mantissa * (n > 0n ? 10n ** n : 1n), den = n < 0n ? 10n ** -n : 1n;
+      if (exponent > 0) num <<= BigInt(exponent);
+      else den <<= BigInt(-exponent);
+      let q = num / den;
+      const twice = 2n * (num % den);
+      if (twice > den || (twice === den && q % 2n === 1n)) q += 1n;
+      const r = Number(`${q}e${-n}`);
+      return x < 0 || Object.is(x, -0) ? -r : r;
     },
     pow_int: (b, e, msg) => {
       if (e < 0n) {
@@ -342,12 +730,80 @@ export async function runModule(bytes, out, err) {
     pow_float: (a, b) => Math.pow(a, b),
     // seconds since 1970, as a float (as the native runtime)
     now: () => (performance.timeOrigin + performance.now()) / 1000,
+    alloc_slow: (n, kind) => {
+      const p = heap.allocSlow(n >>> 0, kind);
+      u8 = new Uint8Array(0); // memory may have grown
+      return p;
+    },
+    gc: (sp) => heap.collect(sp),
+    list_grow: (list, kind) => {
+      const a = Number(list), n = Number(load(a)), w = width(list), cap = Math.max(4, 2 * n);
+      const b = alloc(16 + w * cap, kind);
+      bytesOf().copyWithin(b, a, a + 16 + w * n);
+      dv.setInt32(b + 8, 0, true);
+      dv.setInt32(b + 12, 2 * cap + (w === 1 ? 1 : 0), true);
+      return BigInt(b);
+    },
+    map_new: () => makeMap([], [], new Map()),
+    map_copy: (m) => makeMap(mapKeys(m), mapVals(m), new Map(heap.maps.get(Number(m)))),
+    map_put: mapPut,
+    map_find: mapFind,
+    map_val: (m, i) => load(Number(load(Number(m) + 24)) + 8 * i),
+    map_get: (m, k, kd, msg) => {
+      const i = mapFind(m, k, kd);
+      if (i < 0) return failWith(msg, [short(show(k, kd, true))]);
+      return load(Number(load(Number(m) + 24)) + 8 * i);
+    },
+    map_remove: (m, k, kd) => {
+      const a = Number(m), index = heap.maps.get(a), key = keyOf(k, kd), i = index.get(key);
+      if (i === undefined) return;
+      const n = index.size;
+      for (const at of [16, 24]) {
+        const s = Number(load(a + at));
+        bytesOf().copyWithin(s + 8 * i, s + 8 * (i + 1), s + 8 * n);
+      }
+      index.delete(key);
+      for (const [k2, j] of index) if (j > i) index.set(k2, j - 1);
+      view().setBigInt64(a, BigInt(n - 1), true);
+    },
+    map_keys: (m, w) => makeList(mapKeys(m), w),
+    map_values: (m, w) => makeList(mapVals(m), w),
+    map_items: (m) => {
+      const vals = mapVals(m);
+      return makeList(mapKeys(m).map((k, i) => makeSlots([k, vals[i]])));
+    },
+    to_map: (list, kd) => mapOf(items(list).map((t) => [load(Number(t)), load(Number(t) + 8)]), kd),
+    count_by: (keys, kd) => {
+      const counts = new Map(), first = [];
+      for (const k of items(keys)) {
+        const key = keyOf(k, kd), n = counts.get(key);
+        if (n === undefined) first.push(k);
+        counts.set(key, (n ?? 0) + 1);
+      }
+      const ns = [...counts.values()].map(BigInt);
+      return makeMap(first, ns, new Map([...counts.keys()].map((k, i) => [k, i])));
+    },
+    group_by: (list, keys, kd) => {
+      const groups = new Map(), first = [], xs = items(list), w = width(list);
+      items(keys).forEach((k, i) => {
+        const key = keyOf(k, kd);
+        if (!groups.has(key)) {
+          groups.set(key, []);
+          first.push(k);
+        }
+        groups.get(key).push(xs[i]);
+      });
+      return makeMap(first, [...groups.values()].map((g) => makeList(g, w)), new Map([...groups.keys()].map((k, i) => [k, i])));
+    },
   };
   let instance;
   try {
     ({ instance } = await WebAssembly.instantiate(bytes, { env }));
     memory = instance.exports.memory;
     alloc = instance.exports.alloc;
+    const table = JSON.parse(text(instance.exports.descs()));
+    types = table.types;
+    heap = new Heap(memory, table, stress);
     instance.exports.main();
     return 0;
   } catch (e) {

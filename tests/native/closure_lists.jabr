@@ -1,0 +1,4 @@
+fn adder(n: int) -> (int -> int) = x -> x + n
+let steps = [adder(1), x -> x * x]
+let all = [x -> x * x, adder(2)]
+print(steps | map (f -> f(5)), all | map (f -> f(5)))

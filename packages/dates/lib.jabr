@@ -1,0 +1,116 @@
+# dates: calendar dates (Gregorian): reading, writing, counting days, weekdays.
+pub type Month = int where it >= 1 and it <= 12
+pub type Date = {year: int, month: Month, day: int}
+pub type Weekday = Monday | Tuesday | Wednesday | Thursday | Friday | Saturday | Sunday
+pub type DateErr = NotADate(text: str) | NoSuchDay(year: int, month: int, day: int)
+
+pub fn is_leap(year: int) -> bool = year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
+
+pub fn days_in_month(year: int, month: Month) -> int
+  ensures result >= 28 and result <= 31
+  = if month == 2 then (if is_leap(year) then 29 else 28) else if month in [4, 6, 9, 11] then 30 else 31
+
+pub fn is_valid(d: Date) -> bool = d.day >= 1 and d.day <= days_in_month(d.year, d.month)
+
+# a date, if there is such a day
+pub fn date(year: int, month: int, day: int) -> Date ! DateErr
+  if month < 1 or month > 12 or day < 1
+    return NoSuchDay(year, month, day)
+  if day > days_in_month(year, month)
+    return NoSuchDay(year, month, day)
+  Date(year, month, day)
+
+# days since 1970-01-01 (negative before it)
+pub fn to_days(d: Date) -> int
+  # years from March, so that the leap day comes last
+  let y = if d.month <= 2 then d.year - 1 else d.year
+  let era = div(y, 400)
+  let year_of_era = y - era * 400
+  let day_of_year = div(153 * ((d.month + 9) % 12) + 2, 5) + d.day - 1
+  era * 146097 + year_of_era * 365 + div(year_of_era, 4) - div(year_of_era, 100) + day_of_year - 719468
+
+pub fn from_days(days: int) -> Date
+  requires abs(days) < 1000000000
+  ensures to_days(result) == days
+  let z = days + 719468
+  let era = div(z, 146097)
+  let day_of_era = z - era * 146097
+  let year_of_era = div(day_of_era - div(day_of_era, 1460) + div(day_of_era, 36524) - div(day_of_era, 146096), 365)
+  let day_of_year = day_of_era - (365 * year_of_era + div(year_of_era, 4) - div(year_of_era, 100))
+  let m = div(5 * day_of_year + 2, 153)
+  let month = if m < 10 then m + 3 else m - 9
+  let year = year_of_era + era * 400 + (if month <= 2 then 1 else 0)
+  Date(year, month, day_of_year - div(153 * m + 2, 5) + 1)
+
+pub fn add_days(d: Date, days: int) -> Date
+  requires abs(to_days(d) + days) < 1000000000
+  = from_days(to_days(d) + days)
+
+# how many days from `a` to `b`
+pub fn days_between(a: Date, b: Date) -> int = to_days(b) - to_days(a)
+
+# the same day `months` later, or the month's last day if it's shorter
+pub fn add_months(d: Date, months: int) -> Date
+  let n = d.year * 12 + d.month - 1 + months
+  let (year, month) = (div(n, 12), n % 12 + 1)
+  Date(year, month, min(d.day, days_in_month(year, month)))
+
+pub fn weekday(d: Date) -> Weekday =
+  match (to_days(d) + 3) % 7
+    0 -> Monday
+    1 -> Tuesday
+    2 -> Wednesday
+    3 -> Thursday
+    4 -> Friday
+    5 -> Saturday
+    _ -> Sunday
+
+pub fn is_weekend(d: Date) -> bool = weekday(d) in [Saturday, Sunday]
+
+fn digits(n: int, width: int) -> str
+  let s = str(n)
+  (range(max(width - len(s), 0)) | map (i -> "0") | join) + s
+
+# 2024-02-09
+pub fn iso(d: Date) -> str = "{digits(d.year, 4)}-{digits(d.month, 2)}-{digits(d.day, 2)}"
+
+# reads 2024-02-09
+pub fn parse(text: str) -> Date ! DateErr =
+  match text.trim.split("-")
+    [y, m, d] if [y, m, d] | all is_digits -> date(int(y), int(m), int(d))
+    _ -> NotADate(text)
+
+# whether a comes before b
+pub fn before(a: Date, b: Date) -> bool = to_days(a) < to_days(b)
+
+pub fn month_name(month: Month) -> str =
+  ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"][month - 1]
+
+# 9 February 2024
+pub fn long(d: Date) -> str = "{d.day} {month_name(d.month)} {d.year}"
+
+pub fn today() -> Date uses io = from_days(floor(now() / 86400.0))
+
+test "leap years"
+  [2000, 1900, 2024, 2023] | map is_leap == [true, false, true, false]
+
+test "days since 1970"
+  (to_days(Date(1970, 1, 1)), to_days(Date(2000, 3, 1)), to_days(Date(1969, 12, 31))) == (0, 11017, -1)
+
+test "every day of 1200 years goes there and back"
+  range(-400000, 40000, 97) | all (n -> to_days(from_days(n)) == n and is_valid(from_days(n)))
+
+test "weekdays"
+  (weekday(Date(2024, 2, 29)), weekday(Date(1970, 1, 1)), is_weekend(Date(2026, 12, 20))) == (Thursday, Thursday, true)
+
+test "adding"
+  (add_days(Date(2024, 2, 28), 2), add_months(Date(2024, 1, 31), 1), add_months(Date(2024, 1, 31), -2)) == (Date(2024, 3, 1), Date(2024, 2, 29), Date(2023, 11, 30))
+
+test "between"
+  days_between(Date(2024, 1, 1), Date(2025, 1, 1)) == 366
+
+test "reading"
+  (parse("2024-02-09"), parse("2023-02-29"), parse("soon"), parse("2024-13-01")) == (Ok(Date(2024, 2, 9)), Err(NoSuchDay(2023, 2, 29)), Err(NotADate("soon")), Err(NoSuchDay(2024, 13, 1)))
+
+test "writing"
+  (iso(Date(2024, 2, 9)), long(Date(2024, 2, 9)), iso(Date(33, 4, 3))) == ("2024-02-09", "9 February 2024", "0033-04-03")

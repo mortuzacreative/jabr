@@ -6,6 +6,7 @@ Run: python -m unittest tests.test_lsp   (build first: cargo build --release in 
 import json
 import os
 import subprocess
+import tempfile
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -132,12 +133,56 @@ class Lsp(unittest.TestCase):
         self.assertTrue(caps["codeActionProvider"])
 
         # an unknown request is an error, not a crash
-        r = c.request("textDocument/rename", {"textDocument": {"uri": uri}, "position": {"line": 0, "character": 0}, "newName": "x"})
+        r = c.request("textDocument/typeDefinition", {"textDocument": {"uri": uri}, "position": {"line": 0, "character": 0}})
         self.assertEqual(r["error"]["code"], -32601)
 
         c.request("shutdown", None)
         c.send("exit", None, request=False)
         self.assertEqual(c.p.wait(timeout=10), 0)
+
+    def test_references_and_rename(self):
+        with tempfile.TemporaryDirectory() as d:
+            files = {"shapes.jabr": "pub fn area(w: int, h: int) -> int = w * h\n",
+                     "main.jabr": 'use shapes\n\nprint(shapes.area(2, h: 3), "{shapes.area(1, 1)}")\n',
+                     "other.jabr": "use shapes (area)\n\nprint([1, 2] | map (n -> area(n, n)))\n"}
+            uris = {}
+            for name, text in files.items():
+                with open(os.path.join(d, name), "w", encoding="utf-8", newline="\n") as fh:
+                    fh.write(text)
+                uris[name] = "file:///" + os.path.join(d, name).replace("\\", "/")
+            c = Client()
+            c.request("initialize", {"processId": None, "rootUri": "file:///" + d.replace("\\", "/"), "capabilities": {}})
+            # main.jabr is open with a change that isn't saved: one more use
+            text = files["main.jabr"] + "print(shapes.area(5, 5))\n"
+            c.send("textDocument/didOpen", {"textDocument": {"uri": uris["main.jabr"], "languageId": "jabr", "version": 1, "text": text}}, request=False)
+            self.assertEqual(c.notification("textDocument/publishDiagnostics")["diagnostics"], [])
+            at = {"textDocument": {"uri": uris["main.jabr"]}, "position": {"line": 2, "character": 15}}
+
+            def places(result):
+                key = lambda u: os.path.basename(u)
+                return sorted((key(x["uri"]), x["range"]["start"]["line"], x["range"]["start"]["character"]) for x in result)
+
+            uses = [("main.jabr", 2, 13), ("main.jabr", 2, 37), ("main.jabr", 3, 13), ("other.jabr", 0, 12), ("other.jabr", 2, 25)]
+            r = c.request("textDocument/references", {**at, "context": {"includeDeclaration": False}})
+            self.assertEqual(places(r["result"]), uses)
+            r = c.request("textDocument/references", {**at, "context": {"includeDeclaration": True}})
+            self.assertEqual(places(r["result"]), uses + [("shapes.jabr", 0, 7)])
+            self.assertEqual(len(c.request("textDocument/documentHighlight", at)["result"]), 3)
+
+            r = c.request("textDocument/prepareRename", at)["result"]
+            self.assertEqual((r["placeholder"], r["range"]["start"]), ("area", {"line": 2, "character": 13}))
+            r = c.request("textDocument/rename", {**at, "newName": "size"})["result"]["changes"]
+            self.assertEqual({os.path.basename(u): len(e) for u, e in r.items()}, {"main.jabr": 3, "other.jabr": 2, "shapes.jabr": 1})
+            self.assertIn(uris["main.jabr"], r)  # the editor's own address for the open file
+
+            # what can't be renamed says why
+            r = c.request("textDocument/rename", {**at, "newName": "not good"})
+            self.assertIn("can't be a name", r["error"]["message"])
+            r = c.request("textDocument/prepareRename", {**at, "position": {"line": 2, "character": 2}})
+            self.assertIn("no name of yours", r["error"]["message"])
+            c.request("shutdown", None)
+            c.send("exit", None, request=False)
+            self.assertEqual(c.p.wait(timeout=10), 0)
 
 
 if __name__ == "__main__":

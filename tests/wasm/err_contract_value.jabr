@@ -1,0 +1,13 @@
+# A contract broken inside a pipeline of function values, in a record's field.
+type Op = {name: str, run: int -> int}
+
+fn half(n: int) -> int
+  requires n > 0
+  ensures result >= 0
+  = div(n, 2)
+
+fn apply_all(ops: [Op], x: int) -> [int] = ops | map (o -> o.run(x))
+
+let ops = [Op("half", half), Op("same", x -> x)]
+print(ops, apply_all(ops, 9))
+print(apply_all(ops, 0 - 9))

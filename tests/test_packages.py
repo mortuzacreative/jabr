@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -150,6 +151,60 @@ class Packages(unittest.TestCase):
                 self.assertEqual(sh(cmd, app).stdout, "hey ada\n")
             r = sh([NATIVE, "add", "nosuch"], app)
             self.assertIn("no package named 'nosuch'", r.stderr)
+
+    def test_packages_in_folders_of_one_repository(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo = os.path.join(d, "remote", "kit")
+            os.makedirs(repo)
+            sh(["git", "init", "-q"], repo)
+            write(os.path.join(repo, "pkgs", "hi", "lib.jabr"), 'pub fn hi() -> str = "hi 1"\n')
+            write(os.path.join(repo, "pkgs", "hi", "more", "deep.jabr"), "pub fn n() -> int = 7\n")
+            write(os.path.join(repo, "pkgs", "bye", "lib.jabr"), 'pub fn bye() -> str = "bye"\n')
+            commit(repo, "one")
+            for tag in ("hi-v1.0.0", "bye-v0.1.0", "v5.0.0"):
+                sh(["git", "tag", tag], repo)
+            url = repo.replace(os.sep, "/")
+            write(os.path.join(d, "registry", "index.toml"), "[packages]\n"
+                  f'hi = {{ git = "{url}", dir = "pkgs/hi", description = "Says hi, twice" }}\n')
+            app = os.path.join(d, "app")
+            write(os.path.join(app, "jabr.toml"), '[package]\nname = "app"\n\n[registry]\nindex = "../registry"\n\n[dependencies]\n'
+                  f'bye = {{ git = "{url}", dir = "pkgs/bye", version = "*" }}\n')
+            write(os.path.join(app, "main.jabr"), "use hi\nuse hi.more.deep\nuse bye\n\nprint(hi.hi(), deep.n(), bye.bye())\n")
+            run = lambda: [sh(c, app).stdout for c in ([sys.executable, "-m", "jabr", "run", "main.jabr"], [NATIVE, "run", "main.jabr"])]
+
+            r = sh([NATIVE, "add", "hi"], app)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn('hi = "^1.0.0"', read(os.path.join(app, "jabr.toml")))
+            self.assertIn("bye 0.1.0", r.stdout)
+            self.assertEqual(run(), ["hi 1 7 bye\n"] * 2)
+
+            # a new release: only with --update, and what the old one had is gone
+            shutil.rmtree(os.path.join(repo, "pkgs", "hi", "more"))
+            write(os.path.join(repo, "pkgs", "hi", "lib.jabr"), 'pub fn hi() -> str = "hi 2"\n')
+            commit(repo, "two")
+            sh(["git", "tag", "hi-v1.1.0"], repo)
+            sh([NATIVE, "deps"], app)
+            self.assertEqual(run(), ["hi 1 7 bye\n"] * 2)
+            r = sh([NATIVE, "deps", "--update"], app)
+            self.assertIn("hi 1.1.0", r.stdout, r.stderr)
+            self.assertFalse(os.path.exists(os.path.join(app, ".jabr", "deps", "hi", "more")))
+            write(os.path.join(app, "main.jabr"), "use hi\nuse bye\n\nprint(hi.hi(), bye.bye())\n")
+            self.assertEqual(run(), ["hi 2 bye\n"] * 2)
+
+            # a folder outside the repository is refused
+            write(os.path.join(app, "jabr.toml"), f'[dependencies]\nhi = {{ git = "{url}", dir = "../x" }}\n')
+            self.assertIn("inside the repository", sh([NATIVE, "deps"], app).stderr)
+
+    def test_the_packages_of_this_repository(self):
+        with open(os.path.join(ROOT, "registry", "index.toml"), "rb") as fh:
+            listed = tomllib.load(fh)["packages"]
+        self.assertEqual(sorted(listed), sorted(p for p in os.listdir(os.path.join(ROOT, "packages")) if p != "README.md"))
+        for name, entry in listed.items():
+            self.assertEqual(entry["dir"], f"packages/{name}")
+            lib = os.path.join(ROOT, "packages", name, "lib.jabr")
+            r = sh([NATIVE, "test", lib], ROOT)
+            self.assertIn(" 0 failed", r.stdout, r.stdout + r.stderr)
+            self.assertEqual(sh([NATIVE, "fmt", "--check", lib], ROOT).returncode, 0, f"{name} isn't formatted")
 
     def test_new_project(self):
         with tempfile.TemporaryDirectory() as d:

@@ -1,0 +1,6 @@
+# `[]` and `{}` before anything says what they hold.
+print([] | sum, [] | flat, [] | somes, [] | contains 1, 1 in [], [] | where (x -> true), [] | first)
+print(zip([], []), zip([1], []), [] | enumerate, [] | to_map, [] | count_by, [] | group_by (x -> 1))
+print([] + [1], [1] + [], [] == [], [] == [1], [[], [1]] | flat, {"a": []}, ([], {}))
+print(get({}, "a"), "a" in {}, put({}, "a", 1), remove({}, "a"), unwrap_or(get({}, "a"), 3), {} == {"a": 1})
+print([] | reduce 5 ((a, x) -> a), [] | any (x -> true), [] | all (x -> false), [] | join ",", Ok([]) == Ok([1]))

@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 NATIVE = os.path.join(ROOT, "jabrc", "target", "release", "jabr.exe" if os.name == "nt" else "jabr")
@@ -25,6 +26,7 @@ ERR = re.compile(r"^(.*?):(\d+):(\d+): error\[(E\d+)\]")
 
 
 GC_STRESS = "--gc-stress" in sys.argv
+WORKERS = max(2, (os.cpu_count() or 4) // 2)
 BUILD = "--build" in sys.argv
 BUILD_DIR = tempfile.mkdtemp(prefix="jabr_build_") if BUILD else None
 
@@ -86,8 +88,7 @@ def compare_tests(files):
     import json
     with_tests = [f for f in files if 'test "' in open(f, encoding="utf-8").read() or "ensures" in open(f, encoding="utf-8").read()]
     with_tests += sorted(glob.glob(os.path.join(ROOT, "tests", "props", "*.jabr")))
-    bad = 0
-    for f in with_tests:
+    def compare(f):
         rel = os.path.relpath(f, ROOT)
         _, pout, perr = run([sys.executable, "-m", "jabr", "test", rel, "--json"])
         _, nout, nerr = run([NATIVE, "test", rel, "--json"])
@@ -99,11 +100,15 @@ def compare_tests(files):
             nr = [(t["name"], t["ok"]) for t in nj["tests"]]
         except (ValueError, KeyError, IndexError, AttributeError):
             pr, nr = (pout + perr), (nout + nerr)
-        ok = pr == nr
-        print(f"{'SAME' if ok else 'DIFF'}  test {rel}")
-        if not ok:
-            bad += 1
-            print(f"  interpreter: {pr}\n  native:      {nr}")
+        return rel, pr, nr
+
+    bad = 0
+    with ThreadPoolExecutor(WORKERS) as pool:
+        for rel, pr, nr in pool.map(compare, with_tests):
+            print(f"{'SAME' if pr == nr else 'DIFF'}  test {rel}")
+            if pr != nr:
+                bad += 1
+                print(f"  interpreter: {pr}\n  native:      {nr}")
     print(f"\n{len(with_tests) - bad}/{len(with_tests)} test files agree")
     return bad
 
@@ -120,8 +125,7 @@ def main():
         "01_users", "02_fizzbuzz", "03_word_count", "04_shapes", "05_bank", "06_errors", "07_fib", "08_orders",
         "09_grades", "10_palindrome", "11_commands", "12_config", "13_log_levels", "14_recursive", "15_latest")]
     files += [os.path.join(ROOT, *f.split("/")) for f in native_ready]
-    bad = 0
-    for f in files:
+    def compare(f):
         rel = os.path.relpath(f, ROOT)
         pc, pout, perr = run([sys.executable, "-m", "jabr", "run", rel])
         if BUILD:
@@ -137,10 +141,15 @@ def main():
         else:
             ok = pc == 0 and nc == 0 and pout == nout
             detail = f"  interpreter (exit {pc}):\n{pout}{perr}\n  native (exit {nc}):\n{nout}{nerr}"
-        print(f"{'SAME' if ok else 'DIFF'}  {rel}")
-        if not ok:
-            bad += 1
-            print(detail)
+        return ok, rel, detail
+
+    bad = 0
+    with ThreadPoolExecutor(WORKERS) as pool:
+        for ok, rel, detail in pool.map(compare, files):
+            print(f"{'SAME' if ok else 'DIFF'}  {rel}")
+            if not ok:
+                bad += 1
+                print(detail)
     print(f"\n{len(files) - bad}/{len(files)} programs agree")
     if not BUILD:
         bad += compare_tests(files)

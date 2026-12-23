@@ -35,7 +35,11 @@ for (const rel of files) {
   ran++;
   let out = "", err = "";
   await runModule(c.bytes, (t) => (out += t), (t) => (err += t + "\n\n"));
-  const n = spawnSync(exe, ["run", join(root, rel)], { encoding: "utf8" });
+  let n = spawnSync(exe, ["run", join(root, rel)], { encoding: "utf8" });
+  if (n.stderr.includes("E0801")) {
+    // only WebAssembly and the interpreter can run it
+    n = spawnSync("python", ["-m", "jabr", "run", join(root, rel)], { encoding: "utf8", cwd: root, env: { ...process.env, PYTHONIOENCODING: "utf-8" } });
+  }
   // the browser has the engine's own stack depth, so deep-recursion programs may stop earlier
   const strip = (s) => s.replace(/^[^\n]*?\.jabr:(?=\d+:\d+: error)/gm, "F:");
   if (strip(out) !== n.stdout.replaceAll("\r\n", "\n") || strip(err) !== strip(n.stderr.replaceAll("\r\n", "\n"))) {

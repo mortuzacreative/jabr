@@ -197,7 +197,7 @@ Pass arguments with `jabr run app.jabr one two`; after `--` they go to the progr
 - `jabr fmt FILE...`: rewrite files in the one canonical layout; `--check` only reports.
 - `jabr build FILE`: a standalone executable (about 1 MB) that needs nothing installed.
 - `jabr lsp`: a language server, so editors show errors as you type, types on hover, go to
-  definition and completion. Setup: [editors/README.md](editors/README.md).
+  definition, find references, rename and completion. Setup: [editors/README.md](editors/README.md).
 - `jabr test FILE`, `jabr prove FILE`: tests and proofs, as above.
 
 The full language is in [SPEC.md](SPEC.md).

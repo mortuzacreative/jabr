@@ -95,6 +95,10 @@ pub struct Program {
     /// For the language server: collect what each name in the code is (types, definitions).
     pub collect_facts: bool,
     pub facts: HashMap<usize, Vec<crate::check::Fact>>,
+    /// For the language server: what `x.name` means at (module, line, col) (see check::Dots).
+    pub dots: HashMap<(usize, usize, usize), Option<(usize, String)>>,
+    /// Texts to use instead of files (unsaved ones in an editor), by `overlay_key`.
+    pub overlay: HashMap<String, String>,
     loaded: HashMap<PathBuf, usize>,
     loading: HashSet<PathBuf>,
 }
@@ -103,6 +107,17 @@ type R<T> = Result<T, JabrError>;
 
 fn at(line: usize, col: usize, msg: impl Into<String>, code: &str) -> JabrError {
     JabrError::new(msg, line, col, code)
+}
+
+/// A file's absolute path, written one way.
+pub fn overlay_key(path: &Path) -> String {
+    let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let s = abs.to_string_lossy().replace('\\', "/");
+    if cfg!(windows) {
+        s.to_lowercase()
+    } else {
+        s
+    }
 }
 
 impl Program {
@@ -117,6 +132,8 @@ impl Program {
             load_order: vec![],
             collect_facts: false,
             facts: HashMap::new(),
+            dots: HashMap::new(),
+            overlay: HashMap::new(),
             loaded: HashMap::new(),
             loading: HashSet::new(),
         };
@@ -164,8 +181,9 @@ impl Program {
         if id > 0 {
             let mut errors = check_effects(self, id);
             errors.extend(check_type_names(self, id));
-            let (type_errors, types, facts) = crate::check::typecheck(self, id);
+            let (type_errors, types, facts, dots) = crate::check::typecheck(self, id);
             if self.collect_facts {
+                self.dots.extend(dots.into_iter().map(|((l, c), d)| ((id, l, c), d)));
                 self.facts.insert(id, facts);
             }
             errors.extend(type_errors);
@@ -287,7 +305,8 @@ impl Program {
         let sub = match self.loaded.get(&key) {
             Some(s) => *s,
             None => {
-                let src = std::fs::read_to_string(&path).map_err(|_| {
+                let open = self.overlay.get(&overlay_key(&path)).cloned();
+                let src = open.map_or_else(|| std::fs::read_to_string(&path), Ok).map_err(|_| {
                     at(u.line, u.col, format!("can't find module '{}' (looked for {})", dotted, path.display()), "E0607")
                 })?;
                 self.loading.insert(key.clone());
