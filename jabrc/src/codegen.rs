@@ -171,6 +171,14 @@ impl Refine {
     }
 }
 
+/// How a closure holds a variable from around it.
+#[derive(Clone, Copy, PartialEq)]
+enum Cap {
+    Copy,
+    /// the address of its cell (see lower::cells); true if a closure changes it
+    Cell(bool),
+}
+
 /// Code for a function value, compiled after the function that makes it.
 struct Pending {
     id: FuncId,
@@ -178,7 +186,7 @@ struct Pending {
     params: Vec<(String, NT)>,
     ret: NT,
     /// captured names and types, stored in the closure from field 2 on
-    caps: Vec<(String, NT)>,
+    caps: Vec<(String, NT, Cap)>,
     /// the lambda body, or the user function this wrapper calls
     body: Result<Expr, Rc<FnInfo>>,
 }
@@ -489,6 +497,12 @@ enum Src<'e> {
 type R<T> = Result<T, ()>;
 
 /// Builtins that take a function and are compiled as loops with the function inlined.
+/// Builtins that always give a new list or map.
+const MAKES_NEW: [&str; 27] = [
+    "map", "where", "sort", "sort_desc", "sort_by", "sort_desc_by", "take", "skip", "zip", "enumerate", "flat", "unique", "reverse", "somes",
+    "group_by", "count_by", "keys", "values", "items", "to_map", "put", "remove", "split", "lines", "chars", "range", "args",
+];
+
 const PIPELINE: [&str; 12] =
     ["map", "where", "any", "all", "count", "reduce", "sort_by", "sort_desc_by", "sum", "find", "group_by", "count_by"];
 
@@ -536,6 +550,10 @@ struct Gen<'a, 'p, M: Module> {
     toplevel_names: HashSet<String>,
     /// this function's copies of the top-level variables it shares, by (module, name)
     globals: HashMap<(usize, String), Variable>,
+    /// variables that live in a cell shared with closures: the variable holding a copy ->
+    /// (the cell's address, whether a closure changes it)
+    cells: HashMap<u32, (Variable, bool)>,
+    cell_names: Option<crate::lower::Cells>,
     /// compiling the top level
     top: bool,
     /// Lists whose length and items pointer were read once before the current loop (see
@@ -747,6 +765,58 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
             let at = self.global_addr(i);
             let v = self.b.use_var(var);
             self.b.ins().store(MemFlags::trusted(), v, at, 0);
+        } else if let Some((var, t, _)) = self.lookup(name) {
+            if let Some((cell, _)) = self.cells.get(&var.as_u32()).copied() {
+                let at = self.b.use_var(cell);
+                let v = self.b.use_var(var);
+                self.obj_set(at, 0, v, &t);
+            }
+        }
+    }
+
+    /// Move the `var` called name, just made, to a cell if a closure shares it.
+    fn make_cell(&mut self, name: &str) {
+        if self.cell_names.is_none() {
+            self.cell_names = Some(crate::lower::cells(&self.root));
+        }
+        let names = self.cell_names.as_ref().unwrap();
+        if !names.names.contains(name) || self.shared_var(name).is_some() {
+            return;
+        }
+        let changed = names.changed.contains(name);
+        let (var, _, _) = self.lookup(name).unwrap();
+        let at = self.obj_new(0, 1);
+        let cell = self.b.declare_var(types::I64);
+        self.b.def_var(cell, at);
+        self.cells.insert(var.as_u32(), (cell, changed));
+        self.store_global(name);
+    }
+
+    /// Can a function or closure called from here change this variable?
+    fn changeable(&self, name: &str) -> bool {
+        if self.shared_var(name).is_some() {
+            return self.cx.assigned.contains(&(self.cx.mid, name.to_string()));
+        }
+        self.lookup(name).and_then(|(var, _, _)| self.cells.get(&var.as_u32())).map_or(false, |c| c.1)
+    }
+
+    /// After a call: read the variables again that closures change.
+    fn reload_cells(&mut self) {
+        if self.cells.is_empty() {
+            return;
+        }
+        // (only those in scope: another may not have been made on the way here)
+        let mut again: Vec<(Variable, Variable, NT)> = vec![];
+        for (var, t, _) in self.scopes.iter().flat_map(|s| s.values()) {
+            if let Some((cell, true)) = self.cells.get(&var.as_u32()) {
+                again.push((*var, *cell, t.clone()));
+            }
+        }
+        again.sort_by_key(|x| x.0.as_u32());
+        for (var, cell, t) in again {
+            let at = self.b.use_var(cell);
+            let v = self.obj_get(at, 0, &t);
+            self.b.def_var(var, v);
         }
     }
 
@@ -765,6 +835,7 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
             let v = self.load_global(i, &t);
             self.b.def_var(var, v);
         }
+        self.reload_cells();
     }
 
     /// Compile code of another module (a contract or a refinement rule), which sees only these
@@ -783,6 +854,7 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
         self.globals = globals;
         self.hoisted = hoisted;
         self.cx.mid = mid;
+        self.reload_cells();
         r
     }
 
@@ -793,6 +865,13 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
     fn set_type(&mut self, name: &str, t: NT) {
         for s in self.scopes.iter_mut().rev() {
             if let Some(entry) = s.get_mut(name) {
+                if entry.1 != t && self.cells.contains_key(&entry.0.as_u32()) {
+                    // a closure was compiled for the type it had
+                    let mut e = JabrError::new(format!("the native backend needs the type of '{}', which a lambda shares", name), 0, 0, "E0801")
+                        .with_fix(Some(format!("give the variable a type: `var {}: ... = ...`", name)));
+                    e.file = Some(self.cx.p.modules[self.cx.mid].file.clone());
+                    self.cx.errors.push(e);
+                }
                 entry.1 = t.clone();
                 let key = (self.cx.mid, name.to_string());
                 if self.globals.get(&key) == Some(&entry.0) {
@@ -1069,9 +1148,30 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
     /// A list value read from a name or an item may be seen elsewhere: mark it shared, so
     /// changing an item through another name copies it first.
     fn share(&mut self, e: &Expr, v: Value, t: &NT) {
-        if t.is_container() && matches!(e.k, E::Name(_) | E::Index(..) | E::Attr(..)) {
+        if t.is_container() && self.may_alias(e) {
             let one = self.ic(1);
             self.b.ins().store(MemFlags::trusted(), one, v, LIST_SHARED);
+        }
+    }
+
+    /// Could the list or map that e gives also be reached some other way? Only what certainly
+    /// makes a new one doesn't: saying yes costs a copy, a wrong no changes someone else's list.
+    fn may_alias(&self, e: &Expr) -> bool {
+        match &e.k {
+            E::List(_) | E::Map(_) | E::Binary(..) | E::Lit(_) => false,
+            E::If(_, a, b) => self.may_alias(a) || b.as_ref().map_or(false, |b| self.may_alias(b)),
+            E::Match(_, arms) => arms.iter().any(|(_, x)| self.may_alias(x)),
+            E::Block(ss) => ss.last().map_or(false, |x| self.may_alias(x)),
+            E::Call(f, ..) | E::Pipe(_, f, _) => match &f.k {
+                E::Name(n) => {
+                    // (functions and closures mark what they return)
+                    let own = matches!(self.lookup(n), Some((_, NT::Fn(..), _))) || self.cx.user_fn(n).is_some();
+                    !own && !MAKES_NEW.contains(&n.as_str())
+                }
+                E::Call(..) => false,
+                _ => true,
+            },
+            _ => true,
         }
     }
 
@@ -1639,7 +1739,7 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
             E::Name(n) => match self.lookup(n) {
                 Some((var, t, _)) => {
                     let v = self.b.use_var(var);
-                    if t.is_container() && self.shared_var(n).is_some() && self.cx.assigned.contains(&(self.cx.mid, n.clone())) {
+                    if t.is_container() && self.changeable(n) {
                         // a function called before this value is used could change it in place
                         let one = self.ic(1);
                         self.b.ins().store(MemFlags::trusted(), one, v, LIST_SHARED);
@@ -1833,6 +1933,11 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                             }
                         }
                     }
+                    if *mutable {
+                        for n in pat_binds(pat) {
+                            self.make_cell(&n);
+                        }
+                    }
                 } else if matches!(pat.k, P::Wild) {
                     self.gen(value, None)?;
                 } else {
@@ -1952,6 +2057,14 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
             None => self.ty_of(e, &mut vec![])?,
         };
         let (v, st) = self.gen_any(subject)?;
+        // `match a  b -> ...`: b stays as a was, whatever happens to a
+        if arms.iter().any(|(p, _)| match &p.k {
+            P::Bind(_) => true,
+            P::Guard(p, _) => matches!(p.k, P::Bind(_)),
+            _ => false,
+        }) {
+            self.share(subject, v, &st);
+        }
         let merge = self.b.create_block();
         if has_value(&t) {
             self.b.append_block_param(merge, clif(&t));
@@ -2558,14 +2671,6 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
         if let Some(what) = bad {
             return self.unsupported(e.line, e.col, what);
         }
-        // names the body binds itself: capturing one of those as well would be ambiguous
-        let mut bound: HashSet<String> = HashSet::new();
-        body.walk(&mut |n: &Expr| match &n.k {
-            E::Let(p, ..) | E::For(p, ..) => bound.extend(pat_binds(p)),
-            E::Lambda(ps, _) => bound.extend(ps.iter().cloned()),
-            E::Match(_, arms) => arms.iter().for_each(|(p, _)| bound.extend(pat_binds(p))),
-            _ => {}
-        });
         let mut used: Vec<String> = vec![];
         body.walk(&mut |n: &Expr| {
             if let E::Name(x) = &n.k {
@@ -2574,14 +2679,16 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                 }
             }
         });
-        let mut caps: Vec<(String, Value, NT)> = vec![];
+        let mut caps: Vec<(String, Value, NT, Cap)> = vec![];
         for x in used {
             let Some((var, t, mutable)) = self.lookup(&x) else { continue };
             if self.shared_var(&x).is_some() {
                 continue; // it reads the shared variable itself
             }
-            if bound.contains(&x) {
-                return self.unsupported(e.line, e.col, &format!("a lambda that both uses and redefines '{}'", x));
+            if let Some((cell, changed)) = self.cells.get(&var.as_u32()).copied() {
+                let at = self.b.use_var(cell);
+                caps.push((x, at, t, Cap::Cell(changed)));
+                continue;
             }
             if mutable && !var_copy_ok(&self.root, &x, e, body) {
                 self.cx.errors.push(
@@ -2600,7 +2707,7 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                 let one = self.ic(1);
                 self.b.ins().store(MemFlags::trusted(), one, v, LIST_SHARED); // now two names see it
             }
-            caps.push((x, v, t));
+            caps.push((x, v, t, Cap::Copy));
         }
         let sig = self.closure_sig(ps, ret);
         self.cx.lambdas += 1;
@@ -2610,10 +2717,10 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
             module: self.cx.mid,
             params: params.iter().cloned().zip(ps.iter().cloned()).collect(),
             ret: ret.clone(),
-            caps: caps.iter().map(|(n, _, t)| (n.clone(), t.clone())).collect(),
+            caps: caps.iter().map(|(n, _, t, how)| (n.clone(), t.clone(), *how)).collect(),
             body: Ok(body.clone()),
         });
-        let vals: Vec<(Value, NT)> = caps.into_iter().map(|(_, v, t)| (v, t)).collect();
+        let vals: Vec<(Value, NT)> = caps.into_iter().map(|(_, v, t, how)| (v, if how == Cap::Copy { t } else { NT::Int })).collect();
         Ok(self.closure_obj(id, "lambda", &vals))
     }
 
@@ -2691,6 +2798,9 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                     self.bind(p, v, t, false);
                 }
                 let r = self.gen(body, None);
+                if let Ok((Some(v), t)) = &r {
+                    self.share(body, *v, t); // (`xs | map (x -> a)` keeps a)
+                }
                 self.scopes.pop();
                 r
             }
@@ -3184,10 +3294,13 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                     // `xs = xs + [x]`: add to the list itself, unless something else can see it
                     let mut it = (**item).clone();
                     for x in new {
+                        if matches!((&x.k, &it), (E::Lambda(..), NT::Fn(..))) {
+                            continue; // the list's type says what the lambda takes
+                        }
                         it = join(&it, &self.ty_of(x, &mut vec![])?);
                     }
                     // (`xs + [f()]` uses xs as it was before f changed it)
-                    let changed = op == "=" && self.shared_var(n).is_some() && self.cx.assigned.contains(&(self.cx.mid, n.clone())) && !new.iter().all(crate::lower::quiet);
+                    let changed = op == "=" && self.changeable(n) && !new.iter().all(crate::lower::quiet);
                     if !changed && (it == **item || **item == NT::Never) {
                         let mut vals = vec![];
                         for x in new {
@@ -3205,7 +3318,7 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                     }
                 }
                 let v = if op == "=" {
-                    let vt = self.ty_of(value, &mut vec![])?;
+                    let vt = if matches!(value.k, E::Lambda(..)) { t.clone() } else { self.ty_of(value, &mut vec![])? };
                     let t2 = if t.is_container() { join(&t, &vt) } else { t.clone() };
                     let v = self.gen_val(value, &t2)?;
                     self.share(value, v, &t2);
@@ -4849,7 +4962,7 @@ fn generate_with<M: Module>(p: &Program, mid: usize, mut module: M, test: Option
         let mut b = FunctionBuilder::new(&mut ctx.func, &mut fctx);
         let entry = b.create_block();
         b.switch_to_block(entry);
-        let mut g = Gen { cx: &mut cx, b, scopes: vec![HashMap::new()], info: None, frefs: HashMap::new(), toplevel_names: HashSet::new(), hoisted: HashMap::new(), globals: HashMap::new(), top: false, root: Rc::new(vec![]) };
+        let mut g = Gen { cx: &mut cx, b, scopes: vec![HashMap::new()], info: None, frefs: HashMap::new(), toplevel_names: HashSet::new(), hoisted: HashMap::new(), globals: HashMap::new(), cells: HashMap::new(), cell_names: None, top: false, root: Rc::new(vec![]) };
         g.root = Rc::new(stmts.iter().flat_map(|(_, ss)| ss.iter().cloned()).collect());
         let mut ok = true;
         g.top = true;
@@ -4922,6 +5035,8 @@ fn generate_with<M: Module>(p: &Program, mid: usize, mut module: M, test: Option
                 toplevel_names: toplevel_names(info.module),
                 hoisted: HashMap::new(),
                 globals: HashMap::new(),
+                cells: HashMap::new(),
+                cell_names: None,
                 top: false,
                 root: Rc::new(vec![info.def.body.clone()]),
             };
@@ -4981,7 +5096,7 @@ fn generate_with<M: Module>(p: &Program, mid: usize, mut module: M, test: Option
                 b.append_block_params_for_function_params(entry);
                 b.switch_to_block(entry);
                 let args = b.block_params(entry)[0];
-                let mut g = Gen { cx: &mut cx, b, scopes: vec![HashMap::new()], info: None, frefs: HashMap::new(), toplevel_names: HashSet::new(), hoisted: HashMap::new(), globals: HashMap::new(), top: false, root: Rc::new(vec![]) };
+                let mut g = Gen { cx: &mut cx, b, scopes: vec![HashMap::new()], info: None, frefs: HashMap::new(), toplevel_names: HashSet::new(), hoisted: HashMap::new(), globals: HashMap::new(), cells: HashMap::new(), cell_names: None, top: false, root: Rc::new(vec![]) };
                 let srcs: Vec<Src> = info.params.iter().enumerate().map(|(k, t)| Src::V(g.obj_get(args, k, t), t.clone())).collect();
                 let at = Expr::new(E::Lit(Lit::None), info.def.line, info.def.col);
                 let res = g.call_user(&info, srcs, &[], &at);
@@ -5013,7 +5128,7 @@ fn generate_with<M: Module>(p: &Program, mid: usize, mut module: M, test: Option
                 b.append_block_params_for_function_params(entry);
                 b.switch_to_block(entry);
                 let bits = b.block_params(entry)[0];
-                let mut g = Gen { cx: &mut cx, b, scopes: vec![HashMap::new()], info: None, frefs: HashMap::new(), toplevel_names: HashSet::new(), hoisted: HashMap::new(), globals: HashMap::new(), top: false, root: Rc::new(vec![]) };
+                let mut g = Gen { cx: &mut cx, b, scopes: vec![HashMap::new()], info: None, frefs: HashMap::new(), toplevel_names: HashSet::new(), hoisted: HashMap::new(), globals: HashMap::new(), cells: HashMap::new(), cell_names: None, top: false, root: Rc::new(vec![]) };
                 let mut all = g.b.ins().iconst(types::I8, 1);
                 let mut res = Ok(());
                 if let Some((nt, refines)) = &resolved {
@@ -5066,7 +5181,7 @@ fn generate_with<M: Module>(p: &Program, mid: usize, mut module: M, test: Option
                 Ok(b) => vec![b.clone()],
                 Err(_) => vec![],
             });
-            let mut g = Gen { cx: &mut cx, b, scopes: vec![HashMap::new()], info: None, frefs: HashMap::new(), toplevel_names: HashSet::new(), hoisted: HashMap::new(), globals: HashMap::new(), top: false, root };
+            let mut g = Gen { cx: &mut cx, b, scopes: vec![HashMap::new()], info: None, frefs: HashMap::new(), toplevel_names: HashSet::new(), hoisted: HashMap::new(), globals: HashMap::new(), cells: HashMap::new(), cell_names: None, top: false, root };
             let res = match &pd.body {
                 Err(info) => {
                     // a user function used as a value: call it, with its contract checked and
@@ -5079,9 +5194,19 @@ fn generate_with<M: Module>(p: &Program, mid: usize, mut module: M, test: Option
                 }
                 Ok(body) => {
                     g.bind_globals([body]);
-                    for (i, (n, t)) in pd.caps.iter().enumerate() {
-                        let v = g.obj_get(vals[0], 2 + i, t);
-                        g.bind(n, v, t.clone(), false);
+                    for (i, (n, t, how)) in pd.caps.iter().enumerate() {
+                        let Cap::Cell(changed) = how else {
+                            let v = g.obj_get(vals[0], 2 + i, t);
+                            g.bind(n, v, t.clone(), false);
+                            continue;
+                        };
+                        let at = g.obj_get(vals[0], 2 + i, &NT::Int);
+                        let cell = g.b.declare_var(types::I64);
+                        g.b.def_var(cell, at);
+                        let v = g.obj_get(at, 0, t);
+                        g.bind(n, v, t.clone(), true);
+                        let var = g.lookup(n).unwrap().0;
+                        g.cells.insert(var.as_u32(), (cell, *changed));
                     }
                     for (i, (n, t)) in pd.params.iter().enumerate() {
                         g.bind(n, vals[1 + i], t.clone(), false);

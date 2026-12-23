@@ -12,6 +12,7 @@ Only one difference is allowed: an int where a float is expected prints as `2` i
 interpreter and `2.0` elsewhere, so whole floats are compared without their `.0`.
 """
 import argparse
+import contextlib
 import ctypes
 import faulthandler
 import io
@@ -25,6 +26,7 @@ import threading
 import time
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -687,9 +689,10 @@ class Gen:
         return n, v
 
     def stmt(self, depth):
-        kinds = ["let"] * 5 + ["var"] * 3 + ["assign"] * 5 + ["print"] * (3 if self.can_io else 0)
+        kinds = ["let"] * 5 + ["var"] * 3 + ["assign"] * 5 + ["call"] * 4 + ["print"] * (3 if self.can_io else 0)
         if depth > 0:
-            kinds += ["if"] * 2 + ["for"] * 3 + ["while", "match", "match", "destructure", "return"]
+            kinds += ["if"] * 2 + ["for"] * 3 + ["while", "match", "match", "destructure"]
+            kinds += [] if self.in_block_lambda else ["return"]
         for _ in range(6):
             s = getattr(self, "s_" + self.pick(kinds))(depth)
             if s:
@@ -698,14 +701,66 @@ class Gen:
 
     def s_let(self, depth, mutable=False):
         t = self.type()
-        if not mutable and self.chance(0.1):
+        if not mutable and not self.in_block_lambda and self.chance(0.15):
             t = ("fn", tuple(self.type(0) for _ in range(self.pick([1, 1, 2]))), self.type(1))
+            if self.chance(0.5):
+                return self.block_lambda(t)
         e = self.expr(t, 3)
         n, v = self.declare(t, mutable)
         # what `[]` or `none` holds has to be written
         ann = f": {type_text(t)}" if self.chance(0.3) or t[0] == "fn" or needs_type(t, e.text()) else ""
         self.scopes[-1].append(v)
         return Stmt([f"{'var' if mutable else 'let'} {n}{ann} = ", e])
+
+    def block_lambda(self, t):
+        """`let f: ... = x ->` and statements that mostly change variables around it."""
+        n = self.fresh()
+        names, can_io = [], self.can_io
+        self.can_io, self.in_block_lambda = False, True
+        self.lambda_depth += 1
+        self.scopes.append([])
+        for p in t[1]:
+            names.append(self.fresh())
+            self.scopes[-1].append(Var(names[-1], p))
+        self.scopes.append([])
+        body = [s for _ in range(self.pick([1, 1, 2, 3]))
+                for s in [self.s_assign(1) if self.chance(0.7) else self.stmt(1)] if s]
+        body.append(Stmt([self.expr(t[2], 2)]))
+        self.scopes.pop()
+        self.scopes.pop()
+        self.lambda_depth -= 1
+        self.can_io, self.in_block_lambda = can_io, False
+        self.scopes[-1].append(Var(n, t, False, top=len(self.scopes) == 1))
+        head = names[0] if len(names) == 1 else "(" + ", ".join(names) + ")"
+        return Stmt([f"let {n}: {type_text(t)} = {head} ->"], [("", body)])
+
+    in_block_lambda = False
+
+    def s_call(self, depth):
+        """Call a function held in a variable: it may change others."""
+        fs = self.vars(lambda v: isinstance(v.ty, tuple) and v.ty[0] == "fn")
+        if not fs:
+            return None
+        f = self.pick(fs)
+        parts = [f.name, "("]
+        for i, t in enumerate(f.ty[1]):
+            parts += [", "] * (i > 0) + [self.expr(t, 1)]
+        ret, call = f.ty[2], Node(f.ty[2], parts + [")"])
+        same = [v for v in self.vars(lambda v: v.mutable) if v.ty == ret]
+        if same and self.chance(0.4):
+            v = self.pick(same)
+            if ret in ("int", "str") and self.chance(0.6):
+                # what's read before the call, and what after it
+                e = [v.name, " + ", call] if self.chance(0.5) else [call, " + ", v.name]
+                if ret == "str":
+                    return Stmt([f"{v.name} = "] + e)
+                return Stmt([f"{v.name} = (", *e, ") % 1000"])
+            return Stmt([f"{v.name} = ", call])
+        plain = self.vars(lambda v: v.ty[0] != "fn")
+        if self.can_io and plain and self.chance(0.5):
+            v = self.pick(plain)
+            return Stmt([f"print({v.name}, ", call, f", {v.name})"])
+        return Stmt(["let _ = ", call])
 
     def s_var(self, depth):
         return self.s_let(depth, mutable=True)
@@ -1080,6 +1135,8 @@ def normal(text):
 
 def outcomes(src, folder, stress=False):
     path = os.path.join(folder, f"p{os.getpid()}.jabr").replace("\\", "/")
+    with open(path, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(src)
     result = []
 
     def go():
@@ -1092,8 +1149,6 @@ def outcomes(src, folder, stress=False):
         return {"interpreter": ("crashed", "", "the interpreter crashed", 70)}
     if result[0][0] == "invalid":
         return {"interpreter": result[0]}
-    with open(path, "w", encoding="utf-8", newline="\n") as fh:
-        fh.write(src)
     out = {"interpreter": result[0], "native": command([JABR, "run", path], stress)}
     built = command([JABR, "build", path, "--wasm", "-o", path + ".wasm"], False)
     out["wasm"] = command(["node", RUNNER, path + ".wasm"], stress) if built[3] == 0 else built
@@ -1238,6 +1293,18 @@ def show(src, got):
         print(f"--- {k} (exit {v[3]})\n{v[1]}{v[2]}".rstrip())
 
 
+@contextlib.contextmanager
+def crash_report(folder):
+    try:
+        yield
+    except BrokenProcessPool:
+        for f in sorted(os.listdir(folder)):
+            if f.endswith(".jabr"):
+                with open(os.path.join(folder, f), encoding="utf-8") as src:
+                    print(f"\n=== a worker crashed; one of these did it: {f}\n{src.read()}")
+        sys.exit(2)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--n", type=int, default=1000)
@@ -1260,7 +1327,8 @@ def main():
         jobs = [(args.seed + i, args.gc_stress, folder, not args.no_shrink) for i in range(args.n)]
         if args.seeds:
             jobs = [(int(x), args.gc_stress, folder, not args.no_shrink) for x in args.seeds.split(",")]
-        with ProcessPoolExecutor(args.jobs, initializer=start_worker) as pool:
+        # (if a worker dies, the programs being run are still in the folder)
+        with crash_report(folder), ProcessPoolExecutor(args.jobs, initializer=start_worker) as pool:
             for seed, status, detail, src in pool.map(one, jobs):
                 count[status] += 1
                 if status == "invalid":

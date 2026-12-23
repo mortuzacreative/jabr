@@ -105,7 +105,7 @@ fn grade(score: int) -> str
 
 A block ends the expression it belongs to: a line after it that starts with `(`, `[` or `-` is a new expression.
 
-Lambdas: `x -> x * 2`, or `(acc, x) -> acc + x` for several parameters. Field shorthand: `.email` means `u -> u.email`. A lambda with several parameters where a one-argument function is expected takes a tuple apart: `pairs | map ((name, n) -> "{name}: {n}")`.
+Lambdas: `x -> x * 2`, or `(acc, x) -> acc + x` for several parameters. Field shorthand: `.email` means `u -> u.email`. A lambda shares the variables around it: it sees later changes to a `var`, and can change it. A lambda with several parameters where a one-argument function is expected takes a tuple apart: `pairs | map ((name, n) -> "{name}: {n}")`.
 
 Record update: `user with active: false`.
 

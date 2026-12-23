@@ -281,6 +281,81 @@ pub fn var_copy_ok(root: &[Expr], x: &str, lam: &Expr, body: &Expr) -> bool {
     !bad && !earlier_in_shared_loop
 }
 
+/// Builtins whose lambda is compiled in place: it uses the variables around it directly.
+pub const TAKES_FN: [&str; 11] = ["map", "where", "sort_by", "sort_desc_by", "count", "any", "all", "find", "reduce", "count_by", "group_by"];
+
+/// The `var`s of a function (or lambda, or the top level) that can't be copied into a closure
+/// that uses them, because they change later: they live in a cell on the heap, which both use.
+#[derive(Default)]
+pub struct Cells {
+    pub names: std::collections::HashSet<String>,
+    /// those a closure assigns to: after a call, a copy may be out of date
+    pub changed: std::collections::HashSet<String>,
+}
+
+/// Find them by name: too many is slower, but never wrong.
+pub fn cells(root: &[Expr]) -> Cells {
+    let (mut vars, mut in_place, mut lambdas): (Vec<String>, Vec<*const Expr>, Vec<&Expr>) = (vec![], vec![], vec![]);
+    for e in root {
+        e.walk(&mut |n: &Expr| {
+            let (f, args) = match &n.k {
+                E::Let(p, true, ..) => return vars.extend(pat_binds(p)),
+                E::Pipe(_, f, args) => (f, args),
+                E::Call(f, args, _) => (f, args),
+                _ => return,
+            };
+            if matches!(&f.k, E::Name(x) if TAKES_FN.contains(&x.as_str())) {
+                in_place.extend(args.iter().filter(|a| matches!(a.k, E::Lambda(..))).map(|a| a as *const Expr));
+            }
+        });
+    }
+    let mut out = Cells::default();
+    if vars.is_empty() {
+        return out;
+    }
+    fn find<'a>(e: &'a Expr, out: &mut Vec<&'a Expr>) {
+        if matches!(e.k, E::Lambda(..)) {
+            out.push(e);
+        }
+        e.children().into_iter().for_each(|c| find(c, out));
+    }
+    root.iter().for_each(|e| find(e, &mut lambdas));
+    for lam in lambdas {
+        let E::Lambda(params, body) = &lam.k else { continue };
+        if in_place.contains(&(lam as *const Expr)) {
+            continue;
+        }
+        let (mut used, mut set): (Vec<&String>, Vec<String>) = (vec![], vec![]);
+        for x in &vars {
+            let mut found = false;
+            body.walk(&mut |n: &Expr| found |= matches!(&n.k, E::Name(y) if y == x));
+            if found && !params.contains(x) {
+                used.push(x);
+            }
+        }
+        body.walk(&mut |n: &Expr| {
+            if let E::Assign(t, ..) = &n.k {
+                let mut t: &Expr = t;
+                while let E::Index(o, _) | E::Attr(o, _) = &t.k {
+                    t = o;
+                }
+                if let E::Name(x) = &t.k {
+                    set.push(x.clone());
+                }
+            }
+        });
+        for x in used {
+            if set.contains(x) {
+                out.changed.insert(x.clone());
+            }
+            if !out.names.contains(x) && !var_copy_ok(root, x, lam, body) {
+                out.names.insert(x.clone());
+            }
+        }
+    }
+    out
+}
+
 /// Does `e` use the list `name` only as `name[i]` (reads, and changes of single items), never
 /// as a whole value and never rebinding the name? `writes` is set if it changes an item.
 pub fn index_only(e: &Expr, name: &str, writes: &mut bool) -> bool {

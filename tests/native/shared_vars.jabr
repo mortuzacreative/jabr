@@ -1,0 +1,165 @@
+# Lambdas share a `var` with the code around them, whoever changes it and whenever.
+
+# changed after the lambda is made
+fn later() -> int
+  var total = 0
+  let add: int -> int = x -> total + x
+  total = 10
+  let a = add(1)
+  total += 5
+  a * 100 + add(1)
+print(later())
+
+# changed by the lambda
+fn counter() -> (int -> int)
+  var n = 0
+  k ->
+    n += k
+    n
+let c1 = counter()
+let c2 = counter()
+print(c1(1), c1(2), c2(10), c1(3), c2(10))
+
+# two lambdas and the function, all sharing one variable
+fn shared() -> [int]
+  var n = 1
+  let double: int -> int = x ->
+    n = n * 2
+    x
+  let read: int -> int = x -> n + x
+  var seen = [read(0)]
+  double(0)
+  seen += [read(0), n]
+  n = 50
+  double(0)
+  seen + [read(0), n]
+print(shared())
+
+# a new variable each time around a loop
+fn each_time() -> [int]
+  var fs: [int -> int] = []
+  for i in range(3)
+    var here = i
+    fs += [x -> here * 10 + x]
+    here += 1
+  fs | map (f -> f(1))
+print(each_time())
+
+# lists and maps, changed in place on both sides; copies taken before stay as they were
+fn lists() -> int uses io
+  var xs = [1, 2, 3]
+  let push: int -> int = x ->
+    xs += [x]
+    xs[0] += 100
+    len(xs)
+  let old = xs
+  xs[1] = 20
+  push(4)
+  let mid = xs
+  push(5)
+  print(old, mid, xs, [xs, [push(6)], xs])
+  var m = {"a": 1}
+  let put_in: str -> int = k ->
+    m[k] = len(m)
+    len(m)
+  let before = m
+  put_in("b")
+  m["c"] = 9
+  print(before, m, put_in("d"), m)
+  xs[push(7) - 1] = 0 - push(8)
+  print(xs)
+  0
+fn safe() -> int uses io
+  var xs = [1]
+  var log = ""
+  let note: str -> int = s ->
+    log = log + s
+    len(log)
+  xs = xs + [note("ab")] + [note("c")]
+  xs[0] += note("d")
+  print(xs, log)
+  0
+lists()
+safe()
+
+# every kind of value, and loops that call the lambda
+fn kinds() -> int uses io
+  var f = 1.5
+  var b = false
+  var s = "a"
+  var t = (1, "x")
+  var o = get([5], 0)
+  let step: int -> str = i ->
+    f = f * 2.0
+    b = not b
+    s += str(i)
+    t = (i, s)
+    o = none
+    "{f} {b} {s} {t} {o}"
+  print(f, b, s, t, o)
+  for i in range(3)
+    print(step(i), f, b, s, t, o)
+  while f < 100.0
+    step(9)
+  print(f, s)
+  0
+kinds()
+
+# lambdas inside lambdas, and in a pipeline
+fn nested() -> int uses io
+  var sum = 0
+  let outer: int -> (int -> int) = a -> b ->
+    sum += a * b
+    sum
+  let inner = outer(3)
+  inner(2)
+  sum += 1000
+  [1, 2] | map (x -> inner(x) + sum) | print
+  [1, 2, 3] | map inner | print
+  sum
+print(nested())
+
+# a name used outside and redefined inside
+fn renamed() -> int
+  let x = 5
+  let f: int -> int = k ->
+    let y = x + k
+    if y > 6
+      let x = 100
+      x + y
+    else
+      x
+  f(1) * 1000 + f(2)
+print(renamed())
+
+# at the top level, in a block
+if true
+  var hits = 0
+  let hit: int -> int = n ->
+    hits += n
+    hits
+  hit(2)
+  hits = hits * 10
+  print(hit(1), hits)
+var top = 1
+let read_top: int -> int = n -> top + n
+top = 7
+print(read_top(1))
+
+# recursion: each call has its own
+fn down(n: int) -> [int]
+  var mine = n
+  let get_mine: int -> int = x -> mine + x
+  let below = if n == 0 then [] else down(n - 1)
+  mine += 100
+  below + [get_mine(0)]
+print(down(3))
+
+# a variable holding a function, changed later
+fn swap() -> [int]
+  var op: int -> int = x -> x + 1
+  let run: int -> int = x -> op(x) * 2
+  let first_run = run(5)
+  op = x -> x * x
+  [first_run, run(5)]
+print(swap())

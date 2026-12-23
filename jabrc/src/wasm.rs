@@ -370,7 +370,7 @@ struct Pending {
     params: Vec<(String, Ty)>,
     ret: Ty,
     /// captured names and types, stored in the closure from slot 2 on
-    caps: Vec<(String, Ty)>,
+    caps: Vec<(String, Ty, Cap)>,
     /// the lambda's body, or the user function this wrapper calls
     body: Result<Rc<Expr>, Rc<FnSig>>,
 }
@@ -647,6 +647,23 @@ impl<'p> Cx<'p> {
 /// Collect garbage if enough was allocated since the last time.
 const SAFE_POINT: [u8; 10] = [0x23, ALLOCATED, 0x23, LIMIT, 0x4b, 0x04, 0x40, 0x10, COLLECT as u8, 0x0b];
 
+/// How a closure holds a variable from around it.
+#[derive(Clone, Copy, PartialEq)]
+enum Cap {
+    Copy,
+    /// the address of its cell (see lower::cells); true if a closure changes it
+    Cell(bool),
+}
+
+/// Where a variable that a local has a copy of lives in memory.
+#[derive(Clone, Copy)]
+enum Place {
+    /// a top-level variable's address
+    Fixed(u32),
+    /// the local with the address of its cell, and whether a closure changes it
+    Cell(u32, bool),
+}
+
 /// One function's code being built.
 struct Fb<'a, 'p> {
     cx: &'a mut Cx<'p>,
@@ -663,8 +680,9 @@ struct Fb<'a, 'p> {
     allocs: bool,
     /// this function in the call graph
     node: u32,
-    /// top level only: locals that functions also use, and their place in memory
-    mirror: HashMap<u32, (u32, Ty)>,
+    /// locals that functions (top level only) or closures also use, and their place in memory
+    mirror: HashMap<u32, (Place, Ty)>,
+    cell_names: Option<Rc<lower::Cells>>,
     top: bool,
     /// lists a loop only indexes: their length, read once before the loop
     hoisted: HashMap<u32, u32>,
@@ -709,6 +727,7 @@ impl<'a, 'p> Fb<'a, 'p> {
             allocs: false,
             node,
             mirror: HashMap::new(),
+            cell_names: None,
             top: false,
             hoisted: HashMap::new(),
             scratch: 0,
@@ -798,8 +817,14 @@ impl<'a, 'p> Fb<'a, 'p> {
             self.get(l);
             self.i64_store(8 * slot);
         }
-        if let Some((addr, t)) = self.mirror.get(&l).cloned() {
-            self.i32c(addr as i32);
+        if let Some((place, t)) = self.mirror.get(&l).cloned() {
+            match place {
+                Place::Fixed(addr) => self.i32c(addr as i32),
+                Place::Cell(p, _) => {
+                    self.get(p);
+                    self.addr();
+                }
+            }
             self.get(l);
             self.store_slot(&t, 0);
         }
@@ -1004,9 +1029,30 @@ impl<'a, 'p> Fb<'a, 'p> {
         self.i32c(bytes as i32);
         self.alloc_dyn(SCAN);
     }
-    /// Is this a top-level variable that some function changes?
+    /// Is this a variable that some function or closure changes?
     fn changeable(&self, n: &str) -> bool {
-        self.lookup(n).map_or(true, |(l, _, _)| self.mirror.contains_key(&l)) && self.cx.assigned.contains(&(self.cx.mid, n.to_string()))
+        match self.lookup(n).map(|(l, _, _)| self.mirror.get(&l)) {
+            Some(None) => false,
+            Some(Some((Place::Cell(_, changed), _))) => *changed,
+            _ => self.cx.assigned.contains(&(self.cx.mid, n.to_string())),
+        }
+    }
+
+    /// Move the `var` called n, just made, to a cell if a closure shares it.
+    fn make_cell(&mut self, n: &str) {
+        if self.cell_names.is_none() {
+            self.cell_names = Some(Rc::new(lower::cells(&self.root)));
+        }
+        let names = self.cell_names.clone().unwrap();
+        let Some((l, t, _)) = self.lookup(n) else { return };
+        if !names.names.contains(n) || self.mirror.contains_key(&l) {
+            return;
+        }
+        let p = self.ptr();
+        self.alloc(8);
+        self.set(p);
+        self.mirror.insert(l, (Place::Cell(p, names.changed.contains(n)), t));
+        self.stored(l);
     }
 
     /// The variable called n, to read: a function's copy of a top-level one is made here.
@@ -1037,20 +1083,29 @@ impl<'a, 'p> Fb<'a, 'p> {
             _ => self.mem(0x29, 0),
         }
     }
-    /// After a call: the top level's copies of variables that functions change.
+    /// After a call: copies of variables that functions and closures change.
     fn reload(&mut self) {
-        if !self.top || self.cx.assigned.is_empty() {
-            return;
-        }
-        let mut out: Vec<(u32, u32, Ty)> = vec![];
-        for (l, (addr, t)) in &self.mirror {
-            if self.cx.globals.iter().any(|(k, (a, _, _))| a == addr && self.cx.assigned.contains(k)) {
-                out.push((*l, *addr, t.clone()));
+        let mut out: Vec<(u32, Place, Ty)> = vec![];
+        for (l, (place, t)) in &self.mirror {
+            let again = match place {
+                Place::Fixed(addr) => self.top && self.cx.globals.iter().any(|(k, (a, _, _))| a == addr && self.cx.assigned.contains(k)),
+                // (only one in scope: another may not have been made on the way here)
+                Place::Cell(_, changed) => *changed && self.scopes.iter().any(|s| s.values().any(|v| v.0 == *l)),
+            };
+            if again {
+                out.push((*l, *place, t.clone()));
             }
         }
         out.sort_by_key(|x| x.0);
-        for (l, addr, t) in out {
-            self.load_global(addr, &t);
+        for (l, place, t) in out {
+            match place {
+                Place::Fixed(addr) => self.load_global(addr, &t),
+                Place::Cell(p, _) => {
+                    self.get(p);
+                    self.addr();
+                    self.load_slot(&t, 0);
+                }
+            }
             self.set(l);
         }
     }
@@ -1125,6 +1180,7 @@ impl<'a, 'p> Fb<'a, 'p> {
         let code = std::mem::take(&mut self.code);
         let (locals, slots, errors) = (self.locals.len(), self.slots, self.cx.errors.len());
         let (scopes, depth, allocs, hoisted) = (self.scopes.clone(), self.depth, self.allocs, self.hoisted.clone());
+        let mirror = self.mirror.clone();
         self.scratch += 1;
         let r = f(self);
         self.scratch -= 1;
@@ -1136,6 +1192,7 @@ impl<'a, 'p> Fb<'a, 'p> {
             self.cx.errors.truncate(errors);
         }
         self.scopes = scopes;
+        self.mirror = mirror;
         self.depth = depth;
         self.allocs = allocs;
         self.hoisted = hoisted;
@@ -1593,10 +1650,15 @@ impl<'a, 'p> Fb<'a, 'p> {
                         let key = (self.cx.mid, n.clone());
                         if let (Some((addr, _, m)), Some((l, t, _))) = (self.cx.globals.get(&key).cloned(), self.lookup(&n)) {
                             self.cx.globals.insert(key, (addr, Some(t.clone()), m));
-                            self.mirror.insert(l, (addr, t));
+                            self.mirror.insert(l, (Place::Fixed(addr), t));
                             self.get(l);
                             self.set(l);
                         }
+                    }
+                }
+                if *mutable {
+                    for n in pat_binds(pat) {
+                        self.make_cell(&n);
                     }
                 }
                 Ok(Ty::None)
@@ -2090,6 +2152,9 @@ impl<'a, 'p> Fb<'a, 'p> {
                 };
                 let (ix, _) = self.gen_local(idx, Some(&Ty::Int))?;
                 let i = self.checked_index(l, ix, e, true);
+                if item == Ty::Never {
+                    self.op(0x00); // the list is `[]`, always: the check above has failed
+                }
                 if !item.has_value() {
                     return Ok(Ty::Never);
                 }
@@ -2177,8 +2242,7 @@ impl<'a, 'p> Fb<'a, 'p> {
         }
         if let (E::Name(n), "=") = (&target.k, op) {
             // (`xs + [f()]` uses xs as it was before f changed it)
-            let shared = self.lookup(n).map_or(true, |(l, _, _)| self.mirror.contains_key(&l));
-            if lower::appended(n, op, value).is_some() && !shared {
+            if lower::appended(n, op, value).is_some() && self.lookup(n).is_some() && !self.changeable(n) {
                 return self.assign_to(e, root, target, op, value);
             }
         }
@@ -2215,7 +2279,7 @@ impl<'a, 'p> Fb<'a, 'p> {
                 if let Some((addr, Some(t), _)) = self.cx.globals.get(&(self.cx.mid, n.clone())).cloned() {
                     // a function changes a top-level variable: work on a copy of it, then store it
                     let (l, _) = self.named(n, &[]).unwrap();
-                    self.mirror.insert(l, (addr, t.clone()));
+                    self.mirror.insert(l, (Place::Fixed(addr), t.clone()));
                     self.scopes.push(HashMap::new());
                     self.bind(n, l, t, true);
                     let r = self.assign_to(e, root, target, op, value);
@@ -3410,23 +3474,21 @@ impl<'a, 'p> Fb<'a, 'p> {
         if leaves(body) {
             return self.cx.unsupported(e.line, e.col, "`return` or `?` inside a lambda");
         }
-        // names the body binds itself: capturing one of those as well would be ambiguous
-        let (mut bound, mut used): (Vec<String>, Vec<String>) = (vec![], vec![]);
+        let mut used: Vec<String> = vec![];
         body.walk(&mut |n: &Expr| match &n.k {
-            E::Let(p, ..) | E::For(p, ..) => bound.extend(pat_binds(p)),
-            E::Lambda(ps, _) => bound.extend(ps.iter().cloned()),
-            E::Match(_, arms) => arms.iter().for_each(|(p, _)| bound.extend(pat_binds(p))),
             E::Name(x) if !params.contains(x) && !used.contains(x) => used.push(x.clone()),
             _ => {}
         });
-        let mut caps: Vec<(String, u32, Ty)> = vec![];
+        let mut caps: Vec<(String, u32, Ty, Cap)> = vec![];
         for x in used {
             let Some((l, t, mutable)) = self.lookup(&x) else { continue };
-            if self.mirror.contains_key(&l) {
-                continue; // it reads the shared variable itself
-            }
-            if bound.contains(&x) {
-                return self.cx.unsupported(e.line, e.col, &format!("a lambda that both uses and redefines '{}'", x));
+            match self.mirror.get(&l) {
+                Some((Place::Fixed(_), _)) => continue, // it reads the shared variable itself
+                Some((Place::Cell(p, changed), _)) => {
+                    caps.push((x, *p, t, Cap::Cell(*changed)));
+                    continue;
+                }
+                None => {}
             }
             if mutable && !lower::var_copy_ok(&self.root, &x, e, body) {
                 let mut err = JabrError::new(
@@ -3444,17 +3506,17 @@ impl<'a, 'p> Fb<'a, 'p> {
                 self.get(l);
                 self.mark_shared(); // now two names see it
             }
-            caps.push((x, l, t));
+            caps.push((x, l, t, Cap::Copy));
         }
         let body = self.cx.keep(body.clone());
         let slot = self.pend(Pending {
             module: self.cx.mid,
             params: params.iter().cloned().zip(ps.iter().cloned()).collect(),
             ret: ret.clone(),
-            caps: caps.iter().map(|(n, _, t)| (n.clone(), t.clone())).collect(),
+            caps: caps.iter().map(|(n, _, t, how)| (n.clone(), t.clone(), *how)).collect(),
             body: Ok(body),
         });
-        let vals: Vec<(u32, Ty)> = caps.into_iter().map(|(_, l, t)| (l, t)).collect();
+        let vals: Vec<(u32, Ty)> = caps.into_iter().map(|(_, l, t, how)| (l, if how == Cap::Copy { t } else { Ty::Str })).collect();
         self.closure(slot, "lambda", &vals);
         Ok(Ty::Fn(ps.to_vec(), Box::new(ret.clone())))
     }
@@ -3626,7 +3688,7 @@ impl<'a, 'p> Fb<'a, 'p> {
         let t = self.type_of(a)?;
         let Ty::List(item) = &t else { return self.cx.unsupported(a.line, a.col, &format!("{} on this value", name)) };
         let item = (**item).clone();
-        if let (E::Name(n), true) = (&a.k, !TAKES_FN.contains(&name)) {
+        if let (E::Name(n), true) = (&a.k, !lower::TAKES_FN.contains(&name)) {
             // these only read the list: nothing else gets to see it
             // (the other arguments aren't known here: they could change it)
             let named = if self.changeable(n) { None } else { self.named(n, &[]) };
@@ -3765,7 +3827,7 @@ impl<'a, 'p> Fb<'a, 'p> {
         }
         if matches!(n, "sum" | "max" | "min" | "flat" | "somes" | "contains" | "where" | "find" | "sort_by" | "sort_desc_by" | "unique" | "sort" | "sort_desc" | "reverse" | "group_by" | "count_by") && !args.is_empty() && self.type_of(args[0])? == Ty::list(Ty::Never) {
             // `[]`, whose item type is never known
-            for a in args.iter().take(if TAKES_FN.contains(&n) { 1 } else { 2 }) {
+            for a in args.iter().take(if lower::TAKES_FN.contains(&n) { 1 } else { 2 }) {
                 let t = self.gen(a, None)?;
                 if t.has_value() {
                     self.drop_();
@@ -3802,7 +3864,7 @@ impl<'a, 'p> Fb<'a, 'p> {
         }
         let types: Vec<Ty> = match n {
             // lambdas can't be typed on their own: only the plain arguments
-            _ if TAKES_FN.contains(&n) => vec![],
+            _ if lower::TAKES_FN.contains(&n) => vec![],
             _ => args.iter().map(|a| self.type_of(a)).collect::<R<Vec<_>>>()?,
         };
         let t0 = types.first().cloned().unwrap_or(Ty::Never);
@@ -4909,7 +4971,6 @@ fn always_returns(e: &Expr) -> bool {
 }
 
 /// Builtins that call a function: compiled as loops with it inlined.
-const TAKES_FN: [&str; 11] = ["map", "where", "sort_by", "sort_desc_by", "count", "any", "all", "find", "reduce", "count_by", "group_by"];
 
 /// Whether code has a `return` or `?`, which would leave the function around a lambda.
 fn leaves(e: &Expr) -> bool {
@@ -5117,7 +5178,21 @@ pub fn compile(p: &Program, mid: usize) -> Result<Vec<u8>, Vec<JabrError>> {
                 fb.check_args(sig, &args, &at).and_then(|_| fb.call_sig(sig, args, &at)).map(|_| ())
             }
             Ok(body) => {
-                for (i, (n, t)) in pd.caps.iter().enumerate() {
+                for (i, (n, t, how)) in pd.caps.iter().enumerate() {
+                    if let Cap::Cell(changed) = how {
+                        let (p, l) = (fb.temp(&Ty::Str), fb.local(t));
+                        fb.get(0);
+                        fb.addr();
+                        fb.load_slot(&Ty::Str, 8 * (i as u32 + 2));
+                        fb.set(p);
+                        fb.get(p);
+                        fb.addr();
+                        fb.load_slot(t, 0);
+                        fb.set(l);
+                        fb.bind(n, l, t.clone(), true);
+                        fb.mirror.insert(l, (Place::Cell(p, *changed), t.clone()));
+                        continue;
+                    }
                     let l = fb.temp(t); // (still in the closure)
                     fb.get(0);
                     fb.addr();
