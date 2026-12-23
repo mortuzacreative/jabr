@@ -861,7 +861,7 @@ impl Parser {
 
     fn parse_add(&mut self) -> R<Expr> {
         let mut e = self.parse_mul()?;
-        while self.at_op("+") || self.at_op("-") {
+        while (self.at_op("+") || self.at_op("-")) && !self.after_block() {
             let tok = self.advance();
             let Tk::Op(op) = tok.tk.clone() else { unreachable!() };
             let r = self.parse_mul()?;
@@ -898,8 +898,17 @@ impl Parser {
         self.postfix_loop(p, false)
     }
 
+    /// Did a block just end? Then a line that starts with `(`, `[` or `-` is a new one, and
+    /// doesn't go on with the `if` or `match` before it.
+    fn after_block(&self) -> bool {
+        self.prev().is_some_and(|p| matches!(p.tk, Tk::Dedent))
+    }
+
     fn postfix_loop(&mut self, mut e: Expr, tight: bool) -> R<Expr> {
         loop {
+            if self.after_block() {
+                return Ok(e);
+            }
             let tok = self.peek(0).clone();
             if tight && (tok.is_op("(") || tok.is_op("[")) && tok.pos != self.prev().unwrap().end {
                 return Ok(e);

@@ -801,6 +801,13 @@ pub fn run(p: &Program, mid: usize) -> Vec<PropResult> {
     let aliases = aliases_for(&candidates);
     let spec = PropSpec { targets: candidates.iter().map(|d| d.name.clone()).collect(), aliases: aliases.clone() };
     let Ok(native) = crate::codegen::compile_props(p, mid, &spec) else { return vec![] };
+    if let Some(setup) = native.setup {
+        // the module's `let`s, for the functions that use them
+        match crate::rt::prop_call(setup, 0, Duration::from_secs(10)) {
+            Some(crate::rt::PropOutcome::Returned) => {}
+            _ => return vec![],
+        }
+    }
     let mut results = vec![];
     for (k, d) in candidates.iter().enumerate() {
         match check_fn(p, mid, &native, &aliases, k, d) {

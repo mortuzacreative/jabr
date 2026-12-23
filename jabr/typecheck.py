@@ -707,6 +707,7 @@ class Checker:
                 ft = self.field_type(o, fn.name, fn, quiet=True)
                 if ft is not None:
                     return self.call(ft, items, kwargs, e, fn.name)
+            fn.as_fn = type(o) not in (AnyT, Var)
             entry = sc.lookup(fn.name)
             if entry is None or not self.is_callable(entry[0]):
                 self.attr_missing(o, fn, sc)
@@ -883,6 +884,7 @@ class Checker:
             ft = self.field_type(o, name, e)
             if ft is not None:
                 return ft
+        e.as_fn = True
         entry = sc.lookup(name)
         if entry is not None and self.is_callable(entry[0]):
             if self.min_arity(entry[0]) == 1:

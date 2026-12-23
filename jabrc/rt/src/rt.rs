@@ -48,7 +48,13 @@ pub fn py_repr(f: f64) -> String {
     if f == 0.0 {
         return if f.is_sign_negative() { "-0.0".into() } else { "0.0".into() };
     }
-    let s = format!("{:e}", f);
+    let mut s = format!("{:e}", f);
+    // Halfway between two shortest forms (1418980313362273.25), Python takes the even one.
+    let digits = s.bytes().take_while(|c| *c != b'e').filter(|c| c.is_ascii_digit()).count();
+    let nearest = format!("{:.*e}", digits - 1, f);
+    if nearest != s && nearest.parse() == Ok(f) {
+        s = nearest;
+    }
     let (mant, exp) = s.split_once('e').unwrap();
     let exp: i32 = exp.parse().unwrap();
     let neg = mant.starts_with('-');
@@ -1307,7 +1313,10 @@ pub extern "C" fn jabr_round_to(x: f64, digits: i64) -> f64 {
 #[no_mangle]
 pub extern "C" fn jabr_fmod(a: f64, b: f64) -> f64 {
     let r = a % b;
-    if r != 0.0 && ((r < 0.0) != (b < 0.0)) {
+    if r == 0.0 {
+        return 0.0f64.copysign(b); // (a zero has the divisor's sign too)
+    }
+    if (r < 0.0) != (b < 0.0) {
         r + b
     } else {
         r
@@ -1368,6 +1377,7 @@ pub fn functions() -> Vec<(&'static str, *const u8, Vec<A>, Option<A>)> {
         f!(jabr_fail_index, [I, I, I], None),
         f!(jabr_now, [], Some(F)),
         f!(jabr_fmod, [F, F], Some(F)),
+        ("jabr_set_globals", crate::gc::jabr_set_globals as *const u8, vec![I, I], None),
         f!(jabr_round_to, [F, I], Some(F)),
         f!(jabr_pow_float, [F, F], Some(F)),
         f!(jabr_pow_int, [I, I, I], Some(I)),
@@ -1460,6 +1470,8 @@ mod tests {
             (-2.5, "-2.5"),
             (1.5e300, "1.5e+300"),
             (2880067194370816120.0, "2.880067194370816e+18"),
+            (1418980313362273.25, "1418980313362273.2"),
+            (5e-324, "5e-324"),
         ] {
             assert_eq!(py_repr(f), s);
         }

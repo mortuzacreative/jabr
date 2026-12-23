@@ -26,6 +26,16 @@ pub static GC_FLAG: AtomicI64 = AtomicI64::new(0);
 /// Address near the top of the program thread's stack (set when the program starts).
 pub static STACK_TOP: AtomicUsize = AtomicUsize::new(0);
 
+/// The top-level variables that functions use, 8 bytes each (set when the program starts).
+static GLOBALS: AtomicUsize = AtomicUsize::new(0);
+static GLOBALS_LEN: AtomicUsize = AtomicUsize::new(0);
+
+#[no_mangle]
+pub extern "C" fn jabr_set_globals(at: i64, n: i64) {
+    GLOBALS.store(at as usize, Ordering::Relaxed);
+    GLOBALS_LEN.store(n as usize, Ordering::Relaxed);
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub enum Kind {
     Str,
@@ -141,6 +151,12 @@ fn collect() {
                 consider(w, &mut marked, &mut work);
                 a += 8;
             }
+        }
+        // roots: top-level variables that functions use
+        let (at, n) = (GLOBALS.load(Ordering::Relaxed), GLOBALS_LEN.load(Ordering::Relaxed));
+        for i in 0..n {
+            let w = unsafe { std::ptr::read_volatile((at as *const usize).add(i)) };
+            consider(w, &mut marked, &mut work);
         }
         // roots: interned string literals
         for w in crate::rt::interned() {

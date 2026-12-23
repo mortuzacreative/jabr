@@ -42,7 +42,7 @@ Literals: `true false none`. Operators: `and or not` (words, not `&& || !`).
 | `int`, `float`, `bool`, `str`, `bytes` | primitives (`int` is 64-bit, overflow is an error) |
 | `[T]` | list |
 | `{K: V}` | map |
-| `T?` | optional (`none` or a value) — there is no null |
+| `T?` | optional (`none` or a value) — there is no null; an optional of an optional is just `T?` |
 | `T ! E` | result: success `T` or error `E` |
 | `(A, B)` | tuple |
 | `A -> B` | function |
@@ -102,6 +102,8 @@ fn grade(score: int) -> str
   else if score >= 75 then "B"
   else "C"
 ```
+
+A block ends the expression it belongs to: a line after it that starts with `(`, `[` or `-` is a new expression.
 
 Lambdas: `x -> x * 2`, or `(acc, x) -> acc + x` for several parameters. Field shorthand: `.email` means `u -> u.email`. A lambda with several parameters where a one-argument function is expected takes a tuple apart: `pairs | map ((name, n) -> "{name}: {n}")`.
 
@@ -182,6 +184,8 @@ match load_config("app.cfg")
 
 let port = unwrap_or(parse_port(text), 8080)
 ```
+
+Everything is evaluated in the order it's written: arguments before the call (both arguments of `unwrap_or`, and all of `print`'s before it prints), and a map's key before its value. In an assignment the right side comes first, then the place it goes to.
 
 `?` also works on optionals: in a function returning `T?`, `first(xs)?` returns `none` early when the list is empty.
 
@@ -332,7 +336,7 @@ source ──► lexer ──► parser ──► AST ──► name resolution
 | 1 | Lexer, parser, interpreter, `jabr run` — **done** as a Python reference interpreter (`jabr/`). Includes runtime type, contract and refinement checks, static effect checks, `jabr test`, and `--json` errors. |
 | 2 | Type inference, effects, `jabr check --json` — **done** (`jabr/typecheck.py`): local type inference with unification, exhaustive `match`, and optional/none checks, all before running. |
 | 3 | Contracts with Z3 + generated property tests — **done:** Z3 proofs (`jabr prove`) and random-input contract tests with shrinking (`jabr test`), in both toolchains, with the same results. |
-| 4 | Cranelift native backend — **started:** the Rust front end (`jabrc/`: lexer, parser, type checker, effects, modules) runs `jabr check` natively, with results identical to the Python version on 89 programs. **Cranelift JIT code generation started:** `jabr run` compiles int/float/bool/str and lists, functions, loops, contracts and inlined pipelines to machine code; fib(32) runs in about 31 ms and a 10M sieve in about 85 ms (bool lists use a byte per item; list checks are hoisted out of loops that allocate nothing). Records, tuples, sum types, `match`, optionals, results and maps are native too; every example and benchmark program runs natively. Memory is reclaimed by a conservative garbage collector. `jabr build` compiles ahead of time: Cranelift writes an object file, linked with the runtime library into a 1 MB executable that starts in about 17 ms. Modules (`use`), function values (closures), `jabr test` and the standard library (files, arguments, JSON, HTTP) are native too, and native errors list the calls that led to them, as the interpreter's do. **Done**, including contract proofs and random-input contract tests. |
+| 4 | Cranelift native backend — **started:** the Rust front end (`jabrc/`: lexer, parser, type checker, effects, modules) runs `jabr check` natively, with results identical to the Python version on 96 programs. **Cranelift JIT code generation started:** `jabr run` compiles int/float/bool/str and lists, functions, loops, contracts and inlined pipelines to machine code; fib(32) runs in about 31 ms and a 10M sieve in about 85 ms (bool lists use a byte per item; list checks are hoisted out of loops that allocate nothing). Records, tuples, sum types, `match`, optionals, results and maps are native too; every example and benchmark program runs natively. Memory is reclaimed by a conservative garbage collector. `jabr build` compiles ahead of time: Cranelift writes an object file, linked with the runtime library into a 1 MB executable that starts in about 17 ms. Modules (`use`), function values (closures), `jabr test` and the standard library (files, arguments, JSON, HTTP) are native too, and native errors list the calls that led to them, as the interpreter's do. **Done**, including contract proofs and random-input contract tests. |
 | 5 | LSP, formatter (`jabr fmt`, one canonical style), package manager — **started:** `jabr fmt` (native) writes the canonical layout and checks that the meaning is unchanged; `jabr lsp` is a language server with errors as you type, formatting, an outline, hover (types), go to definition (across modules) and completion (`editors/README.md`). A package manager: `jabr.toml`, git, path and registry dependencies, version ranges over release tags, `jabr deps` with `jabr.lock`, `jabr add`, `jabr search`, `jabr new`. Quick fixes in the editor for the fixes that are mechanical, find references, and a rename that proves it changed nothing else. First packages: `text`, `csv`, `dates` (`packages/`). **Done.** |
 | 6 | LLVM release backend, WebAssembly target — **WebAssembly done:** `jabr build --wasm` compiles everything but files, JSON and the network, with garbage collection and the same output and errors as native code on every program it builds (`tests/compare_wasm.py`). The front end runs in the browser too: `playground/` checks, formats, compiles and runs programs in the page. |
 

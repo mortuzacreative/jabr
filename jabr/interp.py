@@ -8,6 +8,7 @@ import time
 from .checker import check_module
 from .errors import JabrError
 from .nodes import (
+    Lit,
     Attr, Binary, Block, FnDef, Index, Let, Name, Param, PBind, PCtor, PGuard, PList, PLit, PTuple,
     PWild, TestDef, TFn, TList, TMap, TName, TOpt, TResult, TTuple, TypeDef, Use,
     fmt_type,
@@ -94,6 +95,31 @@ class Env:
             out.update(e.vars)
             e = e.parent
         return out
+
+
+class Held:
+    """The `vars` of an Env for a lambda: names as they were visible where it was made, although a
+    `let` after it in the same block declares them again."""
+    __slots__ = ("envs",)
+
+    def __init__(self, envs):
+        self.envs = envs
+
+    def __contains__(self, name):
+        return name in self.envs
+
+    def __iter__(self):
+        return iter(self.envs)
+
+    def __getitem__(self, name):
+        return self.envs[name].vars[name]
+
+    def __setitem__(self, name, v):
+        self.envs[name].vars[name] = v
+
+    def get(self, name, default):
+        e = self.envs.get(name)
+        return default if e is None else e.vars[name]
 
 
 class TypeInfo:
@@ -422,18 +448,36 @@ class Interp:
     def ev_MapLit(self, n, env):
         out = {}
         for k, v in n.pairs:
-            out[hashable_key(self.eval(k, env), k)] = self.eval(v, env)
+            key = hashable_key(self.eval(k, env), k)  # (before the value, as written)
+            out[key] = self.eval(v, env)
         return out
 
     def ev_Lambda(self, n, env):
+        if n.later:
+            env = self.hold(n.later, env)
         return Closure(n.params, n.body, env)
+
+    def hold(self, names, env):
+        envs = {}
+        for name in names:
+            e = env
+            while e is not None and name not in e.vars:
+                e = e.parent
+            if e is not None:
+                envs[name] = e
+        if not envs:
+            return env
+        held = Env(env)
+        held.vars = Held(envs)
+        held.mut = {name for name, e in envs.items() if name in e.mut}
+        return held
 
     def ev_Call(self, n, env):
         fn = n.fn
         if type(fn) is Attr and type(fn.name) is str:
             # `s.split(",")` means split(s, ","): don't auto-call `s.split` first
             obj = self.eval(fn.obj, env)
-            if type(obj) is not ModuleVal and not (type(obj) is Struct and fn.name in obj.fields):
+            if type(obj) is not ModuleVal and not (type(obj) is Struct and fn.name in obj.fields and not fn.as_fn):
                 f = env.lookup(fn.name)
                 if not isinstance(f, Fn):
                     return self.call(self.attr_of(obj, fn, env), [], n)
@@ -469,7 +513,7 @@ class Interp:
                 return sub.env.vars[name]
             raise err_at(n, f"module '{obj.name}' has no pub item '{name}'", "E0608",
                          fix=suggest(name, list(sub.pubs)))
-        if type(obj) is Struct and name in obj.fields:
+        if type(obj) is Struct and name in obj.fields and not n.as_fn:
             return obj.fields[name]
         f = env.lookup(name)
         if isinstance(f, Fn):
@@ -715,10 +759,24 @@ class Interp:
 
     def ev_Assign(self, n, env):
         v = self.eval(n.value, env)
+        target = n.target if type(n.target) is Name else self.place(n.target, env)
         if n.op != "=":
-            v = self.binop(n.op[0], self.eval(n.target, env), v, n)
-        self.assign_to(n.target, v, env, n)
+            v = self.binop(n.op[0], self.eval(target, env), v, n)
+        self.assign_to(target, v, env, n)
         return None
+
+    def place(self, t, env):
+        """An assignment's target with its indexes evaluated: once, and before what's there is read
+        (they may change it)."""
+        if type(t) is Index:
+            obj = self.place(t.obj, env)
+            if type(t.index) is Lit:
+                return t if obj is t.obj else Index(obj, t.index, t.line, t.col)
+            return Index(obj, Lit(self.eval(t.index, env), t.index.line, t.index.col), t.line, t.col)
+        if type(t) is Attr:
+            obj = self.place(t.obj, env)
+            return t if obj is t.obj else Attr(obj, t.name, t.line, t.col, t.as_fn)
+        return t
 
     def assign_to(self, t, v, env, node):
         if isinstance(t, Name):

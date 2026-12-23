@@ -1,4 +1,4 @@
-# Top-level variables used inside functions (native code can't yet; the interpreter can).
+# Top-level variables used inside functions, in contracts and in lambdas.
 let rate = 1.5
 let names = ["ada", "bob"]
 let ages = {"ada": 36}

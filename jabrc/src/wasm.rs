@@ -65,8 +65,12 @@ impl Ty {
     fn list(t: Ty) -> Ty {
         Ty::List(Box::new(t))
     }
+    /// `T?`; there's no `T??`: an optional that may be missing is still just `T?`.
     fn opt(t: Ty) -> Ty {
-        Ty::Opt(Box::new(t))
+        match t {
+            Ty::Opt(_) => t,
+            t => Ty::Opt(Box::new(t)),
+        }
     }
     fn item(&self) -> Ty {
         match self {
@@ -281,6 +285,8 @@ const IMPORTS: &[(&str, &[u8], Option<u8>)] = &[
     ("round_to", &[F64, I64], Some(F64)),
     ("pow_int", &[I64, I64, I64], Some(I64)),
     ("pow_float", &[F64, F64], Some(F64)),
+    // as Python: the result has the divisor's sign
+    ("fmod", &[F64, F64], Some(F64)),
     ("now", &[], Some(F64)),
     // (bytes, kind) -> a block when the module's own free list for the size is empty
     ("alloc_slow", &[I32, I32], Some(I32)),
@@ -387,6 +393,8 @@ struct Cx<'p> {
     /// top-level variables that functions use: their slot in memory, type (once known) and
     /// whether they're `var`s
     globals: HashMap<(usize, String), (u32, Option<Ty>, bool)>,
+    /// the ones that functions change
+    assigned: std::collections::HashSet<(usize, String)>,
     /// where strings start in memory (after the globals)
     data_base: u32,
     data: Vec<u8>,
@@ -519,7 +527,11 @@ impl<'p> Cx<'p> {
                 (Ty::list(t), r)
             }
             T::Opt(x) => {
-                let (t, r) = one(x, Step::Some)?;
+                let (t, mut r) = self.resolve_in(x, module)?;
+                if matches!(t, Ty::Opt(_)) {
+                    return Some((t, r));
+                }
+                r.iter_mut().for_each(|r| r.path.insert(0, Step::Some));
                 (Ty::opt(t), r)
             }
             T::Res(a, b) => {
@@ -992,6 +1004,56 @@ impl<'a, 'p> Fb<'a, 'p> {
         self.i32c(bytes as i32);
         self.alloc_dyn(SCAN);
     }
+    /// Is this a top-level variable that some function changes?
+    fn changeable(&self, n: &str) -> bool {
+        self.lookup(n).map_or(true, |(l, _, _)| self.mirror.contains_key(&l)) && self.cx.assigned.contains(&(self.cx.mid, n.to_string()))
+    }
+
+    /// The variable called n, to read: a function's copy of a top-level one is made here.
+    /// (None if something evaluated later, `rest`, could change it: then it's read as a value.)
+    fn named(&mut self, n: &str, rest: &[&Expr]) -> Option<(u32, Ty)> {
+        if self.changeable(n) && !rest.iter().all(|e| lower::quiet(e)) {
+            return None;
+        }
+        if let Some((l, t, _)) = self.lookup(n) {
+            return Some((l, t));
+        }
+        let (addr, t, _) = self.cx.globals.get(&(self.cx.mid, n.to_string())).cloned()?;
+        let t = t?;
+        let l = self.local(&t);
+        self.load_global(addr, &t);
+        self.set(l);
+        Some((l, t))
+    }
+    /// [] -> a top-level variable's value, for something that doesn't keep it
+    fn load_global(&mut self, addr: u32, t: &Ty) {
+        self.i32c(addr as i32);
+        match t {
+            Ty::Float => self.mem(0x2b, 0),
+            Ty::Bool => {
+                self.mem(0x29, 0);
+                self.op(0xa7);
+            }
+            _ => self.mem(0x29, 0),
+        }
+    }
+    /// After a call: the top level's copies of variables that functions change.
+    fn reload(&mut self) {
+        if !self.top || self.cx.assigned.is_empty() {
+            return;
+        }
+        let mut out: Vec<(u32, u32, Ty)> = vec![];
+        for (l, (addr, t)) in &self.mirror {
+            if self.cx.globals.iter().any(|(k, (a, _, _))| a == addr && self.cx.assigned.contains(k)) {
+                out.push((*l, *addr, t.clone()));
+            }
+        }
+        out.sort_by_key(|x| x.0);
+        for (l, addr, t) in out {
+            self.load_global(addr, &t);
+            self.set(l);
+        }
+    }
     fn lookup(&self, n: &str) -> Option<(u32, Ty, bool)> {
         self.scopes.iter().rev().find_map(|s| s.get(n).cloned())
     }
@@ -1225,6 +1287,15 @@ impl<'a, 'p> Fb<'a, 'p> {
         self.get(p);
     }
 
+    /// An optional holding local v, which is of type t (and may be an optional itself, or none).
+    fn some(&mut self, v: u32, t: &Ty) {
+        match t {
+            Ty::Opt(_) => self.get(v),
+            Ty::None => self.i64c(0),
+            _ => self.boxed(v, t),
+        }
+    }
+
     /// Compile e, leaving a value of type `want` on the stack.
     fn gen_as(&mut self, e: &Expr, want: &Ty) -> R<Ty> {
         let t = self.gen(e, Some(want))?;
@@ -1325,6 +1396,10 @@ impl<'a, 'p> Fb<'a, 'p> {
             }
             E::Name(n) => {
                 if let Some((l, t, _)) = self.lookup(n) {
+                    if t == Ty::Never {
+                        self.op(0x00); // an item of `[]`: this code never runs
+                        return Ok(t);
+                    }
                     self.get(l);
                     if t.is_container() {
                         // another name can see this list now: changing it must copy it first
@@ -1829,6 +1904,9 @@ impl<'a, 'p> Fb<'a, 'p> {
     /// Loop over list's items: `body(self, item local, index local)`. Inside the body, `br 1`
     /// leaves the loop.
     fn each(&mut self, list: u32, item: &Ty, body: &mut dyn FnMut(&mut Self, u32, u32) -> R<()>) -> R<()> {
+        if *item == Ty::Never {
+            return Ok(()); // the list is `[]`, always
+        }
         let (i, n) = (self.temp(&Ty::Int), self.len_local(list));
         self.i64c(0);
         self.set(i);
@@ -2004,7 +2082,10 @@ impl<'a, 'p> Fb<'a, 'p> {
                 let item = (**item).clone();
                 // reading an item doesn't let the list escape: no need to mark it shared
                 let l = match &obj.k {
-                    E::Name(n) if self.lookup(n).is_some() => self.lookup(n).unwrap().0,
+                    E::Name(n) => match self.named(n, &[idx]) {
+                        Some((l, _)) => l,
+                        None => self.gen_local(obj, None)?.0,
+                    },
                     _ => self.gen_local(obj, None)?.0,
                 };
                 let (ix, _) = self.gen_local(idx, Some(&Ty::Int))?;
@@ -2018,7 +2099,10 @@ impl<'a, 'p> Fb<'a, 'p> {
             Ty::Map(kt, vt) => {
                 let (kt, vt) = ((**kt).clone(), (**vt).clone());
                 let m = match &obj.k {
-                    E::Name(n) if self.lookup(n).is_some() => self.lookup(n).unwrap().0,
+                    E::Name(n) => match self.named(n, &[idx]) {
+                        Some((l, _)) => l,
+                        None => self.gen_local(obj, None)?.0,
+                    },
                     _ => self.gen_local(obj, None)?.0,
                 };
                 let (k, _) = self.gen_local(idx, Some(&kt))?;
@@ -2056,7 +2140,91 @@ impl<'a, 'p> Fb<'a, 'p> {
         }
     }
 
+    /// The value first, then the place, then (for `x += v`) what's there now.
     fn assign(&mut self, e: &Expr, target: &Expr, op: &str, value: &Expr) -> R<Ty> {
+        let mut root = target;
+        while let E::Index(o, _) | E::Attr(o, _) = &root.k {
+            root = o;
+        }
+        if let E::Index(obj, idx) = &target.k {
+            if !lower::quiet(idx) {
+                // the index may change what it's an index of: evaluate it (after the value) before that's read
+                let t = self.type_of_place(target)?;
+                let (v, vt) = self.gen_local(value, if op == "=" { Some(&t) } else { None })?;
+                let kt = match self.type_of_place(obj)? {
+                    Ty::Map(k, _) => *k,
+                    _ => Ty::Int,
+                };
+                let (i, _) = self.gen_local(idx, Some(&kt))?;
+                let name = |n: &str, at: &Expr| Expr::new(E::Name(n.into()), at.line, at.col);
+                let place = Expr::new(E::Index(obj.clone(), Box::new(name("\u{0}index", idx))), target.line, target.col);
+                let (place, ready) = (self.cx.keep(place), self.cx.keep(name("\u{0}value", value)));
+                self.scopes.push(HashMap::new());
+                self.bind("\u{0}value", v, vt, false);
+                self.bind("\u{0}index", i, kt, false);
+                let r = self.assign_to(e, root, &place, op, &ready);
+                self.scopes.pop();
+                return r;
+            }
+        }
+        if lower::quiet(value) || matches!(&value.k, E::Name(n) if n == "\u{0}value") {
+            return self.assign_to(e, root, target, op, value);
+        }
+        if let (E::Name(n), "+=") = (&target.k, op) {
+            if lower::appended(n, op, value).is_some() && self.lookup(n).is_some() {
+                return self.assign_to(e, root, target, op, value);
+            }
+        }
+        if let (E::Name(n), "=") = (&target.k, op) {
+            // (`xs + [f()]` uses xs as it was before f changed it)
+            let shared = self.lookup(n).map_or(true, |(l, _, _)| self.mirror.contains_key(&l));
+            if lower::appended(n, op, value).is_some() && !shared {
+                return self.assign_to(e, root, target, op, value);
+            }
+        }
+        let (l, t) = if op == "=" {
+            let t = self.type_of_place(target)?;
+            self.gen_local(value, Some(&t))?
+        } else {
+            self.gen_local(value, None)?
+        };
+        let ready = self.cx.keep(Expr::new(E::Name("\u{0}value".into()), value.line, value.col));
+        self.scopes.push(HashMap::new());
+        self.bind("\u{0}value", l, t, false);
+        let r = self.assign_to(e, root, target, op, &ready);
+        self.scopes.pop();
+        r
+    }
+
+    /// The type a variable, item or field can hold.
+    fn type_of_place(&mut self, target: &Expr) -> R<Ty> {
+        match &target.k {
+            // (reading a map's value could fail: its type can't)
+            E::Index(obj, _) => match self.type_of_place(obj)? {
+                Ty::List(t) => Ok(*t),
+                Ty::Map(_, v) => Ok(*v),
+                _ => self.cx.unsupported(target.line, target.col, "assigning into this"),
+            },
+            _ => self.type_of(target),
+        }
+    }
+
+    fn assign_to(&mut self, e: &Expr, root: &Expr, target: &Expr, op: &str, value: &Expr) -> R<Ty> {
+        if let E::Name(n) = &root.k {
+            if self.lookup(n).is_none() {
+                if let Some((addr, Some(t), _)) = self.cx.globals.get(&(self.cx.mid, n.clone())).cloned() {
+                    // a function changes a top-level variable: work on a copy of it, then store it
+                    let (l, _) = self.named(n, &[]).unwrap();
+                    self.mirror.insert(l, (addr, t.clone()));
+                    self.scopes.push(HashMap::new());
+                    self.bind(n, l, t, true);
+                    let r = self.assign_to(e, root, target, op, value);
+                    self.scopes.pop();
+                    self.mirror.remove(&l);
+                    return r;
+                }
+            }
+        }
         // `x += v` is `x = x + v`
         let plain = op == "=";
         let combined = |cx: &mut Cx, cur: &Expr| -> Rc<Expr> {
@@ -2331,14 +2499,8 @@ impl<'a, 'p> Fb<'a, 'p> {
                         self.get(b);
                         self.op(0xa3);
                     } else {
-                        // Python's float %: a - b * floor(a / b)
                         self.get(b);
-                        self.get(a);
-                        self.get(b);
-                        self.op(0xa3);
-                        self.op(0x9c);
-                        self.op(0xa2);
-                        self.op(0xa1);
+                        self.host("fmod");
                     }
                     Ok(Ty::Float)
                 }
@@ -3193,10 +3355,17 @@ impl<'a, 'p> Fb<'a, 'p> {
 
     /// The type a lambda gives for arguments of these types.
     fn apply_type(&mut self, f: &Expr, args: &[Ty]) -> R<Ty> {
-        self.dry_run(|fb| {
+        let errors = self.cx.errors.len();
+        let r = self.dry_run(|fb| {
             let ls: Vec<(u32, Ty)> = args.iter().map(|t| (fb.local(t), t.clone())).collect();
             fb.apply(f, &ls, None)
-        })
+        });
+        if r.is_err() && args.contains(&Ty::Never) {
+            // for the items of `[]`: this code never runs
+            self.cx.errors.truncate(errors);
+            return Ok(Ty::Never);
+        }
+        r
     }
 
     // ----- function values -----
@@ -3253,6 +3422,9 @@ impl<'a, 'p> Fb<'a, 'p> {
         let mut caps: Vec<(String, u32, Ty)> = vec![];
         for x in used {
             let Some((l, t, mutable)) = self.lookup(&x) else { continue };
+            if self.mirror.contains_key(&l) {
+                continue; // it reads the shared variable itself
+            }
             if bound.contains(&x) {
                 return self.cx.unsupported(e.line, e.col, &format!("a lambda that both uses and redefines '{}'", x));
             }
@@ -3344,6 +3516,7 @@ impl<'a, 'p> Fb<'a, 'p> {
         uleb(&mut self.code, ti as u64);
         self.op(0x00);
         self.cx.calls.insert((self.node, ANY_CLOSURE));
+        self.reload();
         Ok(ret.clone())
     }
 
@@ -3444,6 +3617,7 @@ impl<'a, 'p> Fb<'a, 'p> {
         self.i32c(1);
         self.op(0x6b);
         self.ops(&[0x24, 0x01]);
+        self.reload();
         Ok(sig.ret.clone())
     }
 
@@ -3454,7 +3628,9 @@ impl<'a, 'p> Fb<'a, 'p> {
         let item = (**item).clone();
         if let (E::Name(n), true) = (&a.k, !TAKES_FN.contains(&name)) {
             // these only read the list: nothing else gets to see it
-            if let Some((l, _, _)) = self.lookup(n) {
+            // (the other arguments aren't known here: they could change it)
+            let named = if self.changeable(n) { None } else { self.named(n, &[]) };
+            if let Some((l, _)) = named {
                 return Ok((l, item));
             }
         }
@@ -3491,7 +3667,10 @@ impl<'a, 'p> Fb<'a, 'p> {
         let (kt, vt) = (&k, &v);
         let mt = Ty::Map(Box::new(kt.clone()), Box::new(vt.clone()));
         let m = match &args[0].k {
-            E::Name(x) if self.lookup(x).is_some() => self.lookup(x).unwrap().0,
+            E::Name(x) => match self.named(x, &args[1..]) {
+                Some((l, _)) => l,
+                None => self.gen_local(args[0], Some(&mt))?.0,
+            },
             _ => self.gen_local(args[0], Some(&mt))?.0,
         };
         match (n, args.len()) {
@@ -3539,7 +3718,7 @@ impl<'a, 'p> Fb<'a, 'p> {
                 if vt.has_value() {
                     let v = self.temp(vt);
                     self.set(v);
-                    self.boxed(v, vt);
+                    self.some(v, vt);
                 } else {
                     self.op(0x00); // there's never a value
                 }
@@ -3584,9 +3763,9 @@ impl<'a, 'p> Fb<'a, 'p> {
                 return self.map_builtin(n, args, &kt, &vt, e);
             }
         }
-        if matches!(n, "sum" | "max" | "min" | "flat" | "somes" | "contains" | "where") && !args.is_empty() && self.type_of(args[0])? == Ty::list(Ty::Never) {
+        if matches!(n, "sum" | "max" | "min" | "flat" | "somes" | "contains" | "where" | "find" | "sort_by" | "sort_desc_by" | "unique" | "sort" | "sort_desc" | "reverse" | "group_by" | "count_by") && !args.is_empty() && self.type_of(args[0])? == Ty::list(Ty::Never) {
             // `[]`, whose item type is never known
-            for a in args.iter().take(if n == "where" { 1 } else { 2 }) {
+            for a in args.iter().take(if TAKES_FN.contains(&n) { 1 } else { 2 }) {
                 let t = self.gen(a, None)?;
                 if t.has_value() {
                     self.drop_();
@@ -3600,6 +3779,18 @@ impl<'a, 'p> Fb<'a, 'p> {
                 "contains" => {
                     self.i32c(0);
                     Ok(Ty::Bool)
+                }
+                "find" => {
+                    self.i64c(0);
+                    Ok(Ty::opt(Ty::Never))
+                }
+                "group_by" | "count_by" => {
+                    let kt = match args.get(1) {
+                        Some(f) => self.apply_type(f, &[Ty::Never])?,
+                        None => Ty::Never,
+                    };
+                    self.host("map_new");
+                    Ok(Ty::Map(Box::new(kt), Box::new(if n == "count_by" { Ty::Int } else { Ty::list(Ty::Never) })))
                 }
                 "max" | "min" => {
                     let msg = self.cx.msg(e.line, e.col, "E0420", &format!("{} of an empty list", n), Some(format!("check `xs.is_empty` before calling {}", n)));
@@ -3642,11 +3833,23 @@ impl<'a, 'p> Fb<'a, 'p> {
                 Ok(Ty::Map(Box::new(kt), Box::new(vt)))
             }
             ("print", _) => {
-                for (i, a) in args.iter().enumerate() {
+                // everything is evaluated before anything is printed
+                let mut vals = vec![];
+                for a in args {
+                    let t = self.gen(a, None)?;
+                    let l = self.local(&t);
+                    if t.has_value() {
+                        self.set(l);
+                    }
+                    vals.push((l, t));
+                }
+                for (i, (l, t)) in vals.into_iter().enumerate() {
                     if i > 0 {
                         self.host("print_sep");
                     }
-                    let t = self.gen(a, None)?;
+                    if t.has_value() {
+                        self.get(l);
+                    }
                     match t {
                         Ty::Str => self.host("print_str"),
                         Ty::Int => self.host("print_int"),
@@ -4038,7 +4241,7 @@ impl<'a, 'p> Fb<'a, 'p> {
                             fb.i64c(1);
                             fb.set(acc);
                             if name == "find" {
-                                fb.boxed(x, &item);
+                                fb.some(x, &item);
                                 fb.set(found);
                             }
                             fb.br(2); // out of the loop
@@ -4083,7 +4286,7 @@ impl<'a, 'p> Fb<'a, 'p> {
                     Some(Ty::List(w)) if **w != Ty::Never => (**w).clone(),
                     _ => self.apply_type(f, &[item.clone()])?,
                 };
-                if !out_item.has_value() {
+                if !out_item.has_value() && item != Ty::Never {
                     return self.cx.unsupported(f.line, f.col, "map with a function that gives none");
                 }
                 let len = self.len_local(l);
@@ -4100,13 +4303,16 @@ impl<'a, 'p> Fb<'a, 'p> {
                 let (l, item) = self.list_arg(args[0], n)?;
                 let init_t = self.type_of(args[1])?;
                 let f = args[2];
-                let t = match want {
-                    Some(w) if w.has_value() => w.clone(),
-                    _ => {
-                        let step = self.apply_type(f, &[init_t.clone(), item.clone()])?;
-                        join(&init_t, &step)
+                let mut t = init_t.clone();
+                for _ in 0..2 {
+                    let step = self.apply_type(f, &[t.clone(), item.clone()])?;
+                    t = join(&t, &step);
+                }
+                if let (Some(w), true) = (want, has_unknown(&t) || !t.has_value()) {
+                    if w.has_value() {
+                        t = w.clone(); // `reduce [] ...`
                     }
-                };
+                }
                 let (acc, _) = self.gen_local(args[1], Some(&t))?;
                 self.each(l, &item, &mut |fb, x, _| {
                     fb.apply(f, &[(acc, t.clone()), (x, item.clone())], Some(&t))?;
@@ -4198,8 +4404,10 @@ impl<'a, 'p> Fb<'a, 'p> {
                 self.set(i);
                 let x = self.local(&item);
                 self.list_get(l, i, &item);
-                self.set(x);
-                self.boxed(x, &item);
+                if item.has_value() {
+                    self.set(x);
+                }
+                self.some(x, &item);
                 self.end();
                 Ok(Ty::opt(item))
             }
@@ -4215,8 +4423,10 @@ impl<'a, 'p> Fb<'a, 'p> {
                     self.begin(0x04, &Ty::Int);
                     let x = self.local(&item);
                     self.list_get(l, i, &item);
-                    self.set(x);
-                    self.boxed(x, &item);
+                    if item.has_value() {
+                        self.set(x);
+                    }
+                    self.some(x, &item);
                     self.else_();
                     self.i64c(0);
                     self.end();
@@ -4362,6 +4572,17 @@ impl<'a, 'p> Fb<'a, 'p> {
                 }
                 Ty::List(_) => {
                     let (l, item) = self.list_arg(args[0], n)?;
+                    // the type that fits the items and the value
+                    let t = join(&item, &types[1]);
+                    let (l, item) = if t.has_value() && t != item {
+                        self.get(l);
+                        self.coerce(&Ty::list(item), &Ty::list(t.clone()), e)?;
+                        let l = self.ptr();
+                        self.set(l);
+                        (l, t)
+                    } else {
+                        (l, item)
+                    };
                     let (y, _) = self.gen_local(args[1], Some(&item))?;
                     let acc = self.local_vt(I32);
                     self.i32c(0);
@@ -4445,6 +4666,10 @@ impl<'a, 'p> Fb<'a, 'p> {
                 if !t.has_value() {
                     return self.cx.unsupported(e.line, e.col, "unwrap_or with none");
                 }
+                // (both arguments are evaluated, as in any call)
+                let d = self.local(&t);
+                self.gen_as(args[1], &t)?;
+                self.set(d);
                 // missing: none, or an error
                 self.get(v);
                 if is_opt {
@@ -4456,7 +4681,7 @@ impl<'a, 'p> Fb<'a, 'p> {
                     self.op(0x45);
                 }
                 self.begin(0x04, &t);
-                self.gen_as(args[1], &t)?;
+                self.get(d);
                 self.else_();
                 self.get(v);
                 self.addr();
@@ -4723,35 +4948,6 @@ fn kind(_: &Expr) -> &'static str {
     "this expression"
 }
 
-/// Top-level variables that functions use, given the statements to run. One is left out if a
-/// function that uses it could run before it's set.
-fn shared_globals(p: &Program, stmts: &[(usize, Vec<Expr>)], defs: &[((usize, String), Rc<FnDef>)]) -> Vec<((usize, String), bool)> {
-    let uses = |d: &FnDef, x: &str| {
-        let mut found = false;
-        let mut look = |e: &Expr| e.walk(&mut |n: &Expr| found |= matches!(&n.k, E::Name(y) if y == x));
-        look(&d.body);
-        d.requires.iter().chain(&d.ensures).for_each(|(e, _)| look(e));
-        found
-    };
-    let mut out = vec![];
-    let mut called: Vec<(usize, String)> = vec![];
-    for (id, ss) in stmts {
-        for s in ss {
-            let mut names = vec![];
-            called_names(s, &mut names);
-            called.extend(names.into_iter().map(|n| (*id, n)));
-            let E::Let(pat, mutable, ..) = &s.k else { continue };
-            let bound: Vec<String> = pat_binds(pat).into_iter().filter(|x| defs.iter().any(|((m, _), d)| m == id && uses(d, x))).collect();
-            if bound.is_empty() {
-                continue;
-            }
-            let before = lower::reachable(p, called.clone());
-            out.extend(bound.into_iter().filter(|x| !before.iter().any(|((m, _), d)| m == id && uses(d, x))).map(|x| ((*id, x), *mutable)));
-        }
-    }
-    out
-}
-
 /// How much shadow stack the program can need: each function once if it can't call itself,
 /// `MAX_DEPTH` times the largest frame of those that can.
 fn stack_size(calls: &std::collections::HashSet<(u32, u32)>, frames: &[(u32, u32)]) -> u64 {
@@ -4783,7 +4979,7 @@ pub fn compile(p: &Program, mid: usize) -> Result<Vec<u8>, Vec<JabrError>> {
     let mut stmts = lower::imported_lets(p, mid);
     stmts.push((mid, m.stmts.iter().map(|s| lower::qualify(p, mid, s)).collect()));
     let has_main = matches!(m.env.get("main"), Some(Val::UserFn(d, id)) if *id == mid && d.params.is_empty());
-    let mut seeds: Vec<(usize, String)> = vec![];
+    let mut seeds = lower::rule_uses(p);
     for (id, ss) in &stmts {
         for s in ss {
             // any name can be a function used as a value
@@ -4801,7 +4997,8 @@ pub fn compile(p: &Program, mid: usize) -> Result<Vec<u8>, Vec<JabrError>> {
         seeds.push((mid, "main".into()));
     }
     let defs = lower::reachable(p, seeds);
-    let globals = shared_globals(p, &stmts, &defs);
+    let globals = lower::shared_globals(p, &stmts, &defs);
+    let assigned = lower::assigned_globals(&globals, &stmts, &defs);
 
     let mut cx = Cx {
         p,
@@ -4813,6 +5010,7 @@ pub fn compile(p: &Program, mid: usize) -> Result<Vec<u8>, Vec<JabrError>> {
         keep: vec![],
         calls: Default::default(),
         globals: globals.iter().enumerate().map(|(i, (k, mutable))| (k.clone(), (DATA + 8 * i as u32, None, *mutable))).collect(),
+        assigned,
         data_base: DATA + 8 * globals.len() as u32,
         data: vec![],
         strings: HashMap::new(),

@@ -7,7 +7,7 @@ Calls through variables (lambdas passed around) are still checked at runtime.
 from dataclasses import fields as dc_fields
 
 from .errors import JabrError
-from .nodes import Call, FnDef, Name, Node, Pipe
+from .nodes import Attr, Block, Call, FnDef, Lambda, Let, Module, Name, Node, PBind, Pipe
 
 EFFECT_NAMES = ("fs", "net", "io", "db")
 
@@ -22,10 +22,35 @@ def walk(x):
             yield from walk(item)
 
 
+def mark_later(ast):
+    """Tell each lambda which of the names it uses are declared after it, in a block around it."""
+    def go(x, later):
+        if isinstance(x, (Block, Module)):
+            stmts = x.stmts if isinstance(x, Block) else x.items
+            names = [{p.name for p in walk(s.pattern) if isinstance(p, PBind)} if isinstance(s, Let) else set()
+                     for s in stmts]
+            after = set(later)
+            for s, new in reversed(list(zip(stmts, names))):
+                after |= new
+                go(s, frozenset(after))
+            return
+        if isinstance(x, Lambda) and later:
+            used = {n.id if isinstance(n, Name) else n.name for n in walk(x.body) if isinstance(n, (Name, Attr))}
+            x.later = tuple(sorted(n for n in used if n in later))
+        if isinstance(x, Node):
+            for f in dc_fields(x):
+                go(getattr(x, f.name), later)
+        elif isinstance(x, (list, tuple)):
+            for item in x:
+                go(item, later)
+    go(ast, frozenset())
+
+
 def check_module(ast, globals_env, m):
     from .stdlib import EFFECTFUL
     from .values import UserFn
 
+    mark_later(ast)
     errors = []
     for d in ast.items:
         if not isinstance(d, FnDef):

@@ -1,0 +1,57 @@
+# Functions that change top-level variables, and callers that see the change.
+type Point = {x: int, y: int}
+type Small = int where is_small(it)
+
+let limit = 100
+var count = 0
+var names = ["ada"]
+var seen = {"ada": 1}
+var at = Point(0, 0)
+var ratio = 0.5
+var on = false
+
+fn is_small(n: int) -> bool = n < limit
+
+fn next() -> int
+  count += 1
+  count
+
+fn add(name: str) -> int
+  names = names + [name]
+  seen[name] = len(name)
+  len(names)
+
+fn rename(i: int, name: str) -> none
+  names[i] = name
+
+fn move(dx: int) -> Point
+  at.x = at.x + dx
+  ratio = ratio * 2.0
+  on = not on
+  at
+
+fn hidden(count: int) -> int
+  let limit = 5
+  count + limit
+
+fn grow(n: int) -> int
+  requires n < limit
+  ensures result > n
+  let n = n + next()
+  n
+
+fn half(n: Small) -> int = div(n, 2)
+
+let before = names
+print(next(), next(), count, next() + count, count)
+print(add("bob"), names, before, seen)
+rename(0, "eve")
+print(names, before, [1, 2] | map (i -> i + next()), count)
+print(move(3), at, ratio, on, move(-1), at, ratio, on)
+print(hidden(1), count, grow(5), count, half(40))
+let bump: int -> int = n -> n + next()
+print(bump(10), bump(10), count)
+for i in range(300)
+  add("w{i}")
+print(len(names), names[-1], len(seen), names | map .len | sum)
+print(half(next() * 2))

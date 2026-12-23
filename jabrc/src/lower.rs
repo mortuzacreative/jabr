@@ -57,6 +57,85 @@ pub fn reachable(p: &Program, mut queue: Vec<(usize, String)>) -> Vec<((usize, S
     out
 }
 
+/// Top-level variables that functions use, given the statements to run. One is left out if a
+/// function that uses it could run before it's set.
+pub fn shared_globals(p: &Program, stmts: &[(usize, Vec<Expr>)], defs: &[((usize, String), Rc<FnDef>)]) -> Vec<((usize, String), bool)> {
+    let uses = |d: &FnDef, x: &str| {
+        let mut found = false;
+        let mut look = |e: &Expr| e.walk(&mut |n: &Expr| found |= matches!(&n.k, E::Name(y) if y == x));
+        look(&d.body);
+        d.requires.iter().chain(&d.ensures).for_each(|(e, _)| look(e));
+        found
+    };
+    let mut out = vec![];
+    let mut called: Vec<(usize, String)> = vec![];
+    for (id, ss) in stmts {
+        for s in ss {
+            let mut names = vec![];
+            called_names(s, &mut names);
+            called.extend(names.into_iter().map(|n| (*id, n)));
+            let E::Let(pat, mutable, ..) = &s.k else { continue };
+            let bound: Vec<String> = pat_binds(pat).into_iter().filter(|x| defs.iter().any(|((m, _), d)| m == id && uses(d, x))).collect();
+            if bound.is_empty() {
+                continue;
+            }
+            let before = reachable(p, called.clone());
+            out.extend(bound.into_iter().filter(|x| !before.iter().any(|((m, _), d)| m == id && uses(d, x))).map(|x| ((*id, x), *mutable)));
+        }
+    }
+    out
+}
+
+/// Which of the shared variables functions or lambdas assign to: after a call, the caller's copy
+/// may be out of date. (By name: too many is fine.)
+pub fn assigned_globals(globals: &[((usize, String), bool)], stmts: &[(usize, Vec<Expr>)], defs: &[((usize, String), Rc<FnDef>)]) -> std::collections::HashSet<(usize, String)> {
+    let mut out = std::collections::HashSet::new();
+    let mut look = |id: usize, e: &Expr| {
+        e.walk(&mut |n: &Expr| {
+            let E::Assign(t, ..) = &n.k else { return };
+            let mut t: &Expr = t;
+            while let E::Index(o, _) | E::Attr(o, _) = &t.k {
+                t = o;
+            }
+            if let E::Name(x) = &t.k {
+                let key = (id, x.clone());
+                if globals.iter().any(|(g, _)| *g == key) {
+                    out.insert(key);
+                }
+            }
+        })
+    };
+    for ((id, _), d) in defs {
+        look(*id, &d.body);
+    }
+    for (id, ss) in stmts {
+        for s in ss {
+            s.walk(&mut |n: &Expr| {
+                if let E::Lambda(_, body) = &n.k {
+                    look(*id, body);
+                }
+            });
+        }
+    }
+    out
+}
+
+/// The functions that refinement rules call, as uses to follow.
+pub fn rule_uses(p: &Program) -> Vec<(usize, String)> {
+    let mut out = vec![];
+    for (id, m) in p.modules.iter().enumerate() {
+        for ti in m.types.values().filter(|t| t.module == id) {
+            if let crate::program::TiKind::Alias(_, Some((rule, _))) = &ti.kind {
+                let mut names = vec![];
+                called_names(rule, &mut names);
+                out.extend(names.into_iter().map(|n| (id, n)));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
 // ---------- errors at a call site known only when the program runs ----------
 
 /// The line of an error to report at the current indirect call: a function used as a value
@@ -107,6 +186,13 @@ pub fn let_name(pat: &Pat) -> String {
 }
 
 // ---------- questions about expressions ----------
+
+/// Can this code certainly not call a user function (which could change a top-level variable)?
+pub fn quiet(e: &Expr) -> bool {
+    let mut calls = false;
+    e.walk(&mut |n: &Expr| calls |= matches!(n.k, E::Call(..) | E::Pipe(..) | E::Attr(_, AttrName::Field(_))));
+    !calls
+}
 
 /// The items that say what type a list has: a lambda takes its type from the others, if there
 /// are any (`[double, x -> x + 1]`).

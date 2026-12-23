@@ -1,0 +1,23 @@
+# A line that starts with `(`, `[` or `-` after a block is a new expression.
+fn rev(x: int) -> [int]
+  var y = 0
+  if x > 1
+    y = 2
+  ([x, y] | reverse)
+
+fn size(x: int) -> [int]
+  let k = match x
+    1 -> "one"
+    _ -> "more"
+  [len(k)]
+
+fn neg(x: int) -> int
+  for i in range(2)
+    rev(i)
+  -x
+
+print(rev(2), size(1), size(2), neg(3))
+if true
+  print("in")
+(1, 2)
+print((if true then 1 else 2) - 1)

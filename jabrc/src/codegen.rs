@@ -81,6 +81,13 @@ impl NT {
     fn list(t: NT) -> NT {
         NT::List(Box::new(t))
     }
+    /// `T?`; there's no `T??`: an optional that may be missing is still just `T?`.
+    fn opt(t: NT) -> NT {
+        match t {
+            NT::Opt(_) => t,
+            t => NT::Opt(Box::new(t)),
+        }
+    }
     fn item(&self) -> NT {
         if let NT::List(t) = self {
             (**t).clone()
@@ -123,10 +130,10 @@ fn join(a: &NT, b: &NT) -> NT {
         (NT::List(x), NT::List(y)) => NT::list(join(x, y)),
         (NT::Tuple(x), NT::Tuple(y)) if x.len() == y.len() => NT::Tuple(x.iter().zip(y).map(|(a, b)| join(a, b)).collect()),
         (NT::Map(a, b), NT::Map(c, d)) => NT::Map(Box::new(join(a, c)), Box::new(join(b, d))),
-        (NT::Opt(x), NT::Opt(y)) => NT::Opt(Box::new(join(x, y))),
+        (NT::Opt(x), NT::Opt(y)) => NT::opt(join(x, y)),
         (NT::Opt(x), NT::None) | (NT::None, NT::Opt(x)) => NT::Opt(x.clone()),
-        (NT::Opt(x), y) | (y, NT::Opt(x)) => NT::Opt(Box::new(join(x, y))),
-        (NT::None, y) | (y, NT::None) if has_value(y) => NT::Opt(Box::new(y.clone())),
+        (NT::Opt(x), y) | (y, NT::Opt(x)) => NT::opt(join(x, y)),
+        (NT::None, y) | (y, NT::None) if has_value(y) => NT::opt(y.clone()),
         (NT::Res(a, b), NT::Res(c, d)) => NT::Res(Box::new(join(a, c)), Box::new(join(b, d))),
         _ => NT::None,
     }
@@ -139,6 +146,8 @@ struct Refine {
     text: String,
     alias: String,
     base: String,
+    /// the module of the type: names in the rule mean what they mean there
+    module: usize,
     /// where the refined value is inside the checked one (empty: it's the value itself)
     path: Vec<Step>,
 }
@@ -195,6 +204,12 @@ struct Cx<'p, M: Module> {
     rt: HashMap<&'static str, FuncId>,
     depth: DataId,
     gc_flag: DataId,
+    /// top-level variables that functions use: their place in `globals_data`, their type (once
+    /// the top level is compiled) and whether they're `var`s
+    globals: HashMap<(usize, String), (usize, Option<NT>, bool)>,
+    /// the ones that functions change
+    assigned: HashSet<(usize, String)>,
+    globals_data: DataId,
     /// rt::SITE: the message id of the last indirect call's place
     site: DataId,
     /// rt::CALL_NAMES: the running function at each depth
@@ -408,7 +423,7 @@ impl<'p, M: Module> Cx<'p, M> {
                         TiKind::Alias(base, refine) => {
                             let (t, mut refines) = self.resolve_in(base, ti.module)?;
                             if let Some((expr, text)) = refine {
-                                refines.push(Refine { expr: expr.clone(), text: text.clone(), alias: ti.name.clone(), base: crate::lower::fmt_type(base), path: vec![] });
+                                refines.push(Refine { module: ti.module, expr: crate::lower::qualify(self.p, ti.module, expr), text: text.clone(), alias: ti.name.clone(), base: crate::lower::fmt_type(base), path: vec![] });
                             }
                             (t, refines)
                         }
@@ -420,8 +435,12 @@ impl<'p, M: Module> Cx<'p, M> {
                 (NT::list(t), r)
             }
             T::Opt(x) => {
-                let (t, r) = one(x, Step::Some)?;
-                (NT::Opt(Box::new(t)), r)
+                let (t, r) = self.resolve_in(x, mid)?;
+                if matches!(t, NT::Opt(_)) {
+                    return Some((t, r));
+                }
+                let r = r.into_iter().map(|r| r.inside(Step::Some)).collect();
+                (NT::opt(t), r)
             }
             T::Map(k, v) => {
                 let ((kt, mut r), (vt, rv)) = (one(k, Step::Key)?, one(v, Step::Val)?);
@@ -515,6 +534,10 @@ struct Gen<'a, 'p, M: Module> {
     info: Option<Rc<FnInfo>>,
     frefs: HashMap<FuncId, FuncRef>,
     toplevel_names: HashSet<String>,
+    /// this function's copies of the top-level variables it shares, by (module, name)
+    globals: HashMap<(usize, String), Variable>,
+    /// compiling the top level
+    top: bool,
     /// Lists whose length and items pointer were read once before the current loop (see
     /// hoist_lists): name -> (length, items pointer, item type).
     hoisted: HashMap<String, (Value, Value, NT)>,
@@ -670,6 +693,99 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
         }
     }
 
+    // ---------- top-level variables shared with functions ----------
+    //
+    // Each has a place in memory. A function (and the top level) works on a copy in a variable:
+    // read when the function starts, stored after an assignment, and read again after a call
+    // that could have changed it.
+
+    fn global_addr(&mut self, i: usize) -> Value {
+        let gv = self.cx.module.declare_data_in_func(self.cx.globals_data, self.b.func);
+        let base = self.b.ins().global_value(types::I64, gv);
+        self.b.ins().iadd_imm(base, 8 * i as i64)
+    }
+
+    fn load_global(&mut self, i: usize, t: &NT) -> Value {
+        let at = self.global_addr(i);
+        self.b.ins().load(clif(t), MemFlags::trusted(), at, 0)
+    }
+
+    /// Bind the shared variables that this code of the current module mentions.
+    fn bind_globals<'x>(&mut self, code: impl IntoIterator<Item = &'x Expr>) {
+        let mut names: Vec<String> = vec![];
+        for e in code {
+            e.walk(&mut |n: &Expr| {
+                if let E::Name(x) = &n.k {
+                    if !names.contains(x) {
+                        names.push(x.clone());
+                    }
+                }
+            });
+        }
+        for n in names {
+            let key = (self.cx.mid, n.clone());
+            if let Some((i, Some(t), mutable)) = self.cx.globals.get(&key).cloned() {
+                let v = self.load_global(i, &t);
+                self.bind(&n, v, t, mutable);
+                let var = self.lookup(&n).unwrap().0;
+                self.globals.insert(key, var);
+            }
+        }
+    }
+
+    /// Is `name`, here, the shared top-level variable (and not a local one with its name)?
+    fn shared_var(&self, name: &str) -> Option<(usize, Variable, NT)> {
+        let key = (self.cx.mid, name.to_string());
+        let var = *self.globals.get(&key)?;
+        let (v, t, _) = self.lookup(name)?;
+        (v == var).then(|| (self.cx.globals[&key].0, var, t))
+    }
+
+    /// Store a shared variable after it was set.
+    fn store_global(&mut self, name: &str) {
+        if let Some((i, var, _)) = self.shared_var(name) {
+            let at = self.global_addr(i);
+            let v = self.b.use_var(var);
+            self.b.ins().store(MemFlags::trusted(), v, at, 0);
+        }
+    }
+
+    /// After a call: read the shared variables again that functions change.
+    fn reload_globals(&mut self) {
+        let mut again: Vec<(usize, Variable, NT)> = vec![];
+        for (key, var) in &self.globals {
+            if self.cx.assigned.contains(key) {
+                if let (i, Some(t), _) = &self.cx.globals[key] {
+                    again.push((*i, *var, t.clone()));
+                }
+            }
+        }
+        again.sort_by_key(|x| x.0);
+        for (i, var, t) in again {
+            let v = self.load_global(i, &t);
+            self.b.def_var(var, v);
+        }
+    }
+
+    /// Compile code of another module (a contract or a refinement rule), which sees only these
+    /// names besides that module's own.
+    fn elsewhere<X>(&mut self, module: usize, names: Vec<(String, Value, NT)>, code: &Expr, f: impl FnOnce(&mut Self) -> R<X>) -> R<X> {
+        let scopes = std::mem::replace(&mut self.scopes, vec![HashMap::new()]);
+        let globals = std::mem::take(&mut self.globals);
+        let hoisted = std::mem::take(&mut self.hoisted);
+        let mid = std::mem::replace(&mut self.cx.mid, module);
+        self.bind_globals([code]);
+        for (n, v, t) in names {
+            self.bind(&n, v, t, false);
+        }
+        let r = f(self);
+        self.scopes = scopes;
+        self.globals = globals;
+        self.hoisted = hoisted;
+        self.cx.mid = mid;
+        r
+    }
+
     fn lookup(&self, name: &str) -> Option<(Variable, NT, bool)> {
         self.scopes.iter().rev().find_map(|s| s.get(name).cloned())
     }
@@ -677,7 +793,11 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
     fn set_type(&mut self, name: &str, t: NT) {
         for s in self.scopes.iter_mut().rev() {
             if let Some(entry) = s.get_mut(name) {
-                entry.1 = t;
+                entry.1 = t.clone();
+                let key = (self.cx.mid, name.to_string());
+                if self.globals.get(&key) == Some(&entry.0) {
+                    self.cx.globals.get_mut(&key).unwrap().1 = Some(t);
+                }
                 return;
             }
         }
@@ -779,6 +899,15 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
             self.obj_set(b, 0, v, t);
         }
         b
+    }
+
+    /// An optional holding v, which is of type t (and may be an optional itself, or none).
+    fn some(&mut self, v: Value, t: &NT) -> Value {
+        match t {
+            NT::Opt(_) => v,
+            NT::None => self.ic(0),
+            _ => self.boxed(0, v, t),
+        }
     }
 
     fn coerce(&mut self, v: Option<Value>, from: &NT, to: &NT, e: &Expr) -> R<Option<Value>> {
@@ -893,6 +1022,15 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
             }
             _ => self.unsupported(e.line, e.col, &format!("converting {:?} to {:?}", from, to)),
         }
+    }
+
+    /// A list and a value to look for in it, with the type that fits the items and the value.
+    fn fit_item(&mut self, list: Value, item: &NT, x: Value, xt: &NT, e: &Expr) -> R<(Value, Value, NT)> {
+        let t = join(item, xt);
+        let t = if has_value(&t) { t } else { item.clone() };
+        let list = self.coerce(Some(list), &NT::list(item.clone()), &NT::list(t.clone()), e)?.unwrap_or(list);
+        let x = self.coerce(Some(x), xt, &t, e)?.unwrap_or(x);
+        Ok((list, x, t))
     }
 
     /// Two values to compare, both as the type that fits either ([1] == [1.0]).
@@ -1142,6 +1280,30 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
         }
     }
 
+    /// The same for a list whose item type is never known (`[]`): the code never runs, and what
+    /// its result would be may not be known either.
+    fn fn_result_type_of(&mut self, f: &Expr, args: Vec<NT>, extra: &mut Vec<HashMap<String, NT>>) -> R<NT> {
+        let unknown = args.contains(&NT::Never);
+        let errors = self.cx.errors.len();
+        match self.fn_result_type(f, args, extra) {
+            Err(()) if unknown => {
+                self.cx.errors.truncate(errors);
+                Ok(NT::Never)
+            }
+            r => r,
+        }
+    }
+
+    /// The type `reduce` gives: the first value's, joined with what the function makes of it.
+    fn reduce_type(&mut self, init: &NT, item: &NT, f: &Expr, extra: &mut Vec<HashMap<String, NT>>) -> R<NT> {
+        let mut t = init.clone();
+        for _ in 0..2 {
+            let ft = self.fn_result_type_of(f, vec![t.clone(), item.clone()], extra)?;
+            t = join(&t, &ft);
+        }
+        Ok(t)
+    }
+
     /// The type of a record or sum-type field, if `t` has it.
     fn field_type(&self, t: &NT, name: &str) -> Option<NT> {
         match t {
@@ -1195,25 +1357,31 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
             return Ok(match name {
                 "map" => {
                     let fe = fexpr.ok_or(()).or_else(|_| self.unsupported(e.line, e.col, "map without a function"))?;
-                    NT::list(self.fn_result_type(fe, vec![item], extra)?)
+                    NT::list(self.fn_result_type_of(fe, vec![item], extra)?)
                 }
                 "where" | "sort_by" | "sort_desc_by" => list_t,
                 "any" | "all" => NT::Bool,
-                "find" => NT::Opt(Box::new(item)),
+                "find" => NT::opt(item),
                 "group_by" => {
                     let fe = fexpr.ok_or(()).or_else(|_| self.unsupported(e.line, e.col, "group_by without a function"))?;
-                    NT::Map(Box::new(self.fn_result_type(fe, vec![item], extra)?), Box::new(list_t))
+                    NT::Map(Box::new(self.fn_result_type_of(fe, vec![item], extra)?), Box::new(list_t))
                 }
                 "count_by" => {
                     let kt = match fexpr {
-                        Some(fe) => self.fn_result_type(fe, vec![item], extra)?,
+                        Some(fe) => self.fn_result_type_of(fe, vec![item], extra)?,
                         None => item,
                     };
                     NT::Map(Box::new(kt), Box::new(NT::Int))
                 }
                 "count" => NT::Int,
                 "sum" => if item == NT::Never { NT::Int } else { item },
-                "reduce" => all.get(1).cloned().flatten().unwrap_or(NT::Never),
+                "reduce" => {
+                    let init = all.get(1).cloned().flatten().unwrap_or(NT::Never);
+                    match fexpr {
+                        Some(fe) => self.reduce_type(&init, &item, fe, extra)?,
+                        None => init,
+                    }
+                }
                 _ => NT::None,
             });
         }
@@ -1236,7 +1404,7 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
         let io_err = || NT::Sum(TI(self.cx.p.prelude_types["IoErr"].clone()));
         let prelude = |n: &str| NT::Sum(TI(self.cx.p.prelude_types[n].clone()));
         Ok(match (name, ts.len()) {
-            ("first", 1) | ("last", 1) => NT::Opt(Box::new(first.item())),
+            ("first", 1) | ("last", 1) => NT::opt(first.item()),
             ("keys", 1) => match &first {
                 NT::Map(k, _) => NT::List(k.clone()),
                 _ => return self.unsupported(e.line, e.col, "keys on this value"),
@@ -1272,9 +1440,9 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                 t => t,
             },
             ("get", 2) => match &first {
-                NT::List(x) => NT::Opt(x.clone()),
-                NT::Map(_, v) => NT::Opt(v.clone()),
-                NT::Str => NT::Opt(Box::new(NT::Str)),
+                NT::List(x) => NT::opt((**x).clone()),
+                NT::Map(_, v) => NT::opt((**v).clone()),
+                NT::Str => NT::opt(NT::Str),
                 _ => return self.unsupported(e.line, e.col, "get on this value"),
             },
             ("unwrap_or", 2) => match &first {
@@ -1287,13 +1455,13 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
             },
             ("Ok", 1) => NT::Res(Box::new(first.clone()), Box::new(NT::Never)),
             ("Err", 1) => NT::Res(Box::new(NT::Never), Box::new(first.clone())),
-            ("read_line", 0) => NT::Opt(Box::new(NT::Str)),
+            ("read_line", 0) => NT::opt(NT::Str),
             ("read_file", 1) => NT::Res(Box::new(NT::Str), Box::new(io_err())),
             ("write_file", 2) | ("append_file", 2) => NT::Res(Box::new(NT::None), Box::new(io_err())),
             ("file_exists", 1) => NT::Bool,
             ("list_dir", 1) => NT::Res(Box::new(NT::list(NT::Str)), Box::new(io_err())),
             ("args", 0) => NT::list(NT::Str),
-            ("env", 1) => NT::Opt(Box::new(NT::Str)),
+            ("env", 1) => NT::opt(NT::Str),
             ("parse_json", 1) => NT::Res(Box::new(prelude("Json")), Box::new(prelude("JsonErr"))),
             ("to_json", 1) => NT::Str,
             ("json_get", 2) => prelude("Json"),
@@ -1469,7 +1637,15 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                 Ok((Some(self.obj_get(v, 0, &inner)), inner))
             }
             E::Name(n) => match self.lookup(n) {
-                Some((var, t, _)) => Ok((Some(self.b.use_var(var)), t)),
+                Some((var, t, _)) => {
+                    let v = self.b.use_var(var);
+                    if t.is_container() && self.shared_var(n).is_some() && self.cx.assigned.contains(&(self.cx.mid, n.clone())) {
+                        // a function called before this value is used could change it in place
+                        let one = self.ic(1);
+                        self.b.ins().store(MemFlags::trusted(), one, v, LIST_SHARED);
+                    }
+                    Ok((Some(v), t))
+                }
                 None if self.cx.ctor(n).is_some() => {
                     let (ti, vidx) = self.cx.ctor(n).unwrap();
                     if Cx::<M>::is_record(&ti) {
@@ -1530,7 +1706,14 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                 Ok((Some(self.load_at(data, j, &item)), item))
             }
             E::Index(obj, idx) => {
-                let (o, ot) = self.gen_any(obj)?;
+                let (o, ot) = match &obj.k {
+                    // (nothing can change it before the item is read)
+                    E::Name(n) if self.lookup(n).is_some() && crate::lower::quiet(idx) => {
+                        let (var, t, _) = self.lookup(n).unwrap();
+                        (self.b.use_var(var), t)
+                    }
+                    _ => self.gen_any(obj)?,
+                };
                 let i = self.gen_val(idx, &NT::Int)?;
                 let msg = self.cx.msg(
                     e.line,
@@ -1639,6 +1822,17 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                     self.share(value, v, &t);
                     self.check_refines(&refines, v, &t, &format!("let {}", let_name(pat)), e.line, e.col)?;
                     self.bind_pat(pat, v, &t, *mutable)?;
+                    if self.top && self.scopes.len() == 2 {
+                        for n in pat_binds(pat) {
+                            let key = (self.cx.mid, n.clone());
+                            if self.cx.globals.contains_key(&key) {
+                                let (var, t, _) = self.lookup(&n).unwrap();
+                                self.cx.globals.get_mut(&key).unwrap().1 = Some(t);
+                                self.globals.insert(key, var);
+                                self.store_global(&n);
+                            }
+                        }
+                    }
                 } else if matches!(pat.k, P::Wild) {
                     self.gen(value, None)?;
                 } else {
@@ -1975,9 +2169,39 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
         self.rt1("jabr_map_find", &[m, kb, kd])
     }
 
+    /// The right side of an assignment to something of type t: converted to it already for `=`.
+    fn assigned_value(&mut self, value: &Expr, t: &NT, op: &str) -> R<(Value, NT)> {
+        if op != "=" {
+            return self.gen_any(value);
+        }
+        let v = self.gen_val(value, t)?;
+        self.share(value, v, t);
+        Ok((v, t.clone()))
+    }
+
+    /// What `x op= new` gives x, which holds `cur` now.
+    fn updated(&mut self, cur: Value, new: (Value, NT), t: &NT, op: &str, e: &Expr) -> R<Value> {
+        let (res, rt) = self.arith(&op[..1], cur, t, new.0, &new.1, e)?;
+        Ok(self.coerce(Some(res), &rt, t, e)?.unwrap_or(res))
+    }
+
     /// m[k] = v (or m[k] += v) on a `var` map: copy first if another name may see it.
     fn map_assign(&mut self, e: &Expr, var: Variable, kt: &NT, vt: &NT, idx: &Expr, op: &str, value: &Expr) -> R<(Option<Value>, NT)> {
+        let new = self.assigned_value(value, vt, op)?;
+        let k = self.gen_val(idx, kt)?;
         let m = self.b.use_var(var);
+        let v = if op == "=" {
+            new.0
+        } else {
+            let msg = self.cx.msg(idx.line, idx.col, "E0708", "key \u{1} is not in the map".into(),
+                Some("use get(m, key), which returns none for a missing key".into()));
+            let bits = self.to_bits(k, kt);
+            let kd = self.dc(kt);
+            let id = self.ic(msg);
+            let cur = self.rt1("jabr_map_get", &[m, bits, kd, id]);
+            let cur = self.from_bits(cur, vt);
+            self.updated(cur, new, vt, op, e)?
+        };
         let shared = self.b.ins().load(types::I64, MemFlags::trusted(), m, LIST_SHARED);
         let copy_b = self.b.create_block();
         let cont = self.b.create_block();
@@ -1988,23 +2212,6 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
         self.b.ins().jump(cont, &[]);
         self.b.switch_to_block(cont);
         let m = self.b.use_var(var);
-        let k = self.gen_val(idx, kt)?;
-        let v = if op == "=" {
-            let v = self.gen_val(value, vt)?;
-            self.share(value, v, vt);
-            v
-        } else {
-            let msg = self.cx.msg(idx.line, idx.col, "E0708", "key \u{1} is not in the map".into(),
-                Some("use get(m, key), which returns none for a missing key".into()));
-            let bits = self.to_bits(k, kt);
-            let kd = self.dc(kt);
-            let id = self.ic(msg);
-            let cur = self.rt1("jabr_map_get", &[m, bits, kd, id]);
-            let cur = self.from_bits(cur, vt);
-            let (rv, rt) = self.gen_any(value)?;
-            let (res, rest) = self.arith(&op[..1], cur, vt, rv, &rt, e)?;
-            self.coerce(Some(res), &rest, vt, e)?.unwrap()
-        };
         self.map_put(m, k, kt, v, vt);
         Ok((None, NT::None))
     }
@@ -2370,6 +2577,9 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
         let mut caps: Vec<(String, Value, NT)> = vec![];
         for x in used {
             let Some((var, t, mutable)) = self.lookup(&x) else { continue };
+            if self.shared_var(&x).is_some() {
+                continue; // it reads the shared variable itself
+            }
             if bound.contains(&x) {
                 return self.unsupported(e.line, e.col, &format!("a lambda that both uses and redefines '{}'", x));
             }
@@ -2452,6 +2662,7 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
         let sref = self.b.import_signature(sig);
         let call = self.b.ins().call_indirect(sref, code, &args);
         let r = self.b.inst_results(call).first().copied();
+        self.reload_globals();
         Ok((r, ret.clone()))
     }
 
@@ -2580,9 +2791,11 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                 Src::E(x) => self.gen_any(x)?,
                 Src::V(v, t) => (v, t),
             };
-            let ft = self.fn_result_type(f, vec![it.clone(), item.clone()], &mut vec![])?;
-            let acc_t = join(&it, &ft);
+            let acc_t = self.reduce_type(&it, &item, f, &mut vec![])?;
             let iv = self.coerce(Some(iv), &it, &acc_t, e)?.unwrap();
+            if item == NT::Never {
+                return Ok((Some(iv), acc_t));
+            }
             let acc = self.b.declare_var(clif(&acc_t));
             self.b.def_var(acc, iv);
             let (lp, v) = self.seq_begin(seq, &item, true);
@@ -2595,6 +2808,25 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
         let Some(Src::E(f)) = rest.into_iter().next() else {
             return self.unsupported(e.line, e.col, &format!("{} without a function", name));
         };
+        if item == NT::Never {
+            // `[]`: there's never an item to call the function with
+            let zero = self.ic(0);
+            return Ok(match name {
+                "map" => {
+                    let rt = self.fn_result_type_of(f, vec![item], &mut vec![])?;
+                    (Some(self.new_list(zero, &rt)), NT::list(rt))
+                }
+                "count" => (Some(zero), NT::Int),
+                "any" | "all" => (Some(self.b.ins().iconst(types::I8, (name == "all") as i64)), NT::Bool),
+                "find" => (Some(zero), NT::opt(item)),
+                "group_by" | "count_by" => {
+                    let kt = self.fn_result_type_of(f, vec![item], &mut vec![])?;
+                    let vt = if name == "group_by" { lt.clone() } else { NT::Int };
+                    (Some(self.rt1("jabr_map_new", &[])), NT::Map(Box::new(kt), Box::new(vt)))
+                }
+                _ => (Some(list), lt),
+            });
+        }
         match name {
             "map" => {
                 let rt = self.fn_result_type(f, vec![item.clone()], &mut vec![])?;
@@ -2680,12 +2912,12 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                 let next = self.b.create_block();
                 self.b.ins().brif(p, found, &[], next, &[]);
                 self.b.switch_to_block(found);
-                let bx = self.boxed(0, v, &item);
+                let bx = self.some(v, &item);
                 self.b.def_var(result, bx);
                 self.b.ins().jump(lp.exit, &[]);
                 self.b.switch_to_block(next);
                 self.loop_end(&lp);
-                Ok((Some(self.b.use_var(result)), NT::Opt(Box::new(item))))
+                Ok((Some(self.b.use_var(result)), NT::opt(item)))
             }
             "sort_by" | "sort_desc_by" => {
                 let kt = self.fn_result_type(f, vec![item.clone()], &mut vec![])?;
@@ -2833,6 +3065,7 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
         if op == "in" {
             return match &rt {
                 NT::Str => Ok((Some(self.str_test(b, a, 0)), NT::Bool)),
+                NT::Map(kt, _) if **kt == NT::Never => Ok((Some(self.b.ins().iconst(types::I8, 0)), NT::Bool)),
                 NT::Map(kt, _) => {
                     let kt = (**kt).clone();
                     let k = self.coerce(Some(a), &lt, &kt, e)?.unwrap_or(a);
@@ -2840,8 +3073,7 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                     Ok((Some(self.b.ins().icmp_imm(IntCC::SignedGreaterThanOrEqual, i, 0)), NT::Bool))
                 }
                 NT::List(item) => {
-                    let item = (**item).clone();
-                    let a = self.coerce(Some(a), &lt, &item, e)?.unwrap_or(a);
+                    let (b, a, item) = self.fit_item(b, item, a, &lt, e)?;
                     let bits = self.to_bits(a, &item);
                     let d = self.dc(&item);
                     Ok((Some(self.rt1("jabr_list_contains", &[b, bits, d])), NT::Bool))
@@ -2931,6 +3163,18 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
     }
 
     fn gen_assign(&mut self, e: &Expr, target: &Expr, op: &str, value: &Expr) -> R<(Option<Value>, NT)> {
+        let r = self.gen_assign_to(e, target, op, value)?;
+        let mut root = target;
+        while let E::Index(o, _) | E::Attr(o, _) = &root.k {
+            root = o;
+        }
+        if let E::Name(n) = &root.k {
+            self.store_global(n);
+        }
+        Ok(r)
+    }
+
+    fn gen_assign_to(&mut self, e: &Expr, target: &Expr, op: &str, value: &Expr) -> R<(Option<Value>, NT)> {
         match &target.k {
             E::Name(n) => {
                 let Some((var, t, _)) = self.lookup(n) else {
@@ -2942,7 +3186,9 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                     for x in new {
                         it = join(&it, &self.ty_of(x, &mut vec![])?);
                     }
-                    if it == **item || **item == NT::Never {
+                    // (`xs + [f()]` uses xs as it was before f changed it)
+                    let changed = op == "=" && self.shared_var(n).is_some() && self.cx.assigned.contains(&(self.cx.mid, n.clone())) && !new.iter().all(crate::lower::quiet);
+                    if !changed && (it == **item || **item == NT::Never) {
                         let mut vals = vec![];
                         for x in new {
                             let v = self.gen_val(x, &it)?;
@@ -2968,8 +3214,8 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                     }
                     v
                 } else {
-                    let cur = self.b.use_var(var);
                     let (rv, vt) = self.gen_any(value)?;
+                    let cur = self.b.use_var(var);
                     let (res, rt) = self.arith(&op[..1], cur, &t, rv, &vt, e)?;
                     if t.is_list() && rt != t {
                         self.set_type(n, rt.clone());
@@ -2993,38 +3239,33 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                 let item = *item;
                 if let Some((len, data, _)) = self.hoisted.get(n).cloned() {
                     // already unshared, with length and items read before the loop
+                    let new = self.assigned_value(value, &item, op)?;
                     let i = self.gen_val(idx, &NT::Int)?;
                     let v = if op == "=" {
-                        let v = self.gen_val(value, &item)?;
-                        self.share(value, v, &item);
-                        v
+                        new.0
                     } else {
                         let msg = self.index_msg(target);
                         let j = self.check_index(i, len, msg);
                         let cur = self.load_at(data, j, &item);
-                        let (rv, vt) = self.gen_any(value)?;
-                        let (res, rt) = self.arith(&op[..1], cur, &item, rv, &vt, e)?;
-                        self.coerce(Some(res), &rt, &item, e)?.unwrap()
+                        self.updated(cur, new, &item, op, e)?
                     };
                     let msg = self.cx.msg(target.line, target.col, "E0708", "index \u{1} is out of range (length \u{1})".into(), None);
                     let j = self.check_index(i, len, msg);
                     self.store_at(data, j, v, &item);
                     return Ok((None, NT::None));
                 }
-                self.own_list(var);
-                let list = self.b.use_var(var);
+                let new = self.assigned_value(value, &item, op)?;
                 let i = self.gen_val(idx, &NT::Int)?;
                 let v = if op == "=" {
-                    let v = self.gen_val(value, &item)?;
-                    self.share(value, v, &item);
-                    v
+                    new.0
                 } else {
                     let msg = self.index_msg(target);
+                    let list = self.b.use_var(var);
                     let cur = self.list_get(list, i, &item, msg);
-                    let (rv, vt) = self.gen_any(value)?;
-                    let (res, rt) = self.arith(&op[..1], cur, &item, rv, &vt, e)?;
-                    self.coerce(Some(res), &rt, &item, e)?.unwrap()
+                    self.updated(cur, new, &item, op, e)?
                 };
+                self.own_list(var);
+                let list = self.b.use_var(var);
                 let len = self.list_len(list);
                 let j = self.norm_index(i, len);
                 let bad = self.b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, j, len);
@@ -3055,16 +3296,14 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                     return self.unsupported(target.line, target.col, "this field");
                 };
                 let (_, ft, refines) = fields[i].clone();
+                let new = self.assigned_value(value, &ft, op)?;
                 let cur = self.b.use_var(var);
                 let v = if op == "=" {
-                    self.gen_val(value, &ft)?
+                    new.0
                 } else {
                     let old = self.obj_get(cur, i, &ft);
-                    let (rv, vt) = self.gen_any(value)?;
-                    let (res, rt) = self.arith(&op[..1], old, &ft, rv, &vt, e)?;
-                    self.coerce(Some(res), &rt, &ft, e)?.unwrap()
+                    self.updated(old, new, &ft, op, e)?
                 };
-                self.share(value, v, &ft);
                 self.check_refines(&refines, v, &ft, &format!("field '{}'", f), e.line, e.col)?;
                 let copy = self.rt1("jabr_obj_copy", &[cur]); // records are values
                 self.obj_set(copy, i, v, &ft);
@@ -3101,6 +3340,9 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
             NT::Str => (self.rt1("jabr_str_chars", &[v]), NT::Str),
             _ => return self.unsupported(iter.line, iter.col, "looping over this value"),
         };
+        if item == NT::Never {
+            return Ok((None, NT::None)); // `for x in []`
+        }
         let poll = self.may_allocate(body);
         // the loop variable may shadow a list name: don't hoist that one
         let hoisted = if pat_binds(pat).iter().any(|n| self.lookup(n).is_some()) { vec![] } else { self.hoist_lists(&[body]) };
@@ -3179,7 +3421,7 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
         self.b.ins().brif(inside, some, &[], merge, &[BlockArg::Value(zero)]);
         self.b.switch_to_block(some);
         let v = self.load_item(list, i, item);
-        let bx = self.boxed(0, v, item);
+        let bx = self.some(v, item);
         self.b.ins().jump(merge, &[BlockArg::Value(bx)]);
         self.b.switch_to_block(merge);
         self.b.block_params(merge)[0]
@@ -3327,10 +3569,7 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
             return Ok(());
         }
         {
-            self.scopes.push(HashMap::new());
-            self.bind("it", v, t.clone(), false);
-            let ok = self.gen_val(&r.expr, &NT::Bool)?;
-            self.scopes.pop();
+            let ok = self.elsewhere(r.module, vec![("it".into(), v, t.clone())], &r.expr, |g| g.gen_val(&r.expr, &NT::Bool))?;
             let bad = self.b.ins().bxor_imm(ok, 1);
             let msg = self.cx.msg(
                 line,
@@ -3367,13 +3606,10 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
             let what = format!("argument '{}' of {}", info.names[i], info.def.name);
             self.check_refines(&info.refines[i].clone(), args[i], &info.params[i], &what, e.line, e.col)?;
         }
-        if !info.def.requires.is_empty() {
-            self.scopes.push(HashMap::new());
-            for i in 0..n {
-                self.bind(&info.names[i], args[i], info.params[i].clone(), false);
-            }
+        {
             for (expr, text) in &info.def.requires {
-                let ok = self.gen_val(expr, &NT::Bool)?;
+                let names = (0..n).map(|i| (info.names[i].clone(), args[i], info.params[i].clone())).collect();
+                let ok = self.elsewhere(info.module, names, expr, |g| g.gen_val(expr, &NT::Bool))?;
                 let bad = self.b.ins().bxor_imm(ok, 1);
                 let msg = self.cx.msg(
                     e.line,
@@ -3387,13 +3623,13 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                 let vals = (0..n).map(|i| (info.names[i].clone(), args[i], info.params[i].clone())).collect();
                 self.fail_if_values(bad, msg, vals);
             }
-            self.scopes.pop();
         }
         self.enter(&info.def.name, e.line, e.col);
         let f = self.fref(info.id);
         let call = self.b.ins().call(f, &args);
         let v = self.b.inst_results(call).first().copied();
         self.leave();
+        self.reload_globals();
         Ok((v, info.ret.clone()))
     }
 
@@ -3439,7 +3675,7 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                     (Some(self.boxed(1, v, &t)), NT::Res(Box::new(NT::Never), Box::new(t)))
                 });
             }
-            ("read_line", 0) => return Ok((Some(self.rt1("jabr_read_line", &[])), NT::Opt(Box::new(NT::Str)))),
+            ("read_line", 0) => return Ok((Some(self.rt1("jabr_read_line", &[])), NT::opt(NT::Str))),
             ("zip", 2) | ("enumerate", 1) => {
                 let mut lists = vec![];
                 for x in srcs {
@@ -3576,7 +3812,7 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                     let len = self.list_len(l);
                     self.b.ins().iadd_imm(len, -1)
                 };
-                return Ok((Some(self.opt_item(l, i, &item)), NT::Opt(item)));
+                return Ok((Some(self.opt_item(l, i, &item)), NT::opt(*item)));
             }
             ("get", 2) if matches!(self.arg_type(&srcs[0]), Ok(NT::Map(..))) => {
                 let mut it = srcs.into_iter();
@@ -3597,10 +3833,10 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                 self.b.switch_to_block(some);
                 let bits = self.rt1("jabr_map_val", &[m, i]);
                 let v = self.from_bits(bits, &vt);
-                let bx = self.boxed(0, v, &vt);
+                let bx = self.some(v, &vt);
                 self.b.ins().jump(merge, &[BlockArg::Value(bx)]);
                 self.b.switch_to_block(merge);
-                return Ok((Some(self.b.block_params(merge)[0]), NT::Opt(vt)));
+                return Ok((Some(self.b.block_params(merge)[0]), NT::opt(*vt)));
             }
             ("keys" | "values" | "items" | "len" | "is_empty" | "contains" | "put" | "remove", _)
                 if matches!(srcs.first().map(|x| self.arg_type(x)), Some(Ok(NT::Map(..)))) =>
@@ -3659,7 +3895,7 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                 let i = self.arg_val(it.next().unwrap(), &NT::Int, e)?;
                 return match ct {
                     NT::Map(..) => unreachable!("get on maps is handled above"),
-                    NT::List(item) => Ok((Some(self.opt_item(c, i, &item)), NT::Opt(item))),
+                    NT::List(item) => Ok((Some(self.opt_item(c, i, &item)), NT::opt(*item))),
                     NT::Str => {
                         let len = self.rt1("jabr_str_len", &[c]);
                         let i = self.norm_index(i, len);
@@ -3675,7 +3911,7 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                         let bx = self.boxed(0, ch, &NT::Str);
                         self.b.ins().jump(merge, &[BlockArg::Value(bx)]);
                         self.b.switch_to_block(merge);
-                        Ok((Some(self.b.block_params(merge)[0]), NT::Opt(Box::new(NT::Str))))
+                        Ok((Some(self.b.block_params(merge)[0]), NT::opt(NT::Str)))
                     }
                     _ => self.unsupported(e.line, e.col, "get on this value"),
                 };
@@ -3697,13 +3933,14 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                 if !has_value(&t) {
                     return self.unsupported(e.line, e.col, "unwrap_or with none");
                 }
+                // (both arguments are evaluated, as in any call)
+                let d = self.arg_val(d_src, &t, e)?;
                 let use_default = self.b.create_block();
                 let use_value = self.b.create_block();
                 let merge = self.b.create_block();
                 self.b.append_block_param(merge, clif(&t));
                 self.b.ins().brif(missing, use_default, &[], use_value, &[]);
                 self.b.switch_to_block(use_default);
-                let d = self.arg_val(d_src, &t, e)?;
                 self.b.ins().jump(merge, &[BlockArg::Value(d)]);
                 self.b.switch_to_block(use_value);
                 let v = self.obj_get(x, 0, &inner);
@@ -3930,11 +4167,10 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
             }
             ("contains", 2, NT::List(item)) if **item == NT::Never => (self.b.ins().iconst(types::I8, 0), NT::Bool),
             ("contains", 2, NT::List(item)) => {
-                let item = (**item).clone();
-                let x = self.coerce(Some(vals[1]), &ts[1], &item, e)?.unwrap();
+                let (list, x, item) = self.fit_item(vals[0], item, vals[1], &ts[1], e)?;
                 let bits = self.to_bits(x, &item);
                 let d = self.dc(&item);
-                (self.rt1("jabr_list_contains", &[vals[0], bits, d]), NT::Bool)
+                (self.rt1("jabr_list_contains", &[list, bits, d]), NT::Bool)
             }
             ("reverse", 1, NT::List(_)) => (self.rt1("jabr_list_reverse", &[vals[0]]), t0.clone()),
             ("sort" | "sort_desc", 1, NT::List(item)) => {
@@ -4012,29 +4248,45 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
         self.rt("jabr_print_str", &[p, n]);
     }
 
+    /// All the arguments are evaluated before anything is printed: they may print too, or fail.
     fn gen_print(&mut self, srcs: Vec<Src>, _e: &Expr) -> R<(Option<Value>, NT)> {
-        for (i, s) in srcs.into_iter().enumerate() {
+        enum Piece<'t> {
+            Text(&'t str),
+            Val(Option<Value>, NT),
+            Sep,
+        }
+        let mut pieces = vec![];
+        for (i, s) in srcs.iter().enumerate() {
             if i > 0 {
-                self.rt("jabr_print_sep", &[]);
+                pieces.push(Piece::Sep);
             }
             match s {
-                Src::E(Expr { k: E::Lit(Lit::Str(text)), .. }) => self.print_text(text),
+                Src::E(Expr { k: E::Lit(Lit::Str(text)), .. }) => pieces.push(Piece::Text(text)),
                 Src::E(Expr { k: E::Str(parts), .. }) => {
                     for part in parts {
-                        match part {
-                            StrPart::Text(t) => self.print_text(t),
+                        pieces.push(match part {
+                            StrPart::Text(t) => Piece::Text(t),
                             StrPart::Code(x) => {
                                 let (v, t) = self.gen(x, None)?;
-                                self.print_value(v, &t);
+                                Piece::Val(v, t)
                             }
-                        }
+                        });
                     }
                 }
                 Src::E(x) => {
                     let (v, t) = self.gen(x, None)?;
-                    self.print_value(v, &t);
+                    pieces.push(Piece::Val(v, t));
                 }
-                Src::V(v, t) => self.print_value(Some(v), &t),
+                Src::V(v, t) => pieces.push(Piece::Val(Some(*v), t.clone())),
+            }
+        }
+        for p in pieces {
+            match p {
+                Piece::Text(t) => self.print_text(t),
+                Piece::Val(v, t) => self.print_value(v, &t),
+                Piece::Sep => {
+                    self.rt("jabr_print_sep", &[]);
+                }
             }
         }
         self.rt("jabr_print_end", &[]);
@@ -4134,6 +4386,17 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
 
     /// The `ensures` checks on a function's result.
     fn check_return(&mut self, info: &Rc<FnInfo>, v: Value, t: &NT) -> R<()> {
+        // a `return` can be deep in the body, where other variables hide the parameters
+        let inner = self.scopes.split_off(1);
+        let hoisted = std::mem::take(&mut self.hoisted);
+        let r = self.check_ensures(info, v, t);
+        self.scopes.truncate(1);
+        self.scopes.extend(inner);
+        self.hoisted = hoisted;
+        r
+    }
+
+    fn check_ensures(&mut self, info: &Rc<FnInfo>, v: Value, t: &NT) -> R<()> {
         {
             {
                 if !info.def.ensures.is_empty() {
@@ -4259,9 +4522,11 @@ pub struct PropSpec {
 
 /// Compiled property-test entry points: a wrapper per target, `wrapper(args)` where args is a
 /// tuple of the arguments (it checks refinements and `requires`, then calls the function), and a
-/// checker per alias, `valid(bits) -> 0 or 1`.
+/// checker per alias, `valid(bits) -> 0 or 1`. `setup` sets the top-level variables functions
+/// use, if they use any.
 pub struct PropNative {
     _module: JITModule,
+    pub setup: Option<extern "C" fn(i64)>,
     pub wrappers: Vec<extern "C" fn(i64)>,
     pub validators: Vec<extern "C" fn(i64) -> i8>,
 }
@@ -4283,7 +4548,8 @@ pub fn compile_props(p: &Program, mid: usize, spec: &PropSpec) -> Result<PropNat
     let fns: Vec<*const u8> = g.extra.iter().map(|id| module.get_finalized_function(*id)).collect();
     let wrappers = fns[..n].iter().map(|f| unsafe { std::mem::transmute::<*const u8, extern "C" fn(i64)>(*f) }).collect();
     let validators = fns[n..].iter().map(|f| unsafe { std::mem::transmute::<*const u8, extern "C" fn(i64) -> i8>(*f) }).collect();
-    Ok(PropNative { _module: module, wrappers, validators })
+    let setup = g.shares.then(|| unsafe { std::mem::transmute::<*const u8, extern "C" fn(i64)>(module.get_finalized_function(g.main)) });
+    Ok(PropNative { _module: module, setup, wrappers, validators })
 }
 
 /// Can these property-test targets be compiled natively? (Compiles and throws the code away.)
@@ -4362,6 +4628,8 @@ struct Generated<M: Module> {
     descs: Vec<rt::ObjDesc>,
     /// property-test wrappers, then validators (see PropSpec)
     extra: Vec<FuncId>,
+    /// whether functions use top-level variables
+    shares: bool,
 }
 
 /// How a test's last line is checked: `a == b` (showing both values when they differ), or a
@@ -4392,6 +4660,7 @@ fn generate_with<M: Module>(p: &Program, mid: usize, mut module: M, test: Option
     }
     let depth = module.declare_data("jabr_call_top", Linkage::Import, true, false).expect("declare call top");
     let call_names = module.declare_data("jabr_call_names", Linkage::Import, true, false).expect("declare call names");
+    let globals_data = module.declare_data("jabr_globals", Linkage::Local, true, false).expect("declare globals");
     let site = module.declare_data("jabr_site", Linkage::Import, true, false).expect("declare site");
     let gc_flag = module.declare_data("jabr_gc_flag", Linkage::Import, true, false).expect("declare gc flag");
 
@@ -4403,6 +4672,9 @@ fn generate_with<M: Module>(p: &Program, mid: usize, mut module: M, test: Option
         rt: rt_ids,
         depth,
         gc_flag,
+        globals: HashMap::new(),
+        assigned: HashSet::new(),
+        globals_data,
         site,
         call_names,
         strings: HashMap::new(),
@@ -4482,7 +4754,19 @@ fn generate_with<M: Module>(p: &Program, mid: usize, mut module: M, test: Option
     if test.is_none() && props.is_none() && matches!(m.env.get("main"), Some(Val::UserFn(d, id)) if *id == mid && d.params.is_empty()) {
         queue.push((mid, "main".into()));
     }
-    let defs: HashMap<(usize, String), Rc<FnDef>> = crate::lower::reachable(p, queue).into_iter().collect();
+    queue.extend(crate::lower::rule_uses(p));
+    let defs = crate::lower::reachable(p, queue);
+    let mut all_stmts = stmts.clone();
+    if let Some(TestCheck::Eq(e) | TestCheck::True(e)) = &check {
+        all_stmts.push((mid, vec![e.clone()]));
+    }
+    let globals = crate::lower::shared_globals(p, &all_stmts, &defs);
+    cx.assigned = crate::lower::assigned_globals(&globals, &all_stmts, &defs);
+    cx.globals = globals.iter().enumerate().map(|(i, (k, mutable))| (k.clone(), (i, None, *mutable))).collect();
+    let mut dd = DataDescription::new();
+    dd.define_zeroinit(8 * globals.len().max(1));
+    cx.module.define_data(cx.globals_data, &dd).expect("define globals");
+    let defs: HashMap<(usize, String), Rc<FnDef>> = defs.into_iter().collect();
     let mut reachable: Vec<(usize, String)> = defs.keys().cloned().collect();
     reachable.sort();
 
@@ -4555,64 +4839,9 @@ fn generate_with<M: Module>(p: &Program, mid: usize, mut module: M, test: Option
 
     let mut ctx = cx.module.make_context();
     let mut fctx = FunctionBuilderContext::new();
-    for key in &reachable {
-        let name = &key.1;
-        let info = cx.fns[key].clone();
-        cx.mid = info.module;
-        ctx.func.signature = signature(&cx.module, &info.params, &info.ret);
-        let body_ok = {
-            let mut b = FunctionBuilder::new(&mut ctx.func, &mut fctx);
-            let entry = b.create_block();
-            b.append_block_params_for_function_params(entry);
-            b.switch_to_block(entry);
-            let params: Vec<Value> = b.block_params(entry).to_vec();
-            let mut g = Gen {
-                cx: &mut cx,
-                b,
-                scopes: vec![HashMap::new()],
-                info: Some(info.clone()),
-                frefs: HashMap::new(),
-                toplevel_names: toplevel_names(info.module),
-                hoisted: HashMap::new(),
-                root: Rc::new(vec![info.def.body.clone()]),
-            };
-            for (i, v) in params.into_iter().enumerate() {
-                g.bind(&info.names[i], v, info.params[i].clone(), false);
-            }
-            let res = if has_value(&info.ret) {
-                g.gen_as(&info.def.body, &info.ret).and_then(|v| {
-                    if let Some(v) = v {
-                        g.share(&info.def.body, v, &info.ret);
-                    }
-                    g.emit_return(v)
-                })
-            } else {
-                g.gen(&info.def.body, None).and_then(|_| g.emit_return(None))
-            };
-            // the block after the final return is unreachable but still needs an ending
-            if has_value(&info.ret) {
-                let d = g.dummy(&info.ret);
-                g.b.ins().return_(&[d]);
-            } else {
-                g.b.ins().return_(&[]);
-            }
-            g.b.seal_all_blocks();
-            g.b.finalize();
-            res.is_ok()
-        };
-        if std::env::var("JABR_DUMP_IR").map_or(false, |v| v == *name) {
-            eprintln!("{}", ctx.func.display()); // debugging: JABR_DUMP_IR=fn_name
-        }
-        if body_ok {
-            if let Err(e) = cx.module.define_function(info.id, &mut ctx) {
-                cx.errors.push(JabrError::new(format!("internal code generation error in fn {}: {:?}", name, e), info.def.line, info.def.col, "E0802"));
-            }
-        }
-        cx.module.clear_context(&mut ctx);
-    }
-
     cx.mid = mid;
     // The top-level statements become one function, which then calls main() if it exists.
+    // It's compiled first: it finds the types of the variables functions share.
     let main_sig = cx.module.make_signature();
     let main_id = cx.module.declare_function("jabr_toplevel", Linkage::Local, &main_sig).expect("declare toplevel");
     ctx.func.signature = main_sig;
@@ -4620,9 +4849,16 @@ fn generate_with<M: Module>(p: &Program, mid: usize, mut module: M, test: Option
         let mut b = FunctionBuilder::new(&mut ctx.func, &mut fctx);
         let entry = b.create_block();
         b.switch_to_block(entry);
-        let mut g = Gen { cx: &mut cx, b, scopes: vec![HashMap::new()], info: None, frefs: HashMap::new(), toplevel_names: HashSet::new(), hoisted: HashMap::new(), root: Rc::new(vec![]) };
+        let mut g = Gen { cx: &mut cx, b, scopes: vec![HashMap::new()], info: None, frefs: HashMap::new(), toplevel_names: HashSet::new(), hoisted: HashMap::new(), globals: HashMap::new(), top: false, root: Rc::new(vec![]) };
         g.root = Rc::new(stmts.iter().flat_map(|(_, ss)| ss.iter().cloned()).collect());
         let mut ok = true;
+        g.top = true;
+        if !globals.is_empty() {
+            // the collector looks for values there too
+            let at = g.global_addr(0);
+            let n = g.ic(globals.len() as i64);
+            g.rt("jabr_set_globals", &[at, n]);
+        }
         for (id, ss) in &stmts {
             g.cx.mid = *id;
             g.scopes.push(HashMap::new()); // each module's top-level names are its own
@@ -4666,6 +4902,67 @@ fn generate_with<M: Module>(p: &Program, mid: usize, mut module: M, test: Option
     }
     cx.module.clear_context(&mut ctx);
 
+    for key in &reachable {
+        let name = &key.1;
+        let info = cx.fns[key].clone();
+        cx.mid = info.module;
+        ctx.func.signature = signature(&cx.module, &info.params, &info.ret);
+        let body_ok = {
+            let mut b = FunctionBuilder::new(&mut ctx.func, &mut fctx);
+            let entry = b.create_block();
+            b.append_block_params_for_function_params(entry);
+            b.switch_to_block(entry);
+            let params: Vec<Value> = b.block_params(entry).to_vec();
+            let mut g = Gen {
+                cx: &mut cx,
+                b,
+                scopes: vec![HashMap::new()],
+                info: Some(info.clone()),
+                frefs: HashMap::new(),
+                toplevel_names: toplevel_names(info.module),
+                hoisted: HashMap::new(),
+                globals: HashMap::new(),
+                top: false,
+                root: Rc::new(vec![info.def.body.clone()]),
+            };
+            let contracts = info.def.ensures.iter().map(|(e, _)| e);
+            g.bind_globals(std::iter::once(&info.def.body).chain(contracts));
+            for (i, v) in params.into_iter().enumerate() {
+                g.bind(&info.names[i], v, info.params[i].clone(), false);
+            }
+            let res = if has_value(&info.ret) {
+                g.gen_as(&info.def.body, &info.ret).and_then(|v| {
+                    if let Some(v) = v {
+                        g.share(&info.def.body, v, &info.ret);
+                    }
+                    g.emit_return(v)
+                })
+            } else {
+                g.gen(&info.def.body, None).and_then(|_| g.emit_return(None))
+            };
+            // the block after the final return is unreachable but still needs an ending
+            if has_value(&info.ret) {
+                let d = g.dummy(&info.ret);
+                g.b.ins().return_(&[d]);
+            } else {
+                g.b.ins().return_(&[]);
+            }
+            g.b.seal_all_blocks();
+            g.b.finalize();
+            res.is_ok()
+        };
+        if std::env::var("JABR_DUMP_IR").map_or(false, |v| v == *name) {
+            eprintln!("{}", ctx.func.display()); // debugging: JABR_DUMP_IR=fn_name
+        }
+        if body_ok {
+            if let Err(e) = cx.module.define_function(info.id, &mut ctx) {
+                cx.errors.push(JabrError::new(format!("internal code generation error in fn {}: {:?}", name, e), info.def.line, info.def.col, "E0802"));
+            }
+        }
+        cx.module.clear_context(&mut ctx);
+    }
+
+    cx.mid = mid;
     // Property tests: a wrapper per target and a checker per refinement type.
     let mut extra = vec![];
     if let Some(spec) = props {
@@ -4684,7 +4981,7 @@ fn generate_with<M: Module>(p: &Program, mid: usize, mut module: M, test: Option
                 b.append_block_params_for_function_params(entry);
                 b.switch_to_block(entry);
                 let args = b.block_params(entry)[0];
-                let mut g = Gen { cx: &mut cx, b, scopes: vec![HashMap::new()], info: None, frefs: HashMap::new(), toplevel_names: HashSet::new(), hoisted: HashMap::new(), root: Rc::new(vec![]) };
+                let mut g = Gen { cx: &mut cx, b, scopes: vec![HashMap::new()], info: None, frefs: HashMap::new(), toplevel_names: HashSet::new(), hoisted: HashMap::new(), globals: HashMap::new(), top: false, root: Rc::new(vec![]) };
                 let srcs: Vec<Src> = info.params.iter().enumerate().map(|(k, t)| Src::V(g.obj_get(args, k, t), t.clone())).collect();
                 let at = Expr::new(E::Lit(Lit::None), info.def.line, info.def.col);
                 let res = g.call_user(&info, srcs, &[], &at);
@@ -4716,7 +5013,7 @@ fn generate_with<M: Module>(p: &Program, mid: usize, mut module: M, test: Option
                 b.append_block_params_for_function_params(entry);
                 b.switch_to_block(entry);
                 let bits = b.block_params(entry)[0];
-                let mut g = Gen { cx: &mut cx, b, scopes: vec![HashMap::new()], info: None, frefs: HashMap::new(), toplevel_names: HashSet::new(), hoisted: HashMap::new(), root: Rc::new(vec![]) };
+                let mut g = Gen { cx: &mut cx, b, scopes: vec![HashMap::new()], info: None, frefs: HashMap::new(), toplevel_names: HashSet::new(), hoisted: HashMap::new(), globals: HashMap::new(), top: false, root: Rc::new(vec![]) };
                 let mut all = g.b.ins().iconst(types::I8, 1);
                 let mut res = Ok(());
                 if let Some((nt, refines)) = &resolved {
@@ -4769,7 +5066,7 @@ fn generate_with<M: Module>(p: &Program, mid: usize, mut module: M, test: Option
                 Ok(b) => vec![b.clone()],
                 Err(_) => vec![],
             });
-            let mut g = Gen { cx: &mut cx, b, scopes: vec![HashMap::new()], info: None, frefs: HashMap::new(), toplevel_names: HashSet::new(), hoisted: HashMap::new(), root };
+            let mut g = Gen { cx: &mut cx, b, scopes: vec![HashMap::new()], info: None, frefs: HashMap::new(), toplevel_names: HashSet::new(), hoisted: HashMap::new(), globals: HashMap::new(), top: false, root };
             let res = match &pd.body {
                 Err(info) => {
                     // a user function used as a value: call it, with its contract checked and
@@ -4781,6 +5078,7 @@ fn generate_with<M: Module>(p: &Program, mid: usize, mut module: M, test: Option
                     })
                 }
                 Ok(body) => {
+                    g.bind_globals([body]);
                     for (i, (n, t)) in pd.caps.iter().enumerate() {
                         let v = g.obj_get(vals[0], 2 + i, t);
                         g.bind(n, v, t.clone(), false);
@@ -4821,7 +5119,7 @@ fn generate_with<M: Module>(p: &Program, mid: usize, mut module: M, test: Option
         let file = cx.file.clone();
         return Err(with_file(cx.errors, &file));
     }
-    Ok(Generated { module: cx.module, main: main_id, messages: cx.messages, descs: cx.descs, extra })
+    Ok(Generated { module: cx.module, main: main_id, messages: cx.messages, descs: cx.descs, extra, shares: !globals.is_empty() })
 }
 
 impl Native {

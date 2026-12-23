@@ -1,0 +1,2 @@
+# A list of nothing but `none` (native code does not support one yet).
+print(get([none, none], 0) == none, first([none]) == none)

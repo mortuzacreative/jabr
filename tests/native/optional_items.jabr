@@ -1,0 +1,26 @@
+# An optional inside a list or map: getting it gives `T?`, never an optional of an optional.
+let xs = [get(["a"], 9), get(["b"], 0)]
+print(get(xs, 0) != none, get(xs, 1) != none, get(xs, 5) != none)
+print(first(xs) == none, last(xs) == none)
+print(unwrap_or(get(xs, 0), "none"), unwrap_or(get(xs, 1), "none"))
+print(xs | find (x -> x == none))
+let m = {"k": get([1], 3), "j": get([1], 0)}
+print(get(m, "k") == none, get(m, "j") == none, get(m, "z") == none)
+print(get(xs, 1))
+match get(xs, 0)
+  none -> print("nothing")
+  s -> print("got", s)
+
+# both arguments of unwrap_or are evaluated, as in any call
+fn say(s: str) -> str uses io
+  print("say", s)
+  s
+print(unwrap_or(get(["x"], 0), say("a")), unwrap_or(get(["x"], 9), say("b")))
+
+# arguments are evaluated before anything is printed
+print("one", say("two"))
+
+type Small = int where it < 10
+fn pick(m: Small?) -> Small?
+  m
+print(pick(3), pick(none))

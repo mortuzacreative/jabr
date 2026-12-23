@@ -1,0 +1,19 @@
+# Contracts of functions that use top-level variables.
+let step = 3
+let names = ["ada", "bob"]
+
+fn up(n: int) -> int
+  ensures result > n
+  n + step
+
+fn pick(i: int) -> str
+  requires i >= 0
+  ensures len(result) == 3
+  names[i % len(names)]
+
+fn wrong(n: int) -> int
+  ensures result != step * 2
+  n + step
+
+test "steps"
+  up(1) == 4

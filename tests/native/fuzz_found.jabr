@@ -1,0 +1,102 @@
+# Programs that tests/fuzz.py found to behave differently in one of the toolchains.
+type R = {f0: str}
+
+# a function changes a list in place after its value was read
+var z = [0]
+fn change() -> int uses io
+  z = z + [7]
+  z[0] = 5
+  1
+let before = ([z] | reduce [0] ((a, b) -> b))
+change()
+print(before, z)
+z[-1] = change()
+print(z)
+z[0] += change()
+print(z)
+print(z, change(), z)
+
+# print evaluates everything first
+fn shout(x: int) -> bool uses io
+  print("called", x)
+  true
+print("a", {true: 0, shout(1): 1}, "b")
+
+# `[]`, whose items are never known
+print(true in to_map([]))
+let r: R? = (([] | map (a -> R(a))) | find (b -> true))
+print(r)
+fn nothing() -> float
+  ([] | reduce 0.5 ((b, y) -> float(y)))
+print(nothing())
+print(([["a"]] | reduce [] ((a, b) -> [[0]])) | flat)
+print([] | map (x -> [x][0]), [] | count (x -> x == 1), [] | any (x -> x), [] | all (x -> x))
+for x in []
+  print(x)
+
+# an int list and a float item
+print([1.5] in [[]], [1.5] in [[1]], [1.0] in [[1]], 2.0 in [1, 2])
+
+# a zero has the divisor's sign
+print(float(0) % (-3.5), 7.0 % (-3.5), 7.0 % 3.5, -7.5 % 2.0, 7.5 % (-2.0))
+
+# a float halfway between two shortest forms
+print(1e-3 / 3.25 * 4611686018427387904, -1418980313362273.25)
+
+# a map's keys and values are evaluated in the order they're written
+var name = "a"
+fn rename() -> int uses io
+  name = "b"
+  1
+print({(1, name): rename(), (2, name): 2})
+
+# `x += value` where x changed on the way
+var text = "a"
+for i in range(3)
+  if get([get(["a"], 9)], 0) != none
+    text = "no"
+  else
+    text += text
+print(text)
+
+# an index is evaluated once, before the list or map is read
+var counts = {"n": 0}
+fn next() -> int uses io
+  counts["n"] += 1
+  print("next")
+  counts["n"]
+fn grow() -> str
+  counts = put(counts, "grown", 9)
+  "g"
+fn both() -> int
+  counts[grow()] = 3
+  counts[grow()] += 1
+  len(counts)
+var slots = [0, 0, 0, 0]
+slots[next()] += 5
+print(slots)
+counts[grow()] = 1
+print(counts, both(), counts)
+
+# a lambda sees the names that were there when it was made
+let x = 1
+for i in range(2)
+  let f = y -> x + y
+  let x = 10
+  let g = y -> x + y
+  print(f(0), g(0))
+let twice = 5
+if true
+  let twice = n -> twice * n
+  print(twice(3))
+
+# an optional record isn't a record: `.f0` is the function
+type P = {area: int}
+fn area(p: P?) -> str
+  "function"
+print(get([P(3)], 0).area, P(3).area, get([P(3)], 0).area())
+
+# items never known, in a tuple; `reduce` where a float is expected
+type Q = {f0: [float], f1: int}
+print(([] | zip [0]) | map ((a, b) -> Q([a], 0)))
+print(float([1] | reduce 0 ((a, b) -> int(str(a)))))

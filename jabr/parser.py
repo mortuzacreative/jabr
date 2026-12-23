@@ -571,7 +571,7 @@ class Parser:
 
     def parse_add(self):
         e = self.parse_mul()
-        while self.at_op("+") or self.at_op("-"):
+        while (self.at_op("+") or self.at_op("-")) and not self.after_block():
             tok = self.advance()
             e = Binary(tok.value, e, self.parse_mul(), tok.line, tok.col)
         return e
@@ -597,9 +597,17 @@ class Parser:
     def parse_postfix(self):
         return self.postfix_loop(self.parse_primary())
 
+    def after_block(self):
+        """Did a block just end? Then a line that starts with `(`, `[` or `-` is a new one, and
+        doesn't go on with the `if` or `match` before it."""
+        p = self.prev()
+        return p is not None and p.kind == "DEDENT"
+
     def postfix_loop(self, e, tight=False):
         while True:
             tok = self.peek()
+            if self.after_block():
+                return e
             if tight and (self.at_op("(") or self.at_op("[")) and tok.pos != self.prev().end:
                 return e
             if self.at_op("("):

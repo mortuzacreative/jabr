@@ -727,6 +727,11 @@ export async function runModule(bytes, out, err, { stress = false } = {}) {
       if (r < I64_MIN || r > I64_MAX) return failWith(msg, []);
       return r;
     },
+    fmod: (a, b) => {
+      const r = a % b;
+      if (r === 0) return b < 0 ? -0 : 0;
+      return r < 0 !== b < 0 ? r + b : r;
+    },
     pow_float: (a, b) => Math.pow(a, b),
     // seconds since 1970, as a float (as the native runtime)
     now: () => (performance.timeOrigin + performance.now()) / 1000,

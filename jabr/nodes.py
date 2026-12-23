@@ -62,6 +62,7 @@ class Lambda(Node):
     body: Any
     line: int = 0
     col: int = 0
+    later: Any = ()  # names it uses that are declared after it: it sees the outer ones
 
 
 @node
@@ -79,6 +80,7 @@ class Attr(Node):
     name: Any  # str field name, or int tuple index
     line: int = 0
     col: int = 0
+    as_fn: bool = False  # `x.f` is f(x): set by the type checker, even if x is a record with a field f in an optional
 
 
 @node
