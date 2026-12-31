@@ -24,12 +24,12 @@
 <h2 id="in-the-browser"><a class="hash" href="#in-the-browser" aria-label="Link to this section">#</a>In the browser</h2>
 <p>The <a href="playground/index.html">playground</a> checks, formats and runs programs in the page. Nothing is sent anywhere. It has the whole language except files, JSON, the network, keyboard input, arguments and environment variables.</p>
 <h2 id="windows"><a class="hash" href="#windows" aria-label="Link to this section">#</a>Windows</h2>
-<ol><li>Download <a href="https://github.com/mortuzacreative/jabr/releases/download/v0.1.0/jabr-0.1.0-windows-x64.zip">jabr-0.1.0-windows-x64.zip</a> (9 MB, for 64-bit Windows).</li><li>Unpack it where you want to keep it, such as <code>C:\jabr</code>.</li><li>Open a terminal in the unpacked folder, and try it:</li></ol>
+<ol><li>Download <a href="https://github.com/mortuzacreative/jabr/releases/download/v0.1.1/jabr-0.1.1-windows-x64.zip">jabr-0.1.1-windows-x64.zip</a> (9 MB, for 64-bit Windows).</li><li>Unpack it where you want to keep it, such as <code>C:\jabr</code>.</li><li>Open a terminal in the unpacked folder, and try it:</li></ol>
 <div class="ex cmd"><pre><code>.\jabr run examples\hello.jabr</code></pre></div>
 <p>To write just <code>jabr</code> in any folder, add this one to your <code>PATH</code>. Run this in the same place, then open a new terminal:</p>
 <div class="ex cmd"><pre><code>[Environment]::SetEnvironmentVariable("Path", [Environment]::GetEnvironmentVariable("Path", "User") + ";$PWD", "User")</code></pre></div>
 <p>The program isn't code-signed yet, so Windows may warn that it doesn't know the publisher. To check that your download is complete and unchanged, compare the result of this with the <code>.sha256</code> file on the <a href="https://github.com/mortuzacreative/jabr/releases">release page</a>:</p>
-<div class="ex cmd"><pre><code>Get-FileHash jabr-0.1.0-windows-x64.zip</code></pre></div>
+<div class="ex cmd"><pre><code>Get-FileHash jabr-0.1.1-windows-x64.zip</code></pre></div>
 <p>You need nothing else, except for these:</p>
 <div class="tw"><table class="two"><thead><tr><th>For</th><th>Install</th></tr></thead><tbody><tr><td data-l="For"><code>jabr prove</code></td><td data-l="Install">Z3: <code>python -m pip install z3-solver</code></td></tr><tr><td data-l="For"><code>jabr add</code>, <code>deps</code>, <code>search</code></td><td data-l="Install"><a href="https://git-scm.com">git</a></td></tr><tr><td data-l="For">Running WebAssembly outside a browser</td><td data-l="Install"><a href="https://nodejs.org">Node.js</a></td></tr><tr><td data-l="For"><a href="building.html#windows-executables">Small executables</a></td><td data-l="Install"><a href="https://rustup.rs">Rust</a> with its GNU toolchain</td></tr></tbody></table></div>
 <h2 id="which-toolchain"><a class="hash" href="#which-toolchain" aria-label="Link to this section">#</a>Which toolchain?</h2>
