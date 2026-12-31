@@ -9,9 +9,9 @@ so any editor with LSP support can use it. It gives you:
   name to the one suggested ("did you mean 'email'?"), add the arms a `match` is missing (or a
   `_ ->` arm), change a `let` that's assigned to into `var`, and add the `uses` a function needs.
 - **Formatting:** the editor's "format document" applies `jabr fmt`.
-- **Hover:** the type of a name (`xs: [int]`, `greet: (User) -> str`).
-- **Go to definition:** for variables, parameters, functions, types and constructors, also in
-  other modules.
+- **Hover:** the type of a name (`xs: [int]`, `greet: (User) -> str`), also after a dot.
+- **Go to definition:** for variables, parameters, functions, types, constructors and fields, also
+  in other modules.
 - **Find references:** every use of a variable, parameter, function, type, constructor or field,
   in all the project's files, unsaved changes included. The ones in the file are highlighted.
 - **Rename:** changes all of those at once: dot calls, patterns, imports, named arguments and
@@ -58,9 +58,9 @@ auto-format = true
 
 ## VS Code
 
-Install the extension in [vscode/](vscode/README.md): download the
-[.vsix](https://github.com/mortuzacreative/jabr/releases/download/v0.1.0/jabr-vscode-0.1.0-win32-x64.vsix)
-and choose **Install from VSIX...** in the Extensions view's `...` menu. It brings its own `jabr`.
+Install [Jabr from the VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=mortuzacreative.jabr)
+(`code --install-extension mortuzacreative.jabr`). It brings its own `jabr`. Its source is in
+[vscode/](vscode/README.md).
 
 `python tools/vscode.py` makes the `.vsix` from the release that `tools/release.py` made. With
 `--test` it's then installed in VS Code, in a temporary profile, and tested there
@@ -69,4 +69,4 @@ and choose **Install from VSIX...** in the Extensions view's `...` menu. It brin
 ## What it doesn't do yet
 
 There's no signature help; the server answers that request with a "not supported" error, which
-editors ignore. Hover shows a field access (`u.name`) only for the name before the dot.
+editors ignore.
