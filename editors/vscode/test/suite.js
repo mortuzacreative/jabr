@@ -6,7 +6,8 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 
-const root = vscode.workspace.workspaceFolders[0].uri.fsPath;
+const root = process.env.JABR_TEST_ROOT;
+const noFolder = !vscode.workspace.workspaceFolders; // the second run: files opened by themselves
 const file = (name, text) => {
   const p = path.join(root, name);
   if (text !== undefined) fs.mkdirSync(path.dirname(p), { recursive: true }), fs.writeFileSync(p, text);
@@ -191,10 +192,39 @@ const tests = {
   },
 };
 
+const testsWithoutFolder = {
+  async "run, test and build a file without an open folder"() {
+    const ended = [];
+    const sub = vscode.tasks.onDidEndTaskProcess((e) => ended.push([e.execution.task.name, e.exitCode]));
+    const wait = async (name, code) => {
+      const e = await until(name, () => ended.find((x) => x[0] === name), 30_000);
+      assert.equal(e[1], code, name);
+      // VS Code may refuse to start it, say so, and end the task with another code or twice
+      await sleep(500);
+      assert.equal(ended.filter((x) => x[0] === name).length, 1, name);
+    };
+    // characters that mean something to cmd.exe
+    const dir = "a b & c %PATH% ^d !x! (e)";
+    file(`${dir}/data.txt`, "beside it");
+    await show(file(`${dir}/o k!.jabr`, 'print(read_file("data.txt"))\n\ntest "one"\n  1 == 1\n'));
+    await run("jabr.run");
+    await wait("run o k!.jabr", 0); // (it found data.txt)
+    await run("jabr.test");
+    await wait("test o k!.jabr", 0);
+    await run("jabr.build");
+    await wait("build o k!.jabr", 0);
+    assert.ok(fs.existsSync(path.join(root, dir, "o k!.exe")));
+    await show(file(`${dir}/fails.jabr`, 'test "one"\n  1 == 2\n'));
+    await run("jabr.test");
+    await wait("test fails.jabr", 1);
+    sub.dispose();
+  },
+};
+
 exports.run = async () => {
   let failed = 0;
   const lines = [];
-  for (const [name, f] of Object.entries(tests)) {
+  for (const [name, f] of Object.entries(noFolder ? testsWithoutFolder : tests)) {
     try {
       await f();
       lines.push(`  ok ${name}`);

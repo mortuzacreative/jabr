@@ -111,19 +111,28 @@ def test(vsix, p, jabr=None):
         project = os.path.join(tmp, "project")
         shutil.copytree(os.path.join(ROOT, "examples"), os.path.join(project, "examples"))
         log = os.path.join(tmp, "result.txt")
-        settings = os.path.join(tmp, "user", "User", "settings.json")
-        os.makedirs(os.path.dirname(settings), exist_ok=True)
-        with open(settings, "w") as f:
-            json.dump({"telemetry.telemetryLevel": "off", "update.mode": "none", "extensions.autoUpdate": False, "extensions.autoCheckUpdates": False,
+        settings = ({"telemetry.telemetryLevel": "off", "update.mode": "none", "extensions.autoUpdate": False, "extensions.autoCheckUpdates": False,
                        "workbench.enableExperiments": False, "workbench.startupEditor": "none", "chat.disableAIFeatures": True}
-                      | ({"jabr.path": os.path.abspath(jabr)} if jabr else {}), f)
+                    | ({"jabr.path": os.path.abspath(jabr)} if jabr else {}))
         tests = os.path.join(SRC, "test")
-        r = subprocess.run([app, project, *common, f"--extensionDevelopmentPath={tests}", f"--extensionTestsPath={os.path.join(tests, 'suite.js')}",
-                            "--disable-workspace-trust", "--skip-welcome", "--skip-release-notes", "--disable-gpu"],
-                           env=env | {"JABR_TEST_LOG": log, "JABR_TEST_ID": f"{p['publisher']}.{p['name']}"}, capture_output=True, text=True, timeout=150)
-        with open(log, encoding="utf-8") as f:
-            print(f.read())
-        return r.returncode
+        failed = 0
+        for user, folder in (("user", [project]), ("user2", [])):  # with the folder open, and without one
+            os.makedirs(os.path.join(tmp, user, "User"), exist_ok=True)
+            with open(os.path.join(tmp, user, "User", "settings.json"), "w") as f:
+                json.dump(settings, f)
+            if os.path.exists(log):
+                os.remove(log)
+            r = subprocess.run([app, *folder, "--user-data-dir", os.path.join(tmp, user), "--extensions-dir", exts,
+                                f"--extensionDevelopmentPath={tests}", f"--extensionTestsPath={os.path.join(tests, 'suite.js')}",
+                                "--disable-workspace-trust", "--skip-welcome", "--skip-release-notes", "--disable-gpu"],
+                               env=env | {"JABR_TEST_LOG": log, "JABR_TEST_ID": f"{p['publisher']}.{p['name']}", "JABR_TEST_ROOT": project},
+                               capture_output=True, text=True, timeout=150)
+            if not os.path.exists(log):
+                sys.exit(f"the tests didn't start ({user}, exit {r.returncode}):\n{r.stdout[-3000:]}\n{r.stderr[-3000:]}")
+            with open(log, encoding="utf-8") as f:
+                print(f.read(), end="")
+            failed = failed or r.returncode
+        return failed
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

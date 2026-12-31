@@ -6,6 +6,7 @@
 const vscode = require("vscode");
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 
 const DOCS = "https://mortuzacreative.github.io/jabr/";
@@ -352,8 +353,20 @@ function providers() {
 
 // ---------- commands ----------
 
-/** `jabr VERB FILE` for the open file, in a terminal panel. The arguments go to jabr as they
- * are, without a shell, so any file name works. */
+/** How to start `jabr VERB FILE` in the file's folder, so that a program finds the files beside it. */
+function command(exe, verb, file) {
+  const cwd = path.dirname(file);
+  // The arguments go to jabr as they are, without a shell, so any file name works.
+  if (vscode.workspace.workspaceFolders?.length || process.platform !== "win32") return new vscode.ProcessExecution(exe, [verb, file], { cwd });
+  // Without an open folder, VS Code complains about a terminal that starts anywhere but in the home
+  // folder. So cmd starts there and changes the folder. It gets the names as variables, put in with
+  // !X! after it has read the command, so that & or % in a name mean nothing to it.
+  const env = { JABR_DIR: `"${cwd}"`, JABR_EXE: `"${exe}"`, JABR_FILE: `"${file}"` };
+  const args = ["/d", "/v:on", "/c", "cd", "/d", "!JABR_DIR!", "&&", "!JABR_EXE!", verb, "!JABR_FILE!"];
+  return new vscode.ProcessExecution(process.env.ComSpec || "cmd.exe", args, { cwd: os.homedir(), env });
+}
+
+/** `jabr VERB FILE` for the open file, in a terminal panel. */
 async function runFile(verb, uri) {
   if (!vscode.workspace.isTrusted) return;
   const doc = uri instanceof vscode.Uri ? await vscode.workspace.openTextDocument(uri) : vscode.window.activeTextEditor?.document;
@@ -371,9 +384,10 @@ async function runFile(verb, uri) {
     vscode.workspace.getWorkspaceFolder(doc.uri) ?? vscode.TaskScope.Workspace,
     `${verb} ${path.basename(file)}`,
     "Jabr",
-    new vscode.ProcessExecution(exe, [verb, file], { cwd: path.dirname(file) }),
+    command(exe, verb, file),
   );
   task.presentationOptions = { reveal: vscode.TaskRevealKind.Always, panel: vscode.TaskPanelKind.Dedicated, clear: true, focus: verb === "run" };
+  if (task.execution.process !== exe) task.presentationOptions.echo = false; // (the command for cmd says nothing to people)
   return vscode.tasks.executeTask(task);
 }
 
