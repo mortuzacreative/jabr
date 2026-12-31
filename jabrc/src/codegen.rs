@@ -14,7 +14,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
-use cranelift_codegen::ir::{types, AbiParam, BlockArg, FuncRef, InstBuilder, MemFlags, Signature, TrapCode, Type, Value};
+use cranelift_codegen::ir::{types, AbiParam, BlockArg, FuncRef, InstBuilder, InstructionData, MemFlags, Opcode, Signature, TrapCode, Type, Value, ValueDef};
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_codegen::isa::OwnedTargetIsa;
@@ -3193,6 +3193,11 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                 self.fail_if(of, msg, None);
                 r
             }
+            "%" if self.power_of_two(b).is_some() => {
+                // (also right for a negative `a`: the result is never negative)
+                let k = self.power_of_two(b).unwrap();
+                self.b.ins().band_imm(a, (1i64 << k) - 1)
+            }
             "%" => {
                 let is_zero = self.b.ins().icmp_imm(IntCC::Equal, b, 0);
                 let msg = self.cx.msg(e.line, e.col, "E0707", "modulo by zero".into(), None);
@@ -3213,6 +3218,14 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
             _ => return self.unsupported(e.line, e.col, &format!("`{}` on ints", op)),
         };
         Ok((v, NT::Int))
+    }
+
+    /// k, if the value is the constant 2^k.
+    fn power_of_two(&self, v: Value) -> Option<i64> {
+        let ValueDef::Result(inst, 0) = self.b.func.dfg.value_def(v) else { return None };
+        let InstructionData::UnaryImm { opcode: Opcode::Iconst, imm } = self.b.func.dfg.insts[inst] else { return None };
+        let n: i64 = imm.into();
+        (n > 0 && n & (n - 1) == 0).then(|| n.trailing_zeros() as i64)
     }
 
     fn binary(&mut self, e: &Expr, op: &str, l: &Expr, r: &Expr) -> R<(Option<Value>, NT)> {
@@ -4275,6 +4288,11 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                     _ => self.b.ins().smax(vals[0], vals[1]),
                 };
                 (v, want)
+            }
+            ("div", 2) if !any_float && self.power_of_two(vals[1]).is_some() => {
+                // an arithmetic shift rounds down, like div
+                let k = self.power_of_two(vals[1]).unwrap();
+                (self.b.ins().sshr_imm(vals[0], k), NT::Int)
             }
             ("div", 2) if !any_float => {
                 let is_zero = self.b.ins().icmp_imm(IntCC::Equal, vals[1], 0);

@@ -1,0 +1,71 @@
+# Sorting 5,000,000 whole numbers: a radix sort written in Jabr, against the built-in `sort`.
+# The same test in other languages: sort.js, sort.py, Sort.java, sort.rs. Times in ms.
+
+# One step: order the numbers by their last digit (base 2048), keeping the order of ties, and
+# move that digit to the front: 12|34|56 becomes 56|12|34. `front` is what a first digit is worth.
+# So each step looks at the last digit, and after one step for each digit the numbers are whole again.
+fn by_last_digit(xs: [int], front: int) -> [int]
+  var next = range(2048) | map (_ -> 0)
+  for x in xs
+    next[x % 2048] += 1
+  # from how many numbers have each digit, to where the first of them goes
+  var at = 0
+  for d in range(2048)
+    let n = next[d]
+    next[d] = at
+    at += n
+  var out = range(xs.len())
+  for x in xs
+    let d = x % 2048
+    let to = next[d]
+    out[to] = div(x, 2048) + d * front
+    next[d] = to + 1
+  out
+
+# Smallest first. It never compares two numbers, so the time grows with the length alone:
+# one step for every 11 bits between the smallest and the largest number.
+fn radix_sort(xs: [int]) -> [int]
+  if xs.len() < 2
+    return xs
+  let (low, high) = (min(xs), max(xs))
+  # more than 5 digits apart (2048 ** 5): the built-in sort is as good, and nothing can overflow here
+  let limit = 18014398509481984
+  if low < -limit or high >= limit
+    return xs | sort
+  var steps = 1
+  var front = 1
+  while div(high - low, front) >= 2048
+    front *= 2048
+    steps += 1
+  var out = xs | map (x -> x - low)
+  for _ in range(steps)
+    out = by_last_digit(out, front)
+  out | map (x -> x + low)
+
+test "same as the built-in sort"
+  [[], [1], [3, 1, 2], [5, 5, -7, 0, 5], [18014398509481983, -18014398509481984, 0, 9], [18014398509481984, -1], [9223372036854775807, -9223372036854775807, 1]] | all (xs -> radix_sort(xs) == (xs | sort))
+
+# The same numbers in every language, and a check that depends on their order.
+fn numbers(n: int) -> [int]
+  var out = range(n)
+  var x = 42
+  for i in range(n)
+    x = x * 48271 % 2147483647
+    out[i] = x
+  out
+
+fn check(xs: [int]) -> int
+  var h = 0
+  for x in xs
+    h = (h * 31 + x) % 1000000007
+  h
+
+let xs = numbers(5000000)
+for round_ in range(5)
+  var start = now()
+  let a = radix_sort(xs)
+  let t1 = now() - start
+  start = now()
+  let b = xs | sort
+  let t2 = now() - start
+  print("radix {round(t1 * 1000.0)} {check(a)}  built-in {round(t2 * 1000.0)} {check(b)}")

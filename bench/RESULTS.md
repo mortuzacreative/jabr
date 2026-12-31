@@ -31,6 +31,35 @@ Machine: Windows 11, 16 logical cores. Median of 3 runs, in milliseconds. Lower 
   calls that led to them. That costs one store per call: fib(32), which is nothing but calls, went from
   about 31 to about 34 ms. The sieve is unchanged.
 - JIT languages were warmed up before timing; Python has no JIT.
-- C, C++, Rust and Go were not measured: no compiler for them is installed on this machine.
+- C, C++ and Go were not measured: no compiler for them is installed on this machine.
 
-Run again: `python bench.py`, `python bench_numpy.py`, `node bench.js`, `javac Bench.java && java Bench`.
+## Sorting 5,000,000 whole numbers (2026-12-31)
+
+Random 31-bit numbers, the same in every language, in milliseconds. AMD Ryzen 7 5800H. A typical run of
+several, after warming up; expect about 10% either way. Every result had the same checksum.
+
+| Sort | Time |
+|---|---|
+| Java 17, `Arrays.parallelSort` (all cores) | 54 |
+| Java 17, radix sort written in Java | 72 |
+| Rust 1.100.1, radix sort written in Rust | 84 |
+| Rust, `sort_unstable` | 95 |
+| **Jabr, `sort`** | **97** |
+| Rust, `sort` | 150 |
+| **Jabr, radix sort written in Jabr** | **205** |
+| NumPy 1.26, `np.sort` | 290 |
+| Java 17, `Arrays.sort` | 332 |
+| JavaScript (Node 24), `Float64Array.sort` | 700 |
+| Python 3.12, `sorted` | 2200 |
+| JavaScript, `Array.sort` with a comparison | 3100 |
+
+- Jabr's `sort` took 390 ms before: it looked up the type of the items for every comparison. For numbers it now
+  calls Rust's `sort_unstable`, so it can't be faster than Rust.
+- `sort.jabr` has the radix sort. Its first version took 360 ms, with two hardware divisions for each digit. Moving
+  the digits around, so that it only divides by 2048, made that 230 ms; compiling that to a shift, about 200 ms.
+  What's left against Rust's 84 ms is probably the checks on each list access and sum, and the lists it creates.
+
+Run again: `jabr run sort.jabr`, `node sort.js`, `python sort.py`, `javac Sort.java && java Sort`,
+`rustc -O sort.rs && sort`.
+
+The first table again: `python bench.py`, `python bench_numpy.py`, `node bench.js`, `javac Bench.java && java Bench`.

@@ -459,7 +459,13 @@ pub extern "C" fn jabr_list_reverse(p: i64) -> i64 {
 #[no_mangle]
 pub extern "C" fn jabr_list_sort(p: i64, item_d: i64, descending: i64) -> i64 {
     let mut v = list_items(p).to_vec();
-    v.sort_by(|a, b| cmp_bits(*a, *b, item_d));
+    // numbers and text have their own comparison, so the type isn't looked up for each pair
+    match item_d & 7 {
+        1 => v.sort_unstable_by_key(|x| *x as i64), // (equal ints can't be told apart)
+        2 => v.sort_by(|a, b| f64::from_bits(*a).partial_cmp(&f64::from_bits(*b)).unwrap_or(Ordering::Equal)),
+        4 => v.sort_by(|a, b| str_ref(*a as i64).cmp(str_ref(*b as i64))),
+        _ => v.sort_by(|a, b| cmp_bits(*a, *b, item_d)),
+    }
     if descending != 0 {
         v.reverse();
     }

@@ -1,0 +1,21 @@
+# div and % by a constant power of two are compiled to a shift and a mask: the same answers as
+# by a number the compiler doesn't know, also for negative numbers and at the ends of the range.
+fn known(x: int) -> [int] = [div(x, 1), x % 1, div(x, 2), x % 2, div(x, 8), x % 8, div(x, 2048), x % 2048, div(x, 4611686018427387904), x % 4611686018427387904]
+
+fn unknown(x: int, ds: [int]) -> [int]
+  var out = [0] | skip 1
+  for d in ds
+    out = out + [div(x, d), x % d]
+  out
+
+let ds = [1, 2, 8, 2048, 4611686018427387904]
+let smallest = -9223372036854775807 - 1
+for x in [0, 1, 7, 8, 9, -1, -7, -8, -9, 2047, 2048, -2048, -2049, 123456789012345, -123456789012345, 9223372036854775807, smallest]
+  assert(known(x) == unknown(x, ds))
+  print(x, known(x))
+print(div(-7, -2), -7 % -2, div(7, -8), 7 % -8, div(-7, 3), -7 % 3)
+
+# sorting numbers and text
+print([3, -1, 9223372036854775807, smallest, 0, 3] | sort, [3, -1, 0] | sort_desc)
+print([2.5, -1.0, 0.0, 1e300, -1e300] | sort, ["b", "", "a", "Z", "ab"] | sort)
+print([(2, "b"), (1, "z"), (2, "a")] | sort, range(300) | map (x -> x * 7919 % 301) | sort | take 5)

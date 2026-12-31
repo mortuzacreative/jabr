@@ -3,6 +3,7 @@
 ## Unreleased
 
 - `lsp`: go to definition and hover also work for the name after a dot (`shapes.area`, `user.name`), and go to definition for named arguments, patterns and imports.
+- Compiled programs sort numbers about four times as fast, and `div` and `%` by a constant power of two are a single instruction.
 
 ## 0.1.0
 
