@@ -5,7 +5,7 @@
 Everything in one file: llms-full.txt
 
 - [Jabr](index.html): A compact, statically typed language with contracts and effects in every function signature. Made to be written by AI and read by people.
-- [Install Jabr](install.html): Try Jabr in the browser with nothing installed, or set up one of its two toolchains.
+- [Install Jabr](install.html): Try Jabr in the browser, or download it for Windows. There's also an interpreter for other systems.
 - [A tour of Jabr](tour.html): The whole language in about twenty minutes. Each section links to the page with the details.
 - [Values and variables](values.html): Numbers, text, booleans, the operators on them, and names that hold them.
 - [Functions](functions.html): Short functions, longer ones, functions as values, and the two ways to call them.

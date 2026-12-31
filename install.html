@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Install Jabr - Jabr</title>
-<meta name="description" content="Try Jabr in the browser with nothing installed, or set up one of its two toolchains.">
+<meta name="description" content="Try Jabr in the browser, or download it for Windows. There&#x27;s also an interpreter for other systems.">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;600;800&amp;family=JetBrains+Mono:wght@400;600&amp;display=swap" rel="stylesheet">
@@ -20,11 +20,20 @@
 </header>
 <div class="cols">
 <nav id="nav" aria-label="Pages"><h2>Start here</h2><ul><li><a href="index.html">Overview</a></li><li><a href="install.html" aria-current=page>Install Jabr</a></li><li><a href="tour.html">A tour of Jabr</a></li></ul><h2>The language</h2><ul><li><a href="values.html">Values and variables</a></li><li><a href="functions.html">Functions</a></li><li><a href="types.html">Types</a></li><li><a href="collections.html">Lists, maps and tuples</a></li><li><a href="pipelines.html">Pipelines</a></li><li><a href="control-flow.html">Conditions and loops</a></li><li><a href="matching.html">Pattern matching</a></li><li><a href="errors.html">Missing values and errors</a></li></ul><h2>Safe by design</h2><ul><li><a href="effects.html">Effects</a></li><li><a href="contracts.html">Contracts</a></li><li><a href="testing.html">Testing</a></li></ul><h2>Projects and tools</h2><ul><li><a href="modules.html">Modules</a></li><li><a href="packages.html">Packages</a></li><li><a href="cli.html">Command line</a></li><li><a href="building.html">Building programs</a></li><li><a href="editors.html">Editors</a></li><li><a href="ai.html">Jabr with AI agents</a></li></ul><h2>Reference</h2><ul><li><a href="stdlib.html">Standard library</a></li><li><a href="error-codes.html">Error codes</a></li><li><a href="syntax.html">Syntax summary</a></li><li><a href="examples.html">Example programs</a></li><li><a href="performance.html">Performance</a></li><li><a href="limits.html">Limits</a></li></ul></nav>
-<main id="main"><h1>Install Jabr</h1><p class=lead>Try Jabr in the browser with nothing installed, or set up one of its two toolchains.</p>
+<main id="main"><h1>Install Jabr</h1><p class=lead>Try Jabr in the browser, or download it for Windows. There's also an interpreter for other systems.</p>
 <h2 id="in-the-browser"><a class="hash" href="#in-the-browser" aria-label="Link to this section">#</a>In the browser</h2>
-<p>The <a href="playground/index.html">playground</a> checks, formats and runs programs in the page. Nothing is sent anywhere. It has the whole language except files, JSON, the network and environment variables.</p>
+<p>The <a href="playground/index.html">playground</a> checks, formats and runs programs in the page. Nothing is sent anywhere. It has the whole language except files, JSON, the network, keyboard input, arguments and environment variables.</p>
+<h2 id="windows"><a class="hash" href="#windows" aria-label="Link to this section">#</a>Windows</h2>
+<ol><li>Download <a href="https://github.com/mortuzacreative/jabr/releases/download/v0.1.0/jabr-0.1.0-windows-x64.zip">jabr-0.1.0-windows-x64.zip</a> (9 MB, for 64-bit Windows).</li><li>Unpack it where you want to keep it, such as <code>C:\jabr</code>.</li><li>Open a terminal in the unpacked folder, and try it:</li></ol>
+<div class="ex cmd"><pre><code>.\jabr run examples\hello.jabr</code></pre></div>
+<p>To write just <code>jabr</code> in any folder, add this one to your <code>PATH</code>. Run this in the same place, then open a new terminal:</p>
+<div class="ex cmd"><pre><code>[Environment]::SetEnvironmentVariable("Path", [Environment]::GetEnvironmentVariable("Path", "User") + ";$PWD", "User")</code></pre></div>
+<p>The program isn't code-signed yet, so Windows may warn that it doesn't know the publisher. To check that your download is complete and unchanged, compare the result of this with the <code>.sha256</code> file on the <a href="https://github.com/mortuzacreative/jabr/releases">release page</a>:</p>
+<div class="ex cmd"><pre><code>Get-FileHash jabr-0.1.0-windows-x64.zip</code></pre></div>
+<p>You need nothing else, except for these:</p>
+<div class="tw"><table class="two"><thead><tr><th>For</th><th>Install</th></tr></thead><tbody><tr><td data-l="For"><code>jabr prove</code></td><td data-l="Install">Z3: <code>python -m pip install z3-solver</code></td></tr><tr><td data-l="For"><code>jabr add</code>, <code>deps</code>, <code>search</code></td><td data-l="Install"><a href="https://git-scm.com">git</a></td></tr><tr><td data-l="For">Running WebAssembly outside a browser</td><td data-l="Install"><a href="https://nodejs.org">Node.js</a></td></tr><tr><td data-l="For"><a href="building.html#windows-executables">Small executables</a></td><td data-l="Install"><a href="https://rustup.rs">Rust</a> with its GNU toolchain</td></tr></tbody></table></div>
 <h2 id="which-toolchain"><a class="hash" href="#which-toolchain" aria-label="Link to this section">#</a>Which toolchain?</h2>
-<div class="tw"><table class="wide"><thead><tr><th></th><th>Interpreter</th><th>Native toolchain</th></tr></thead><tbody><tr><td data-l="">Needs</td><td data-l="Interpreter">Python 3.10 or later</td><td data-l="Native toolchain">Rust, to build it once</td></tr><tr><td data-l="">Speed</td><td data-l="Interpreter">Slow, fine for learning</td><td data-l="Native toolchain">Compiled to machine code</td></tr><tr><td data-l="">Commands</td><td data-l="Interpreter"><code>run</code>, <code>test</code>, <code>check</code>, <code>prove</code></td><td data-l="Native toolchain">Those, plus <code>build</code>, <code>fmt</code>, <code>lsp</code>, <code>new</code>, <code>add</code>, <code>deps</code>, <code>search</code></td></tr><tr><td data-l="">Systems</td><td data-l="Interpreter">Anywhere Python runs</td><td data-l="Native toolchain">Windows</td></tr></tbody></table></div>
+<div class="tw"><table class="wide"><thead><tr><th></th><th>Interpreter</th><th>Native toolchain</th></tr></thead><tbody><tr><td data-l="">Needs</td><td data-l="Interpreter">Python 3.10 or later</td><td data-l="Native toolchain">Nothing: it's the download above</td></tr><tr><td data-l="">Speed</td><td data-l="Interpreter">Slow, fine for learning</td><td data-l="Native toolchain">Compiled to machine code</td></tr><tr><td data-l="">Commands</td><td data-l="Interpreter"><code>run</code>, <code>test</code>, <code>check</code>, <code>prove</code></td><td data-l="Native toolchain">Those, plus <code>build</code>, <code>fmt</code>, <code>lsp</code>, <code>new</code>, <code>add</code>, <code>deps</code>, <code>search</code></td></tr><tr><td data-l="">Systems</td><td data-l="Interpreter">Anywhere Python runs</td><td data-l="Native toolchain">Windows</td></tr></tbody></table></div>
 <p>Both behave the same: they are compared on every test program, and on thousands of randomly written ones.</p>
 <h2 id="the-interpreter"><a class="hash" href="#the-interpreter" aria-label="Link to this section">#</a>The interpreter</h2>
 <p>Get the source:</p>
@@ -34,7 +43,7 @@
 <p>On Windows, <code>.\jabr.cmd run examples\hello.jabr</code> does the same. There's nothing else to install, except Z3 if you want <a href="contracts.html#proofs">contracts proven</a>:</p>
 <div class="ex cmd"><pre><code>python -m pip install z3-solver</code></pre></div>
 <h2 id="the-native-toolchain"><a class="hash" href="#the-native-toolchain" aria-label="Link to this section">#</a>The native toolchain</h2>
-<p>You need <a href="https://rustup.rs">Rust</a> with its GNU toolchain. From the <code>jabr</code> folder:</p>
+<p>This is the Windows download. To build it from the source instead, you need <a href="https://rustup.rs">Rust</a> with its GNU toolchain. From the <code>jabr</code> folder:</p>
 <div class="ex cmd"><pre><code>rustup toolchain install stable-x86_64-pc-windows-gnu</code></pre></div>
 <div class="ex cmd"><pre><code>cd jabrc</code></pre></div>
 <div class="ex cmd"><pre><code>cargo +stable-x86_64-pc-windows-gnu build --release</code></pre></div>
@@ -47,7 +56,7 @@
 print(<i class=str>"Hello, <i class=in>{name}</i>!"</i>)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>Hello, world!</pre></div></div>
 <p>Run it with <code>jabr run hello.jabr</code>. Then <a href="tour.html">take the tour</a>, or <a href="editors.html">set up your editor</a> to see errors as you type.</p>
 <div class="move"><a class="prev" href="index.html"><span>Previous</span>Jabr</a><a class="next" href="tour.html"><span>Next</span>A tour of Jabr</a></div><p class="edit"><a href="https://github.com/mortuzacreative/jabr/blob/main/website/pages/install.md">Suggest a change to this page</a></p></main>
-<aside class="toc" aria-label="On this page"><h2>On this page</h2><ul><li class="l2"><a href="#in-the-browser">In the browser</a></li><li class="l2"><a href="#which-toolchain">Which toolchain?</a></li><li class="l2"><a href="#the-interpreter">The interpreter</a></li><li class="l2"><a href="#the-native-toolchain">The native toolchain</a></li><li class="l2"><a href="#your-first-program">Your first program</a></li></ul></aside>
+<aside class="toc" aria-label="On this page"><h2>On this page</h2><ul><li class="l2"><a href="#in-the-browser">In the browser</a></li><li class="l2"><a href="#windows">Windows</a></li><li class="l2"><a href="#which-toolchain">Which toolchain?</a></li><li class="l2"><a href="#the-interpreter">The interpreter</a></li><li class="l2"><a href="#the-native-toolchain">The native toolchain</a></li><li class="l2"><a href="#your-first-program">Your first program</a></li></ul></aside>
 </div>
 <script src="site.js"></script>
 </body>

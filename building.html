@@ -23,13 +23,17 @@
 <main id="main"><h1>Building programs</h1><p class=lead>Turn a program into an <code>.exe</code> that runs on its own, or into WebAssembly for the web.</p>
 <h2 id="windows-executables"><a class="hash" href="#windows-executables" aria-label="Link to this section">#</a>Windows executables</h2>
 <div class="ex cmd"><pre><code>jabr build app.jabr</code></pre></div>
-<p>This writes <code>app.exe</code>, about 1 MB. It runs on any 64-bit Windows computer with nothing else installed, and includes all the program's modules and packages. It starts in about 17 ms.</p>
-<ul><li>All errors the checker can find are reported when you build.</li><li>Every safety check stays in: contracts, overflow, list positions, division by zero.</li><li>Your source isn't in the file, except for the lines quoted in error messages.</li></ul>
-<p>Building needs the linker from Rust's GNU toolchain. Without it, <code>jabr build app.jabr --embed</code> makes a larger file (10 MB) that compiles the program when it starts.</p>
+<p>This writes <code>app.exe</code>, about 1 MB <a href="#with-and-without-a-linker">with a linker</a>. It runs on any 64-bit Windows computer with nothing else installed, and includes all the program's modules and packages. It starts in about 17 ms.</p>
+<ul><li>All errors the checker can find are reported when you build.</li><li>Every safety check stays in: contracts, overflow, list positions, division by zero.</li><li>Your source isn't in the small file, except for the lines quoted in error messages.</li></ul>
+<h3 id="with-and-without-a-linker"><a class="hash" href="#with-and-without-a-linker" aria-label="Link to this section">#</a>With and without a linker</h3>
+<p>The small file needs a linker, which Jabr takes from Rust's GNU toolchain if you have it. Install <a href="https://rustup.rs">Rust</a>, then:</p>
+<div class="ex cmd"><pre><code>rustup toolchain install stable-x86_64-pc-windows-gnu</code></pre></div>
+<p>Without a linker, <code>jabr build</code> makes a file of about 9 MB that holds the compiler too, and compiles the program each time it starts. It needs nothing else either, and it does contain your source. <code>--embed</code> asks for this kind of file.</p>
 <h2 id="webassembly"><a class="hash" href="#webassembly" aria-label="Link to this section">#</a>WebAssembly</h2>
 <div class="ex cmd"><pre><code>jabr build app.jabr --wasm</code></pre></div>
 <p>This writes <code>app.wasm</code>. Run it with <a href="https://nodejs.org">Node.js</a>:</p>
-<div class="ex cmd"><pre><code>node jabrc/wasm/run.mjs app.wasm</code></pre></div>
+<div class="ex cmd"><pre><code>node C:\jabr\wasm\run.mjs app.wasm</code></pre></div>
+<p><code>run.mjs</code> is in the <code>wasm</code> folder of the download, or <code>jabrc/wasm</code> in the repository. <code>jabr build</code> prints the full command.</p>
 <p>In a web page, use <code>runModule</code> from <a href="https://github.com/mortuzacreative/jabr/blob/main/jabrc/wasm/host.mjs">jabrc/wasm/host.mjs</a>, which supplies printing, text and memory management:</p>
 <div class="ex"><pre><code>import { runModule } from "./host.mjs";
 
@@ -39,14 +43,14 @@ const code = await runModule(
   (text) =&gt; console.log(text),    // what the program prints
   (text) =&gt; console.error(text),  // an error that stopped it
 );</code></pre></div>
-<p>The whole language works, with the same output and error messages, except what a web page can't do: files, JSON, HTTP and environment variables. Run long programs in a <a href="https://developer.mozilla.org/en-US/docs/Web/API/Web_Workers_API">Web Worker</a>, so that the page stays responsive. The <a href="playground/index.html">playground</a> works this way.</p>
+<p>The whole language works, with the same output and error messages, except what a web page can't do: files, JSON, the network, keyboard input, arguments and environment variables. Run long programs in a <a href="https://developer.mozilla.org/en-US/docs/Web/API/Web_Workers_API">Web Worker</a>, so that the page stays responsive. The <a href="playground/index.html">playground</a> works this way.</p>
 <h2 id="how-it-works"><a class="hash" href="#how-it-works" aria-label="Link to this section">#</a>How it works</h2>
 <ol><li>The program is read, type-checked and checked for effects.</li><li>It's translated to machine code by <a href="https://cranelift.dev">Cranelift</a>, or to WebAssembly by Jabr itself.</li><li>For an <code>.exe</code>, the machine code is linked with a small runtime library that has the built-in functions and the garbage collector.</li></ol>
 <p><code>jabr run</code> does steps 1 and 2 in memory and starts the program at once.</p>
 <h2 id="memory"><a class="hash" href="#memory" aria-label="Link to this section">#</a>Memory</h2>
 <p>You never free memory yourself. Values that nothing uses any more are found and freed by a garbage collector, which runs only at certain safe points in the program.</p>
 <div class="move"><a class="prev" href="cli.html"><span>Previous</span>Command line</a><a class="next" href="editors.html"><span>Next</span>Editors</a></div><p class="edit"><a href="https://github.com/mortuzacreative/jabr/blob/main/website/pages/building.md">Suggest a change to this page</a></p></main>
-<aside class="toc" aria-label="On this page"><h2>On this page</h2><ul><li class="l2"><a href="#windows-executables">Windows executables</a></li><li class="l2"><a href="#webassembly">WebAssembly</a></li><li class="l2"><a href="#how-it-works">How it works</a></li><li class="l2"><a href="#memory">Memory</a></li></ul></aside>
+<aside class="toc" aria-label="On this page"><h2>On this page</h2><ul><li class="l2"><a href="#windows-executables">Windows executables</a></li><li class="l3"><a href="#with-and-without-a-linker">With and without a linker</a></li><li class="l2"><a href="#webassembly">WebAssembly</a></li><li class="l2"><a href="#how-it-works">How it works</a></li><li class="l2"><a href="#memory">Memory</a></li></ul></aside>
 </div>
 <script src="site.js"></script>
 </body>

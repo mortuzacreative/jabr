@@ -250,7 +250,7 @@ x = <i class=num>2</i></code></pre><div class="acts"><a class="try" target="_bla
     | ^</pre></div></div>
 <h3 id="e0607-module-not-found"><a class="hash" href="#e0607-module-not-found" aria-label="Link to this section">#</a>E0607: Module not found</h3>
 <p>There's no such file. <code>use a.b</code> looks for <code>a/b.jabr</code>, from the folder of this file, or in the package <code>a</code>. For a package, run <code>jabr deps</code>.</p>
-<div class="ex"><pre><code class="jabr"><i class=kw>use</i> helpers</code></pre><div class="acts"><button type="button" class="copy">Copy</button></div><div class="res bad"><b>Error</b><pre>main.jabr:1:1: error[E0607]: can't find module 'helpers' (looked for C:\Users\Mortuza\AppData\Local\Temp\tmpmfcsenvc\helpers.jabr)
+<div class="ex"><pre><code class="jabr"><i class=kw>use</i> helpers</code></pre><div class="acts"><button type="button" class="copy">Copy</button></div><div class="res bad"><b>Error</b><pre>main.jabr:1:1: error[E0607]: can't find module 'helpers' (looked for C:\Users\Mortuza\AppData\Local\Temp\tmphf4_27f_\helpers.jabr)
   1 | use helpers
     | ^</pre></div></div>
 <h3 id="e0608-not-public"><a class="hash" href="#e0608-not-public" aria-label="Link to this section">#</a>E0608: Not public</h3>
@@ -265,7 +265,7 @@ print(lib.hidden())</code></pre><div class="acts"><button type="button" class="c
     |           ^</pre></div></div>
 <h3 id="e0609-circular-import"><a class="hash" href="#e0609-circular-import" aria-label="Link to this section">#</a>E0609: Circular import</h3>
 <p>Two modules use each other, directly or through others. Move what they share into a third.</p>
-<div class="ex"><pre><code class="jabr"><i class=kw>use</i> main</code></pre><div class="acts"><button type="button" class="copy">Copy</button></div><div class="res bad"><b>Error</b><pre>C:\Users\Mortuza\AppData\Local\Temp\tmpq8py2xi6\main.jabr:1:1: error[E0609]: circular import of module 'main'
+<div class="ex"><pre><code class="jabr"><i class=kw>use</i> main</code></pre><div class="acts"><button type="button" class="copy">Copy</button></div><div class="res bad"><b>Error</b><pre>C:\Users\Mortuza\AppData\Local\Temp\tmp2amu0z2n\main.jabr:1:1: error[E0609]: circular import of module 'main'
   1 | use main
     | ^</pre></div></div>
 <h2 id="while-running-e07"><a class="hash" href="#while-running-e07" aria-label="Link to this section">#</a>While running (E07)</h2>
