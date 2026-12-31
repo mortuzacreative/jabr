@@ -518,7 +518,7 @@ print(square(7), grade(95), grade(70), grade(10))
 - **Several steps:** leave out the `=` and indent the body. The last line is the result.
 - `return` leaves early. You don't need it on the last line.
 
-Every parameter and result has a type. That's the part a reader (or an AI) relies on, so it's always written. A function that gives nothing back returns `none`:
+Every parameter and result has a type. That's the part a reader (or an AI) relies on, so it's always written. A function that gives nothing back returns `none`. You may leave out `-> none`; leaving out any other result type is an error.
 
 ```jabr
 fn greet(name: str) -> none uses io =
@@ -1001,7 +1001,15 @@ else
   print("plenty")
 ```
 
-The condition must be a `bool`. Write `len(xs) > 0`, not `xs`. When the value is used, both branches need the same type, and there has to be an `else`.
+The condition must be a `bool`. Write `len(xs) > 0`, not `xs`. Both branches need the same type when the value is used.
+
+Without `else`, the value is `none` when the condition is false, so it's an [optional](errors.md#values-that-may-be-missing):
+
+```jabr
+let score = 95
+let medal = if score > 90 then "gold"
+print(unwrap_or(medal, "no medal"))
+```
 
 ## for
 
@@ -2521,10 +2529,10 @@ print(sqrt(16), sqrt(2.0))
 
 ### `pow`
 
-The first number to the power of the second.
+The first number to the power of the second. Whole numbers give a whole number, so the exponent can't be negative then. For a fraction, use a float.
 
 ```jabr
-print(pow(2, 10), pow(2.0, 0.5))
+print(pow(2, 10), pow(2.0, 0.5), pow(2.0, -1))
 ```
 
 ## Converting
@@ -2673,9 +2681,9 @@ print(now() - start < 5.0)
 
 ### `random`
 
-A random float from 0 up to, but not including, 1. For now, only the interpreter has it.
+A random float from 0 up to, but not including, 1. The numbers differ each time, and aren't meant for passwords or keys.
 
-```jabr check
+```jabr
 let dice = floor(random() * 6) + 1
 print(dice >= 1 and dice <= 6)
 ```
@@ -3739,7 +3747,6 @@ The interpreter, native code and WebAssembly give the same output and errors, an
 | Nested calls before a stack overflow error | 3,000 | 100,000 |
 | An `int` in a list of floats prints as | `2` | `2.0` |
 | Parameters of type `any` | work | not supported |
-| `random()` | works | not supported |
 | `len` of a tuple | works | not supported |
 | Changing part of an item in place (`p.tags[0] = x`) | works | not supported |
 | A built-in function passed as a value to your own function | works | not supported; use a lambda such as `(a, b) -> max(a, b)` |

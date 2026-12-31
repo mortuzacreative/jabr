@@ -36,7 +36,11 @@ print(word)</code></pre><div class="acts"><a class="try" target="_blank" rel="no
 <i class=kw>else</i>
   print(<i class=str>"plenty"</i>)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>sold out
 order more</pre></div></div>
-<p>The condition must be a <code>bool</code>. Write <code>len(xs) &gt; 0</code>, not <code>xs</code>. When the value is used, both branches need the same type, and there has to be an <code>else</code>.</p>
+<p>The condition must be a <code>bool</code>. Write <code>len(xs) &gt; 0</code>, not <code>xs</code>. Both branches need the same type when the value is used.</p>
+<p>Without <code>else</code>, the value is <code>none</code> when the condition is false, so it's an <a href="errors.html#values-that-may-be-missing">optional</a>:</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>let</i> score = <i class=num>95</i>
+<i class=kw>let</i> medal = <i class=kw>if</i> score &gt; <i class=num>90</i> <i class=kw>then</i> <i class=str>"gold"</i>
+print(unwrap_or(medal, <i class=str>"no medal"</i>))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>gold</pre></div></div>
 <h2 id="for"><a class="hash" href="#for" aria-label="Link to this section">#</a>for</h2>
 <div class="ex"><pre><code class="jabr"><i class=kw>for</i> name <i class=kw>in</i> [<i class=str>"Ada"</i>, <i class=str>"Bob"</i>]
   print(<i class=str>"hi <i class=in>{name}</i>"</i>)

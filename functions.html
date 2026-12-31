@@ -32,7 +32,7 @@
 
 print(square(<i class=num>7</i>), grade(<i class=num>95</i>), grade(<i class=num>70</i>), grade(<i class=num>10</i>))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>49 A B C</pre></div></div>
 <ul><li><b>One expression:</b> write <code>=</code> and the expression. It can start on the next line, indented.</li><li><b>Several steps:</b> leave out the <code>=</code> and indent the body. The last line is the result.</li><li><code>return</code> leaves early. You don't need it on the last line.</li></ul>
-<p>Every parameter and result has a type. That's the part a reader (or an AI) relies on, so it's always written. A function that gives nothing back returns <code>none</code>:</p>
+<p>Every parameter and result has a type. That's the part a reader (or an AI) relies on, so it's always written. A function that gives nothing back returns <code>none</code>. You may leave out <code>-&gt; none</code>; leaving out any other result type is an error.</p>
 <div class="ex"><pre><code class="jabr"><i class=kw>fn</i> greet(name: <i class=typ>str</i>) <i class=pun>-&gt;</i> <i class=lit>none</i> <i class=kw>uses</i> io =
   print(<i class=str>"hi <i class=in>{name}</i>"</i>)
 

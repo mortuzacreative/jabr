@@ -213,8 +213,8 @@ print([<i class=num>1</i>, <i class=num>2</i>] <i class=pun>|</i> map <i class=t
 <p>The square root. A negative number is an error.</p>
 <div class="ex"><pre><code class="jabr">print(sqrt(<i class=num>16</i>), sqrt(<i class=num>2.0</i>))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>4.0 1.4142135623730951</pre></div></div>
 <h3 id="pow"><a class="hash" href="#pow" aria-label="Link to this section">#</a><code>pow</code></h3><div class="sig"><code>pow(n, n) <i class=pun>-&gt;</i> n</code></div>
-<p>The first number to the power of the second.</p>
-<div class="ex"><pre><code class="jabr">print(pow(<i class=num>2</i>, <i class=num>10</i>), pow(<i class=num>2.0</i>, <i class=num>0.5</i>))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>1024 1.4142135623730951</pre></div></div>
+<p>The first number to the power of the second. Whole numbers give a whole number, so the exponent can't be negative then. For a fraction, use a float.</p>
+<div class="ex"><pre><code class="jabr">print(pow(<i class=num>2</i>, <i class=num>10</i>), pow(<i class=num>2.0</i>, <i class=num>0.5</i>), pow(<i class=num>2.0</i>, -<i class=num>1</i>))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>1024 1.4142135623730951 0.5</pre></div></div>
 <h2 id="converting"><a class="hash" href="#converting" aria-label="Link to this section">#</a>Converting</h2>
 <h3 id="str"><a class="hash" href="#str" aria-label="Link to this section">#</a><code>str</code></h3><div class="sig"><code>str(a) <i class=pun>-&gt;</i> <i class=typ>str</i></code></div>
 <p>Any value as text, as <code>print</code> would show it.</p>
@@ -282,9 +282,9 @@ no answer</pre></div></div>
 <div class="ex"><pre><code class="jabr"><i class=kw>let</i> start = now()
 print(now() - start &lt; <i class=num>5.0</i>)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>true</pre></div></div>
 <h3 id="random"><a class="hash" href="#random" aria-label="Link to this section">#</a><code>random</code></h3><div class="sig"><code>random() <i class=pun>-&gt;</i> <i class=typ>float</i> <i class=kw>uses</i> io</code></div>
-<p>A random float from 0 up to, but not including, 1. For now, only the interpreter has it.</p>
+<p>A random float from 0 up to, but not including, 1. The numbers differ each time, and aren't meant for passwords or keys.</p>
 <div class="ex"><pre><code class="jabr"><i class=kw>let</i> dice = floor(random() * <i class=num>6</i>) + <i class=num>1</i>
-print(dice &gt;= <i class=num>1</i> <i class=kw>and</i> dice &lt;= <i class=num>6</i>)</code></pre><div class="acts"><button type="button" class="copy">Copy</button></div></div>
+print(dice &gt;= <i class=num>1</i> <i class=kw>and</i> dice &lt;= <i class=num>6</i>)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>true</pre></div></div>
 <h2 id="files"><a class="hash" href="#files" aria-label="Link to this section">#</a>Files</h2>
 <p>These need <code>uses fs</code>. Text is read and written as UTF-8. When something goes wrong, the error is an <code>IoErr</code>: <code>NotFound(path)</code>, <code>Denied(path)</code> or <code>IoFailed(msg)</code>.</p>
 <h3 id="read-file"><a class="hash" href="#read-file" aria-label="Link to this section">#</a><code>read_file</code></h3><div class="sig"><code>read_file(<i class=typ>str</i>) <i class=pun>-&gt;</i> <i class=typ>str</i> ! <i class=typ>IoErr</i> <i class=kw>uses</i> fs</code></div>
