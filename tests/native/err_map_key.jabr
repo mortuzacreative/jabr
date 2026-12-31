@@ -1,0 +1,20 @@
+# A list or a map can't be a map key, or be inside one: found before the program runs.
+type Names = [str]
+type Entry = {by: {[int]: str}}
+type Shape = Square(side: int) | Tagged(by: {{str: int}: int})
+type Index = [{([str], int): int}]
+type Point = {x: int, tags: [str]}
+print({[1]: 1}, {{1: 2}: 1}, {([1], 2): 1})
+print(put({}, [1], 2), to_map([([1], 2)]), [1] | group_by (x -> [x]), [[1]] | count_by)
+var m = {}
+m[[1]] = 2
+print([1] in {}, ([1], "a") in {})
+let empty = []
+print({empty: 1})
+for c in [[]]
+  print({(c, "a"): 1})
+  print([c] | count_by)
+fn look(m: {Names: int}, k: [int]?) -> int = len({k: 1})
+
+# these are fine
+print({(1, "a"): 1, (2, "b"): 2}, {Point(1, ["a"]): 1}, {none: 1}, {1.5: [1]}, [1, 2] | count_by)

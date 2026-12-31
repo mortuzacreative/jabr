@@ -45,9 +45,9 @@ pub fn reachable(p: &Program, mut queue: Vec<(usize, String)>) -> Vec<((usize, S
             *e = qualify(p, home, e);
         }
         let mut names = vec![];
-        called_names(&d.body, &mut names);
+        called_names(p, home, &d.body, &mut names);
         for (e, _) in d.requires.iter().chain(d.ensures.iter()) {
-            called_names(e, &mut names);
+            called_names(p, home, e, &mut names);
         }
         queue.extend(names.into_iter().map(|n| (home, n)));
         defs.insert(key, Rc::new(d));
@@ -72,7 +72,7 @@ pub fn shared_globals(p: &Program, stmts: &[(usize, Vec<Expr>)], defs: &[((usize
     for (id, ss) in stmts {
         for s in ss {
             let mut names = vec![];
-            called_names(s, &mut names);
+            called_names(p, *id, s, &mut names);
             called.extend(names.into_iter().map(|n| (*id, n)));
             let E::Let(pat, mutable, ..) = &s.k else { continue };
             let bound: Vec<String> = pat_binds(pat).into_iter().filter(|x| defs.iter().any(|((m, _), d)| m == id && uses(d, x))).collect();
@@ -127,7 +127,7 @@ pub fn rule_uses(p: &Program) -> Vec<(usize, String)> {
         for ti in m.types.values().filter(|t| t.module == id) {
             if let crate::program::TiKind::Alias(_, Some((rule, _))) = &ti.kind {
                 let mut names = vec![];
-                called_names(rule, &mut names);
+                called_names(p, id, rule, &mut names);
                 out.extend(names.into_iter().map(|n| (id, n)));
             }
         }
@@ -411,20 +411,17 @@ pub fn qualify(p: &Program, mid: usize, e: &Expr) -> Expr {
     e
 }
 
-/// Names of user functions an expression may call.
-pub fn called_names(e: &Expr, out: &mut Vec<String>) {
+/// The names e calls or passes as functions. `x.name` counts unless the type checker saw that
+/// it reads a field.
+pub fn called_names(p: &Program, mid: usize, e: &Expr, out: &mut Vec<String>) {
     e.walk(&mut |n: &Expr| match &n.k {
-        E::Call(f, args, _) | E::Pipe(_, f, args) => {
+        E::Call(f, ..) | E::Pipe(_, f, _) => {
             if let E::Name(x) | E::Attr(_, AttrName::Field(x)) = &f.k {
                 out.push(x.clone());
             }
-            for a in args {
-                if let E::Name(x) = &a.k {
-                    out.push(x.clone()); // a function passed to map, where, ...
-                }
-            }
         }
-        E::Attr(_, AttrName::Field(x)) => out.push(x.clone()),
+        E::Name(x) => out.push(x.clone()), // a function kept in a variable may be called later
+        E::Attr(_, AttrName::Field(x)) if !matches!(p.dots.get(&(mid, n.line, n.col)), Some(Some(_))) => out.push(x.clone()),
         _ => {}
     });
 }

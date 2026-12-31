@@ -95,7 +95,7 @@ pub struct Program {
     /// For the language server: collect what each name in the code is (types, definitions).
     pub collect_facts: bool,
     pub facts: HashMap<usize, Vec<crate::check::Fact>>,
-    /// For the language server: what `x.name` means at (module, line, col) (see check::Dots).
+    /// What `x.name` means at (module, line, col) (see check::Dots).
     pub dots: HashMap<(usize, usize, usize), Option<(usize, String)>>,
     /// Texts to use instead of files (unsaved ones in an editor), by `overlay_key`.
     pub overlay: HashMap<String, String>,
@@ -182,8 +182,8 @@ impl Program {
             let mut errors = check_effects(self, id);
             errors.extend(check_type_names(self, id));
             let (type_errors, types, facts, dots) = crate::check::typecheck(self, id);
+            self.dots.extend(dots.into_iter().map(|((l, c), d)| ((id, l, c), d)));
             if self.collect_facts {
-                self.dots.extend(dots.into_iter().map(|((l, c), d)| ((id, l, c), d)));
                 self.facts.insert(id, facts);
             }
             errors.extend(type_errors);

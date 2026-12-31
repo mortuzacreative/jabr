@@ -1,0 +1,5 @@
+# Reading an item of a list that is always empty fails there.
+var t = 1
+for xs in [[]]
+  t += xs[0] * 2
+print(t)

@@ -41,7 +41,7 @@ Literals: `true false none`. Operators: `and or not` (words, not `&& || !`).
 |---|---|
 | `int`, `float`, `bool`, `str`, `bytes` | primitives (`int` is 64-bit, overflow is an error) |
 | `[T]` | list |
-| `{K: V}` | map |
+| `{K: V}` | map; `K` can't be or hold a list or a map (E0412, found by the checker), but it can be a tuple or a record |
 | `T?` | optional (`none` or a value) — there is no null; an optional of an optional is just `T?` |
 | `T ! E` | result: success `T` or error `E` |
 | `(A, B)` | tuple |

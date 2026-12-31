@@ -122,6 +122,20 @@ fn has_value(t: &NT) -> bool {
     matches!(t, NT::Int | NT::Float | NT::Bool | NT::Str | NT::List(_) | NT::Rec(_) | NT::Sum(_) | NT::Tuple(_) | NT::Opt(_) | NT::Res(..) | NT::Map(..) | NT::Fn(..))
 }
 
+/// The type of a value that's kept: `none` alone is an optional that's always empty.
+fn held(t: NT) -> NT {
+    if t == NT::None {
+        NT::opt(NT::Never)
+    } else {
+        t
+    }
+}
+
+/// Always none?
+fn only_none(t: &NT) -> bool {
+    matches!(t, NT::None) || matches!(t, NT::Opt(x) if **x == NT::Never)
+}
+
 fn join(a: &NT, b: &NT) -> NT {
     match (a, b) {
         (NT::Never, x) | (x, NT::Never) => x.clone(),
@@ -136,6 +150,21 @@ fn join(a: &NT, b: &NT) -> NT {
         (NT::None, y) | (y, NT::None) if has_value(y) => NT::opt(y.clone()),
         (NT::Res(a, b), NT::Res(c, d)) => NT::Res(Box::new(join(a, c)), Box::new(join(b, d))),
         _ => NT::None,
+    }
+}
+
+/// t with its unknown parts (the items of `[]`) as they are in x, a value used with it.
+/// Nothing else changes, so a value of type t already is one of the new type.
+fn filled(t: &NT, x: &NT) -> NT {
+    match (t, x) {
+        (NT::Never, x) => held(x.clone()),
+        (NT::List(a), NT::List(b)) => NT::list(filled(a, b)),
+        (NT::Tuple(a), NT::Tuple(b)) if a.len() == b.len() => NT::Tuple(a.iter().zip(b).map(|(a, b)| filled(a, b)).collect()),
+        (NT::Map(a, b), NT::Map(c, d)) => NT::Map(Box::new(filled(a, c)), Box::new(filled(b, d))),
+        (NT::Opt(a), NT::Opt(b)) => NT::opt(filled(a, b)),
+        (NT::Opt(a), b) if *b != NT::None => NT::opt(filled(a, b)),
+        (NT::Res(a, b), NT::Res(c, d)) => NT::Res(Box::new(filled(a, c)), Box::new(filled(b, d))),
+        _ => t.clone(),
     }
 }
 
@@ -422,7 +451,7 @@ impl<'p, M: Module> Cx<'p, M> {
                 "float" => (NT::Float, vec![]),
                 "bool" => (NT::Bool, vec![]),
                 "str" => (NT::Str, vec![]),
-                "none" => (NT::None, vec![]),
+                "none" => (held(NT::None), vec![]),
                 _ => {
                     let ti = self.p.modules[mid].types.get(n).or_else(|| self.p.prelude_types.get(n))?.clone();
                     match &ti.kind {
@@ -664,6 +693,13 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                 for (i, (p, it)) in items.iter().zip(ts.iter()).enumerate() {
                     let x = self.obj_get(v, i, it);
                     self.bind_pat(p, x, it, mutable)?;
+                }
+                Ok(())
+            }
+            (_, NT::Never) => {
+                // an item of `[]`: this never runs
+                for n in pat_binds(pat) {
+                    self.bind(&n, v, NT::Never, mutable);
                 }
                 Ok(())
             }
@@ -993,6 +1029,9 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
         if *from == NT::Never {
             return Ok(if has_value(to) { Some(self.dummy(to)) } else { None });
         }
+        if *to == NT::Never {
+            return self.unsupported(e.line, e.col, "a value where there's never one");
+        }
         if !has_value(to) {
             return Ok(None);
         }
@@ -1129,17 +1168,38 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
     }
 
     fn gen_val(&mut self, e: &Expr, t: &NT) -> R<Value> {
+        if *t == NT::Never {
+            // a key looked up in a map that's always empty, say: its own bits will do
+            let (v, real) = self.gen(e, None)?;
+            return Ok(match v {
+                Some(v) if real != NT::Never => self.to_bits(v, &real),
+                _ if real == NT::None => self.ic(0),
+                _ => self.never(),
+            });
+        }
         match self.gen_as(e, t)? {
             Some(v) => Ok(v),
             None => self.unsupported(e.line, e.col, "a value of type none here"),
         }
     }
 
+    /// Stands for a value that's never there: what uses it never runs, and this makes sure of it.
+    fn never(&mut self) -> Value {
+        self.b.ins().trap(TrapCode::unwrap_user(1));
+        let after = self.b.create_block();
+        self.b.switch_to_block(after);
+        self.ic(0)
+    }
+
     /// Generate an expression with its own type.
     fn gen_any(&mut self, e: &Expr) -> R<(Value, NT)> {
         let t = self.ty_of(e, &mut vec![])?;
-        if !has_value(&t) {
-            return self.unsupported(e.line, e.col, "a value of type none here");
+        if t == NT::Never {
+            let (v, real) = self.gen(e, None)?;
+            if let (Some(v), true) = (v, real != NT::Never) {
+                return Ok((v, real));
+            }
+            return Ok((self.never(), t));
         }
         let v = self.gen_val(e, &t)?;
         Ok((v, t))
@@ -1178,6 +1238,10 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
     // ---------- static types of expressions ----------
 
     fn ty_of(&mut self, e: &Expr, extra: &mut Vec<HashMap<String, NT>>) -> R<NT> {
+        self.plain_type(e, extra).map(held)
+    }
+
+    fn plain_type(&mut self, e: &Expr, extra: &mut Vec<HashMap<String, NT>>) -> R<NT> {
         Ok(match &e.k {
             E::Lit(Lit::Int(_)) => NT::Int,
             E::Lit(Lit::Float(_)) => NT::Float,
@@ -1247,7 +1311,7 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                     }
                     NT::Sum(ti)
                 } else if self.toplevel_names.contains(n) {
-                    return self.unsupported(e.line, e.col, "top-level variables used inside functions");
+                    return self.unsupported(e.line, e.col, "a top-level variable in a function that could run before it's set");
                 } else {
                     return self.unsupported(e.line, e.col, &format!("the name '{}' here", n));
                 }
@@ -1265,6 +1329,7 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                 _ => {
                     let (a, b) = (self.ty_of(l, extra)?, self.ty_of(r, extra)?);
                     match (&a, &b) {
+                        (NT::Never, _) | (_, NT::Never) => NT::Never,
                         (NT::Str, _) => NT::Str,
                         (NT::List(_), _) => join(&a, &b),
                         _ if a == NT::Float || b == NT::Float => NT::Float,
@@ -1390,7 +1455,7 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                 self.cx.errors.truncate(errors);
                 Ok(NT::Never)
             }
-            r => r,
+            r => r.map(held),
         }
     }
 
@@ -1432,11 +1497,17 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
             return Ok(if Cx::<M>::is_record(&ti) { NT::Rec(ti) } else { NT::Sum(ti) });
         }
         if PIPELINE.contains(&name) {
+            let list = if first.is_none() && !args.is_empty() { Some(self.ty_of(args[0], extra)?) } else { first.clone() };
+            if list == Some(NT::Never) {
+                return Ok(NT::Never);
+            }
             // the function argument's result type depends on the list's item type
             let mut all: Vec<Option<NT>> = vec![first];
             let mut fn_arg: Option<&Expr> = None;
-            for a in args {
+            for (i, a) in args.iter().enumerate() {
                 let is_fn = match &a.k {
+                    // (`reduce A f`: the function comes last, A is a value)
+                    _ if i + 1 < args.len() => false,
                     E::Lambda(..) => true,
                     // a name that isn't a variable is a function passed in: `map square`
                     E::Name(n) => self.lookup(n).is_none() && !extra.iter().any(|s| s.contains_key(n)),
@@ -1500,6 +1571,9 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
             return Ok(info.ret.clone());
         }
         let num = if ts.iter().any(|t| *t == NT::Float) { NT::Float } else { NT::Int };
+        if ts.contains(&NT::Never) && !matches!(name, "print" | "panic" | "assert") {
+            return Ok(NT::Never);
+        }
         let first = ts.first().cloned().unwrap_or(NT::Never);
         let io_err = || NT::Sum(TI(self.cx.p.prelude_types["IoErr"].clone()));
         let prelude = |n: &str| NT::Sum(TI(self.cx.p.prelude_types[n].clone()));
@@ -1534,7 +1608,7 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
             ("put", 3) | ("remove", 2) => match first {
                 // `{}` holds what's put in it
                 NT::Map(k, v) => {
-                    let known = |t: Box<NT>, i: usize| if *t == NT::Never { Box::new(ts.get(i).cloned().unwrap_or(NT::Never)) } else { t };
+                    let known = |t: Box<NT>, i: usize| ts.get(i).map_or(t.clone(), |x| Box::new(filled(&t, x)));
                     NT::Map(known(k, 1), known(v, 2))
                 }
                 t => t,
@@ -1760,7 +1834,7 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                     Ok((Some(v), NT::Fn(info.params.clone(), Box::new(info.ret.clone()))))
                 }
                 None if self.toplevel_names.contains(n) => {
-                    self.unsupported(e.line, e.col, "top-level variables used inside functions")
+                    self.unsupported(e.line, e.col, "a top-level variable in a function that could run before it's set")
                 }
                 None => self.unsupported(e.line, e.col, &format!("the name '{}' here", n)),
             },
@@ -1782,7 +1856,8 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
             E::Binary(op, l, r) => self.binary(e, op, l, r),
             E::Index(obj, idx) if matches!(self.ty_of(obj, &mut vec![]), Ok(NT::Map(..))) => {
                 let (m, mt) = self.gen_any(obj)?;
-                let NT::Map(kt, vt) = mt else { unreachable!() };
+                let NT::Map(mut kt, vt) = mt else { unreachable!() };
+                *kt = filled(&kt, &self.ty_of(idx, &mut vec![])?); // always empty: the error shows the key
                 let k = self.gen_val(idx, &kt)?;
                 let msg = self.cx.msg(
                     e.line,
@@ -1845,6 +1920,7 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
             E::If(cond, then, else_) => {
                 let t = match want {
                     Some(t) => t.clone(),
+                    None if else_.is_none() => NT::None,
                     None => self.ty_of(e, &mut vec![])?,
                 };
                 let c = self.gen_val(cond, &NT::Bool)?;
@@ -1864,7 +1940,7 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                             self.gen(x, None)?;
                             None
                         }
-                        None => None,
+                        None => self.coerce(None, &NT::None, &t, e)?,
                     };
                     self.scopes.pop();
                     let args: Vec<BlockArg> = v.into_iter().map(BlockArg::Value).collect();
@@ -1913,11 +1989,16 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                     // `var m = {}`: the type checker worked out what it will hold
                     if let Some(text) = self.cx.p.inferred.get(&(self.cx.mid, e.line, e.col)).cloned() {
                         if let Some((known, _)) = crate::parser::parse_type_text(&text).ok().and_then(|te| self.cx.resolve(&te)) {
-                            t = known;
+                            t = held(known);
                         }
                     }
                 }
-                if has_value(&t) {
+                let t = held(t);
+                if t == NT::Never && !matches!(pat.k, P::Wild) {
+                    self.gen(value, None)?;
+                    let v = self.ic(0);
+                    self.bind_pat(pat, v, &t, *mutable)?;
+                } else if has_value(&t) {
                     let v = self.gen_val(value, &t)?;
                     self.share(value, v, &t);
                     self.check_refines(&refines, v, &t, &format!("let {}", let_name(pat)), e.line, e.col)?;
@@ -1981,7 +2062,7 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                         self.gen(x, None)?;
                         None
                     }
-                    None => None,
+                    None => self.coerce(None, &NT::None, &ret, e)?,
                 };
                 self.emit_return(v)?;
                 Ok((None, NT::Never))
@@ -2106,6 +2187,9 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
 
     /// Check that `v` matches `pat` (jumping to `fail` if not) and bind its names.
     fn test_pat(&mut self, pat: &Pat, v: Value, t: &NT, fail: cranelift_codegen::ir::Block) -> R<()> {
+        if *t == NT::Never {
+            return self.bind_pat(pat, v, t, false);
+        }
         let cont = self.b.create_block();
         match &pat.k {
             P::Wild => {}
@@ -2299,14 +2383,14 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
     }
 
     /// m[k] = v (or m[k] += v) on a `var` map: copy first if another name may see it.
-    fn map_assign(&mut self, e: &Expr, var: Variable, kt: &NT, vt: &NT, idx: &Expr, op: &str, value: &Expr) -> R<(Option<Value>, NT)> {
+    fn map_assign(&mut self, e: &Expr, target: &Expr, var: Variable, kt: &NT, vt: &NT, idx: &Expr, op: &str, value: &Expr) -> R<(Option<Value>, NT)> {
         let new = self.assigned_value(value, vt, op)?;
         let k = self.gen_val(idx, kt)?;
         let m = self.b.use_var(var);
         let v = if op == "=" {
             new.0
         } else {
-            let msg = self.cx.msg(idx.line, idx.col, "E0708", "key \u{1} is not in the map".into(),
+            let msg = self.cx.msg(target.line, target.col, "E0708", "key \u{1} is not in the map".into(),
                 Some("use get(m, key), which returns none for a missing key".into()));
             let bits = self.to_bits(k, kt);
             let kd = self.dc(kt);
@@ -2824,7 +2908,7 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
         let (v, vt) = self.apply(f, args, e)?;
         match self.coerce(v, &vt, t, e)? {
             Some(v) => Ok(v),
-            None => self.unsupported(e.line, e.col, "a function that gives none here"),
+            None => Ok(self.dummy(t)), // (it never gives anything back)
         }
     }
 
@@ -3049,6 +3133,10 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
     // ---------- operators ----------
 
     fn arith(&mut self, op: &str, a: Value, ta: &NT, b: Value, tb: &NT, e: &Expr) -> R<(Value, NT)> {
+        if *ta == NT::Never || *tb == NT::Never {
+            self.never(); // an item of `[]`: reading it has failed
+            return Ok((self.dummy(ta), ta.clone()));
+        }
         if op == "+" {
             match (ta, tb) {
                 (NT::Str, NT::Str) => return Ok((self.rt1("jabr_str_concat", &[a, b]), NT::Str)),
@@ -3142,19 +3230,19 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
         let rt = self.ty_of(r, &mut vec![])?;
         let optional = |t: &NT| matches!(t, NT::Opt(_) | NT::None);
         if (op == "==" || op == "!=") && (optional(&lt) || optional(&rt)) {
-            let eq = if lt == NT::None || rt == NT::None {
+            let eq = if only_none(&lt) || only_none(&rt) {
                 // x == none: an optional is none when it's 0; anything else never is
-                let (other, ot) = if lt == NT::None { (r, &rt) } else { (l, &lt) };
-                if lt == NT::None {
+                let (other, ot) = if only_none(&lt) { (r, &rt) } else { (l, &lt) };
+                if only_none(&lt) {
                     self.gen(l, None)?;
                 }
                 let (v, _) = self.gen(other, None)?;
-                if rt == NT::None {
+                if !only_none(&lt) {
                     self.gen(r, None)?;
                 }
                 match (ot, v) {
+                    _ if only_none(ot) => self.b.ins().iconst(types::I8, 1),
                     (NT::Opt(_), Some(v)) => self.b.ins().icmp_imm(IntCC::Equal, v, 0),
-                    (NT::None, _) => self.b.ins().iconst(types::I8, 1),
                     _ => self.b.ins().iconst(types::I8, 0),
                 }
             } else {
@@ -3167,8 +3255,13 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
             let v = if op == "==" { eq } else { self.b.ins().bxor_imm(eq, 1) };
             return Ok((Some(v), NT::Bool));
         }
-        if !has_value(&lt) || !has_value(&rt) {
-            return self.unsupported(e.line, e.col, "comparing with none");
+        if lt == NT::Never || rt == NT::Never {
+            // an item of `[]`: reading it fails
+            self.gen(l, None)?;
+            self.gen(r, None)?;
+            let t = self.ty_of(e, &mut vec![])?;
+            let v = has_value(&t).then(|| self.dummy(&t));
+            return Ok((v, t));
         }
         let a = self.gen_val(l, &lt)?;
         let b = self.gen_val(r, &rt)?;
@@ -3177,7 +3270,7 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                 NT::Str => Ok((Some(self.str_test(b, a, 0)), NT::Bool)),
                 NT::Map(kt, _) if **kt == NT::Never => Ok((Some(self.b.ins().iconst(types::I8, 0)), NT::Bool)),
                 NT::Map(kt, _) => {
-                    let kt = (**kt).clone();
+                    let kt = filled(kt, &lt);
                     let k = self.coerce(Some(a), &lt, &kt, e)?.unwrap_or(a);
                     let i = self.map_find(b, k, &kt);
                     Ok((Some(self.b.ins().icmp_imm(IntCC::SignedGreaterThanOrEqual, i, 0)), NT::Bool))
@@ -3344,7 +3437,7 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                     return self.unsupported(target.line, target.col, "assigning into nested lists");
                 };
                 if let Some((var, NT::Map(kt, vt), _)) = self.lookup(n) {
-                    return self.map_assign(e, var, &kt, &vt, idx, op, value);
+                    return self.map_assign(e, target, var, &kt, &vt, idx, op, value);
                 }
                 let Some((var, NT::List(item), _)) = self.lookup(n) else {
                     return self.unsupported(target.line, target.col, "assigning into this value");
@@ -3571,6 +3664,18 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
         if !kwargs.is_empty() {
             return self.unsupported(e.line, e.col, "named arguments to builtins");
         }
+        if !matches!(name, "print" | "panic" | "assert") && self.takes_never(&srcs) {
+            // `len(xs[0])` where xs is always `[]`: reading the item fails
+            for s in srcs {
+                match s {
+                    Src::E(x) if !matches!(x.k, E::Lambda(..)) && !self.is_function(x) => {
+                        self.gen(x, None)?;
+                    }
+                    _ => {}
+                }
+            }
+            return Ok((None, NT::Never));
+        }
         let mut has_fn_arg = srcs.iter().skip(1).any(|s| matches!(s, Src::E(Expr { k: E::Lambda(..) | E::Name(_), .. })));
         if PIPELINE.contains(&name) && !has_fn_arg {
             // a function computed by an expression: `xs | map adder(1)`
@@ -3589,6 +3694,24 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
             }
         }
         self.call_builtin(name, srcs, e)
+    }
+
+    fn is_function(&self, x: &Expr) -> bool {
+        matches!(&x.k, E::Name(n) if self.lookup(n).is_none())
+    }
+
+    /// Is one of these arguments something that's never there (an item of `[]`)?
+    fn takes_never(&mut self, srcs: &[Src]) -> bool {
+        srcs.iter().any(|s| match s {
+            Src::V(_, t) => *t == NT::Never,
+            Src::E(x) if matches!(x.k, E::Lambda(..) | E::Lit(_) | E::Str(_) | E::List(_) | E::Map(_)) || self.is_function(x) => false,
+            Src::E(x) => {
+                let errors = self.cx.errors.len();
+                let t = self.ty_of(x, &mut vec![]);
+                self.cx.errors.truncate(errors); // (reported when it's compiled)
+                t == Ok(NT::Never)
+            }
+        })
     }
 
     /// Build a record or sum-type value: `User("Ada", age: 36)`, `Circle(1.0)`.
@@ -3935,7 +4058,9 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                     self.arg_any(it.next().unwrap())?;
                     return Ok((Some(self.ic(0)), NT::Opt(vt))); // nothing is in `{}`
                 }
-                let k = self.arg_val(it.next().unwrap(), &kt, e)?;
+                let k = it.next().unwrap();
+                let kt = filled(&kt, &self.arg_type(&k)?);
+                let k = self.arg_val(k, &kt, e)?;
                 let i = self.map_find(m, k, &kt);
                 let found = self.b.ins().icmp_imm(IntCC::SignedGreaterThanOrEqual, i, 0);
                 let some = self.b.create_block();
@@ -3959,8 +4084,8 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                 let NT::Map(mut kt, mut vt) = mt else { unreachable!() };
                 let rest: Vec<Src> = it.collect();
                 for (t, i) in [(&mut kt, 0), (&mut vt, 1)] {
-                    if let (NT::Never, Some(x)) = (&**t, rest.get(i)) {
-                        **t = self.arg_type(x)?; // `{}` holds what's put in it
+                    if let Some(x) = rest.get(i) {
+                        **t = filled(t, &self.arg_type(x)?); // `{}` holds what's put in it
                     }
                 }
                 let mt = NT::Map(kt.clone(), vt.clone());
@@ -4852,13 +4977,13 @@ fn generate_with<M: Module>(p: &Program, mid: usize, mut module: M, test: Option
     for (id, ss) in &stmts {
         for s in ss {
             let mut names = vec![];
-            called_names(s, &mut names);
+            called_names(p, *id, s, &mut names);
             queue.extend(names.into_iter().map(|n| (*id, n)));
         }
     }
     if let Some(TestCheck::Eq(e) | TestCheck::True(e)) = &check {
         let mut names = vec![];
-        called_names(e, &mut names);
+        called_names(p, mid, e, &mut names);
         queue.extend(names.into_iter().map(|n| (mid, n)));
     }
     if let Some(spec) = props {

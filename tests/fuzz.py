@@ -693,6 +693,7 @@ class Gen:
         if depth > 0:
             kinds += ["if"] * 2 + ["for"] * 3 + ["while", "match", "match", "destructure"]
             kinds += [] if self.in_block_lambda else ["return"]
+            kinds += ["none"] if self.can_io else []
         for _ in range(6):
             s = getattr(self, "s_" + self.pick(kinds))(depth)
             if s:
@@ -735,6 +736,42 @@ class Gen:
         return Stmt([f"let {n}: {type_text(t)} = {head} ->"], [("", body)])
 
     in_block_lambda = False
+
+    def s_none(self, depth):
+        """Values that are always none, and items of lists that are always empty."""
+        xs, e = self.fresh(), self.expr(self.type(1), 1)
+        c = self.expr("bool", 1)
+        kind = self.r.randrange(10)
+        if kind == 0:
+            i = self.fresh()
+            return Stmt([f"for {i} in [none, none]"], [("", [Stmt([f"print({i}, {i} == none, ", e, ")"])])])
+        if kind == 1:
+            return Stmt([f"let {xs} = (none, ", e, ", [none])"], [])
+        if kind == 2:
+            return Stmt(["print([", e, "] | map (", xs, " -> none))"])
+        if kind == 3:
+            return Stmt(["print(if ", c, " then none else none, {", self.expr("int", 1), ": none})"])
+        if kind == 4:
+            return Stmt([f"match get([], ", self.expr("int", 1), ")"],
+                        [("", [Stmt(["none -> print(", e, ")"]), Stmt([f"{xs} -> print({xs} + 1)"])])])
+        if kind == 5:
+            return Stmt(["print([[]] | map (", xs, f" -> get({xs}, 0)), none in [none], [none] == [none])"])
+        if kind == 6:
+            return Stmt([f"for {xs} in [[]]"], [("", [Stmt(["if ", c], [("", [Stmt([f"print({xs}, len({xs}))"])])])])])
+        if kind >= 8:  # a map whose values hold `[]`, and one more value
+            item = self.type(1)
+            old, new, wrap = self.pick([("[]", ("list", item), "{}"), ("(1, [])", ("list", item), "(2, {})"),
+                                        ("[[]]", ("list", item), "[{}]"), ("{}", ("map", "int", item), "{}")])
+            start = f'{{"a": {old}}}'
+            before, after = wrap.split("{}")
+            v = self.expr(new, 1)
+            if kind == 8:
+                return Stmt([f"print(put({start}, \"b\", {before}", v, f"{after}))"])
+            return Stmt([f"print([1, 2] | reduce {start} (({xs}, n{xs}) -> put({xs}, str(n{xs}), {before}", v, f"{after})))"])
+        if not self.chance(self.hazard):
+            return None
+        use = self.pick(["{}[0]", "{}[0] + 1", "len({}[0])", "-{}[0]", "({}[0], 1)", "[{}[0]]", "{}[0] == 1", "str({}[0])", "{}[0] | map (q -> q)"])
+        return Stmt([f"for {xs} in [[]]"], [("", [Stmt(["print(" + use.format(xs) + ")"])])])
 
     def s_call(self, depth):
         """Call a function held in a variable: it may change others."""

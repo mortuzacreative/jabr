@@ -283,7 +283,7 @@ pub fn typecheck(p: &Program, mid: usize) -> (Vec<JabrError>, Vec<((usize, usize
     Checker::new(p, mid).run()
 }
 
-type Snapshot = (Vec<Option<Ty>>, usize);
+type Snapshot = (Vec<Option<Ty>>, usize, usize);
 
 struct Checker<'p> {
     p: &'p Program,
@@ -299,6 +299,9 @@ struct Checker<'p> {
     let_types: Vec<((usize, usize), Ty)>,
     facts: Option<Vec<RawFact>>,
     dots: Dots,
+    dot_calls: HashSet<(usize, usize)>,
+    /// Positions and types of map keys, checked at the end when every type is known.
+    keys: Vec<(usize, usize, Ty)>,
 }
 
 impl<'p> Checker<'p> {
@@ -317,6 +320,8 @@ impl<'p> Checker<'p> {
             let_types: vec![],
             facts: if p.collect_facts { Some(vec![]) } else { None },
             dots: HashMap::new(),
+            dot_calls: HashSet::new(),
+            keys: vec![],
         }
     }
 
@@ -357,7 +362,7 @@ impl<'p> Checker<'p> {
     }
 
     fn snapshot(&self) -> Snapshot {
-        (self.subst.clone(), self.errors.len())
+        (self.subst.clone(), self.errors.len(), self.keys.len())
     }
 
     fn restore(&mut self, snap: &Snapshot) {
@@ -367,6 +372,25 @@ impl<'p> Checker<'p> {
         self.subst = snap.0.clone();
         self.subst.resize(n, None);
         self.errors.truncate(snap.1);
+        self.keys.truncate(snap.2);
+    }
+
+    fn check_keys(&mut self) {
+        for (line, col, t) in std::mem::take(&mut self.keys) {
+            if self.holds_container(&t) {
+                let msg = format!("a map key can't be or hold a list or a map, got {}", self.fmt(&t));
+                self.err(line, col, msg, "E0412", Some("use int, float, str, bool, a tuple of those or a record as the key".into()));
+            }
+        }
+    }
+
+    fn holds_container(&self, t: &Ty) -> bool {
+        match self.prune(t) {
+            Ty::List(_) | Ty::Map(..) => true,
+            Ty::Tuple(items) => items.iter().any(|x| self.holds_container(x)),
+            Ty::Opt(x) => self.holds_container(&x),
+            _ => false,
+        }
     }
 
     fn fmt(&self, t: &Ty) -> String {
@@ -545,7 +569,11 @@ impl<'p> Checker<'p> {
             }
             T::List(e) => Ty::List(Box::new(self.to_type(e, module, tv))),
             T::Map(k, v) => {
+                let (line, col) = (k.line, k.col);
                 let k = self.to_type(k, module, tv);
+                if module == Some(self.mid) {
+                    self.keys.push((line, col, k.clone()));
+                }
                 Ty::Map(Box::new(k), Box::new(self.to_type(v, module, tv)))
             }
             T::Opt(i) => Ty::Opt(Box::new(self.to_type(i, module, tv))),
@@ -711,6 +739,15 @@ impl<'p> Checker<'p> {
 
         for item in &items {
             if let Item::Type(d) = item {
+                // (for the map types in it)
+                let inside: Vec<&TypeExpr> = match &d.kind {
+                    TypeDefKind::Record(fields) => fields.iter().map(|(_, t)| t).collect(),
+                    TypeDefKind::Sum(vs) => vs.iter().flat_map(|(_, fields)| fields.iter().map(|(_, t)| t)).collect(),
+                    TypeDefKind::Alias(base, _) => vec![base],
+                };
+                for t in inside {
+                    self.ty(t, Some(self.mid));
+                }
                 if let TypeDefKind::Alias(base, Some((refine, _))) = &d.kind {
                     let sc = Scope::new(Some(&mod_scope));
                     let bt = self.ty(base, Some(self.mid));
@@ -733,6 +770,8 @@ impl<'p> Checker<'p> {
             let sc = Scope::new(Some(&mod_scope));
             self.check(&t.body, &Ty::Bool, &sc, &format!("the last line of test \"{}\"", t.name), false);
         }
+
+        self.check_keys();
 
         // fully known types only (no `?` left from inference)
         let mut types = vec![];
@@ -1146,6 +1185,7 @@ impl<'p> Checker<'p> {
             return Ty::Map(Box::new(k), Box::new(v));
         }
         let k = self.infer(&pairs[0].0, sc);
+        self.keys.push((pairs[0].0.line, pairs[0].0.col, k.clone()));
         let v = self.infer(&pairs[0].1, sc);
         for (ke, ve) in &pairs[1..] {
             let k2 = self.infer(ke, sc);
@@ -1314,6 +1354,14 @@ impl<'p> Checker<'p> {
     }
 
     fn call_builtin(&mut self, name: &str, items: Vec<Arg>, kwargs: Vec<(String, &Expr, Rc<Scope>)>, node: &Expr) -> Ty {
+        let t = self.builtin_type(name, items, kwargs, node);
+        if let (true, Ty::Map(k, _)) = (matches!(name, "put" | "to_map" | "group_by" | "count_by"), &t) {
+            self.keys.push((node.line, node.col, (**k).clone()));
+        }
+        t
+    }
+
+    fn builtin_type(&mut self, name: &str, items: Vec<Arg>, kwargs: Vec<(String, &Expr, Rc<Scope>)>, node: &Expr) -> Ty {
         if !kwargs.is_empty() {
             for (_, a, s) in kwargs {
                 self.infer(a, &s);
@@ -1488,13 +1536,18 @@ impl<'p> Checker<'p> {
         }
         if let Ty::Named(ti) = &o {
             if let Some(ft) = self.field_type(ti, name, e.line, e.col, false) {
-                self.dots.insert((e.line, e.col), Some((ti.module, ti.name.clone())));
+                // (a call seen here before stays one)
+                let known = self.dots.entry((e.line, e.col)).or_insert(None);
+                if !matches!(known, None) || !self.dot_calls.contains(&(e.line, e.col)) {
+                    *known = Some((ti.module, ti.name.clone()));
+                }
                 return ft;
             }
         }
         if let Some((t, _)) = sc.lookup(name) {
             if self.is_callable(&t) {
                 self.dots.insert((e.line, e.col), None);
+                self.dot_calls.insert((e.line, e.col));
                 if self.min_arity(&t) == 1 {
                     return self.call(&t, vec![Arg::T(ot, obj.line, obj.col)], vec![], e, name);
                 }
@@ -1522,6 +1575,7 @@ impl<'p> Checker<'p> {
                 }
             }
             Ty::Map(k, v) => {
+                self.keys.push((idx.line, idx.col, i.clone()));
                 if !self.accepts(k, &i, false) {
                     self.mismatch(idx.line, idx.col, "map key", k, &i, "E0401");
                 }
@@ -1607,6 +1661,9 @@ impl<'p> Checker<'p> {
         }
         if op == "in" {
             let c = self.prune(&rt);
+            if matches!(c, Ty::Map(..)) {
+                self.keys.push((l.line, l.col, lt.clone()));
+            }
             if !matches!(c, Ty::List(_) | Ty::Tuple(_) | Ty::Map(..) | Ty::Any | Ty::Var(_) | Ty::Str) {
                 let msg = format!("can't check `in` for {} in {}", self.fmt(&lt), self.fmt(&rt));
                 self.err(e.line, e.col, msg, "E0403", None);

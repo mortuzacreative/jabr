@@ -1,0 +1,3 @@
+# The item is read even when its list is only printed.
+for x in [[]]
+  print([x[0]])

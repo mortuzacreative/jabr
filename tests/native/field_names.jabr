@@ -1,0 +1,13 @@
+# Reading a field isn't a call, even when a function has the same name.
+type Order = {total: int, rate: float, items: [int]}
+let o = Order(3, 0.5, [1, 2])
+let first_total = o.total + ([o] | map .total | sum)
+var rate = o.rate
+let extra = 5
+
+fn total(x: Order) -> int = x.total + extra
+fn items(n: int) -> int
+  rate += 1.0
+  n * extra
+
+print(first_total, total(o), items(2), 2.items, rate, "{o.total} {o.rate}", o.items)

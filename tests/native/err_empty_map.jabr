@@ -1,0 +1,2 @@
+# A map that is always empty has no key: the error shows the one asked for.
+print(([] | count_by)["a"])

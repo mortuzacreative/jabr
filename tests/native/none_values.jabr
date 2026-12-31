@@ -1,0 +1,73 @@
+# `none` on its own is a value like any other: in variables, lists, tuples, maps and lambdas.
+type Step = Start | Go(n: int) | Stop(why: str)
+
+let a = none
+let xs = [none, none]
+print(a, a == none, xs, len(xs), none in xs, xs == [none])
+for x in xs
+  print(x, x == none)
+let t = (1, none, [none])
+print(t, t.1, t == (1, none, [none]))
+let m = {1: none}
+print(m, m[1], values(m))
+print([1, 2] | map (x -> none), xs | map (x -> 1), xs | reduce none ((p, q) -> q))
+print("{none} {[none]}", type_of(none), xs | map str)
+print(if len(xs) > 1 then none else none)
+var ys = [none]
+ys += [none]
+ys[0] = none
+print(ys, xs | zip [1, 2])
+match a
+  none -> print("nothing")
+  y -> print(y)
+
+fn quiet(x: int) -> none
+  if x > 1
+    return
+  none
+fn early(x: int) -> none
+  if x > 1
+    return none
+fn checked(x: int) -> none ! str
+  if x > 1
+    return Err("big")
+  Ok(none)
+fn each(xs: [int], f: int -> none) -> int uses io
+  for x in xs
+    print(f(x))
+  len(xs)
+fn show(b: bool) -> int uses io
+  if b
+    print("shown")
+  let u = if b then print("yes") else print("no")
+  print(u)
+  1
+print(quiet(1), quiet(2), early(1), early(2), checked(1), checked(2))
+print(each([1, 2], quiet), each([3], x -> none), show(true), show(false))
+
+# reduce from a variant without fields: it's the first value, not the function
+print([1, 2] | reduce Start ((s, n) -> Go(n)), [1] | reduce Start ((s, n) -> s))
+match ([0] | reduce Start ((s, n) -> s))
+  Stop("ab") -> print("stop")
+  _ -> print("other")
+
+# items of a list that's always empty
+let e = []
+match get(e, 0)
+  none -> print("no item")
+  x -> print(x + 1)
+for x in [[]]
+  if len(x) > 0
+    print(x[0] + 1, len(x[0]), -x[0], [x[0]], x[0] == 1)
+for (p, q) in e
+  print(p, q)
+
+# a function that's only named in a variable
+let half: int -> float = halve
+fn halve(x: int) -> float = x / 2
+print(half(3))
+
+# looking things up in a map or list that's always empty
+let counts = [] | count_by
+print(get(counts, "a"), "a" in counts, put(counts, "a", 3), unwrap_or(get(counts, "b"), 7))
+print(get([] | count_by, 1.5), get([] | count_by, true), 2 in e)

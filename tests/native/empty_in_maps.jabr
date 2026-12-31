@@ -1,0 +1,12 @@
+# What's added to a map whose values or keys hold an always-empty list (`[]`, whose item type
+# isn't known) keeps its own items.
+print(put({"a": []}, "q", ["b"]), put(to_map([("a", [])]), "q", "x y".split(" ")))
+print(put({"a": (1, [])}, "q", (2, ["b"])), put({"a": {}}, "b", {1: [2]}))
+print(put({"a": [[]]}, "b", [["x"], []]))
+print([1, 2] | reduce {"a": []} ((acc, x) -> put(acc, str(x), [x])))
+let m = [] | count_by (x -> (x, ""))
+print(get(m, (1, "")), (1, "") in m, contains(m, (1, "")), len(m), remove(m, (1, "")))
+var flags = {"a": ([], true)}
+flags = put(flags, "b", ([true, false], false))
+print(flags, flags["b"].0[1])
+print(put({1: none}, 2, none), get({(1, none): 1}, (1, none)))

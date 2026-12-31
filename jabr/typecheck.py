@@ -220,6 +220,9 @@ def typecheck(interp, m):
     return Checker(interp, m).run()
 
 
+KEY_FIX = "use int, float, str, bool, a tuple of those or a record as the key"
+
+
 class Checker:
     def __init__(self, interp, m):
         self.I = interp
@@ -230,6 +233,7 @@ class Checker:
         self.ret = None  # expected return type of the current fn; None at top level
         self.fn_name = None
         self._fn_cache = {}
+        self.keys = []  # (node, type) of map keys, checked at the end when every type is known
 
     # ---------- errors ----------
 
@@ -257,11 +261,25 @@ class Checker:
         return t
 
     def snapshot(self):
-        return dict(self.subst), len(self.errors)
+        return dict(self.subst), len(self.errors), len(self.keys)
 
     def restore(self, snap):
         self.subst = dict(snap[0])
         del self.errors[snap[1]:]
+        del self.keys[snap[2]:]
+
+    def check_keys(self):
+        for node, t in self.keys:
+            if self.holds_container(t):
+                self.err(node, f"a map key can't be or hold a list or a map, got {self.fmt(t)}", "E0412", fix=KEY_FIX)
+
+    def holds_container(self, t):
+        t = self.prune(t)
+        if type(t) is TupleT:
+            return any(self.holds_container(x) for x in t.items)
+        if type(t) is OptT:
+            return self.holds_container(t.inner)
+        return type(t) in (ListT, MapT)
 
     def fmt(self, t):
         t = self.prune(t)
@@ -406,7 +424,10 @@ class Checker:
         if c is TList:
             return ListT(self.to_type(node.elem, module, tvars))
         if c is TMap:
-            return MapT(self.to_type(node.key, module, tvars), self.to_type(node.value, module, tvars))
+            key = self.to_type(node.key, module, tvars)
+            if module is self.m:
+                self.keys.append((node.key, key))
+            return MapT(key, self.to_type(node.value, module, tvars))
         if c is TOpt:
             return OptT(self.to_type(node.inner, module, tvars))
         if c is TResult:
@@ -501,6 +522,11 @@ class Checker:
         self.mod_scope = mod
 
         for item in self.m.ast.items:
+            if isinstance(item, TypeDef):  # (for the map types in it)
+                for _, fields in [(None, item.fields or [])] + list(item.variants or []):
+                    for _, t in fields:
+                        self.to_type(t, self.m)
+                self.to_type(item.base, self.m)
             if isinstance(item, TypeDef) and item.refine is not None:
                 sc = Scope(mod)
                 sc.vars["it"] = (self.to_type(item.base, self.m), False)
@@ -515,6 +541,7 @@ class Checker:
             self.ret, self.fn_name = None, None
             self.check(t.body, BOOL, Scope(mod), f'the last line of test "{t.name}"')
 
+        self.check_keys()
         seen, out = set(), []
         for e in self.errors:
             key = (e.line, e.col, e.code, e.msg)
@@ -667,6 +694,7 @@ class Checker:
         if not e.pairs:
             return MapT(self.fresh(), self.fresh())
         k = self.infer(e.pairs[0][0], sc)
+        self.keys.append((e.pairs[0][0], k))
         v = self.infer(e.pairs[0][1], sc)
         for ke, ve in e.pairs[1:]:
             k2, v2 = self.infer(ke, sc), self.infer(ve, sc)
@@ -790,6 +818,12 @@ class Checker:
         return f.ret
 
     def call_builtin(self, name, items, kwargs, node):
+        t = self.builtin_type(name, items, kwargs, node)
+        if name in ("put", "to_map", "group_by", "count_by") and type(t) is MapT:
+            self.keys.append((node, t.key))
+        return t
+
+    def builtin_type(self, name, items, kwargs, node):
         if kwargs:
             for _, a, s in kwargs:
                 self.infer(a, s)
@@ -903,6 +937,7 @@ class Checker:
                 self.err(e.index, f"an index must be an int, got {self.fmt(i)}", "E0401")
             return o.elem if c is ListT else STR
         if c is MapT:
+            self.keys.append((e.index, i))
             if not self.accepts(o.key, i):
                 self.mismatch(e.index, "map key", o.key, i)
             return o.value
@@ -969,6 +1004,8 @@ class Checker:
             return BOOL
         if op == "in":
             c = self.prune(rt)
+            if type(c) is MapT:
+                self.keys.append((e.left, lt))
             if type(c) not in (ListT, TupleT, MapT, AnyT, Var) and c is not STR:
                 self.err(e, f"can't check `in` for {self.fmt(lt)} in {self.fmt(rt)}", "E0403")
             return BOOL

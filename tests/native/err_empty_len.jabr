@@ -1,0 +1,2 @@
+# Reading an item of a list that is always empty fails there.
+print(len([][0]))

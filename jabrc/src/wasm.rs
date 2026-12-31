@@ -148,6 +148,20 @@ impl Ty {
     }
 }
 
+/// The type of a value that's kept: `none` alone is an optional that's always empty.
+fn held(t: Ty) -> Ty {
+    if t == Ty::None {
+        Ty::opt(Ty::Never)
+    } else {
+        t
+    }
+}
+
+/// Always none?
+fn only_none(t: &Ty) -> bool {
+    matches!(t, Ty::None) || matches!(t, Ty::Opt(x) if **x == Ty::Never)
+}
+
 /// The type of a value that may be either a or b (the branches of an `if`, list items).
 fn join(a: &Ty, b: &Ty) -> Ty {
     match (a, b) {
@@ -163,6 +177,21 @@ fn join(a: &Ty, b: &Ty) -> Ty {
         (Ty::Res(a, b), Ty::Res(c, d)) => Ty::Res(Box::new(join(a, c)), Box::new(join(b, d))),
         (Ty::Map(a, b), Ty::Map(c, d)) => Ty::Map(Box::new(join(a, c)), Box::new(join(b, d))),
         _ => Ty::None,
+    }
+}
+
+/// t with its unknown parts (the items of `[]`) as they are in x, a value used with it.
+/// Nothing else changes, so a value of type t already is one of the new type.
+fn filled(t: &Ty, x: &Ty) -> Ty {
+    match (t, x) {
+        (Ty::Never, x) => held(x.clone()),
+        (Ty::List(a), Ty::List(b)) => Ty::list(filled(a, b)),
+        (Ty::Tuple(a), Ty::Tuple(b)) if a.len() == b.len() => Ty::Tuple(a.iter().zip(b).map(|(a, b)| filled(a, b)).collect()),
+        (Ty::Map(a, b), Ty::Map(c, d)) => Ty::Map(Box::new(filled(a, c)), Box::new(filled(b, d))),
+        (Ty::Opt(a), Ty::Opt(b)) => Ty::opt(filled(a, b)),
+        (Ty::Opt(a), b) if *b != Ty::None => Ty::opt(filled(a, b)),
+        (Ty::Res(a, b), Ty::Res(c, d)) => Ty::Res(Box::new(filled(a, c)), Box::new(filled(b, d))),
+        _ => t.clone(),
     }
 }
 
@@ -509,7 +538,7 @@ impl<'p> Cx<'p> {
                 "float" => (Ty::Float, vec![]),
                 "bool" => (Ty::Bool, vec![]),
                 "str" => (Ty::Str, vec![]),
-                "none" => (Ty::None, vec![]),
+                "none" => (held(Ty::None), vec![]),
                 _ => {
                     let ti = self.type_info(n, module)?;
                     let TiKind::Alias(base, rule) = &ti.kind else { return Some((Ty::Named(ti), vec![])) };
@@ -1166,7 +1195,7 @@ impl<'a, 'p> Fb<'a, 'p> {
                 return Ok(t.clone());
             }
         }
-        let r = self.dry_run(|fb| fb.gen(e, None));
+        let r = self.dry_run(|fb| fb.gen(e, None)).map(held);
         if let Ok(t) = &r {
             if self.in_lambda == 0 {
                 self.memo.insert(key, t.clone());
@@ -1370,9 +1399,10 @@ impl<'a, 'p> Fb<'a, 'p> {
             Some(w) => self.gen_as(e, w)?,
             None => self.gen(e, None)?,
         };
-        if !t.has_value() {
-            return self.cx.unsupported(e.line, e.col, "a value that is none here");
+        if t == Ty::None {
+            self.i64c(0);
         }
+        let t = held(t);
         let l = self.local(&t);
         self.set(l);
         Ok((l, t))
@@ -1421,7 +1451,10 @@ impl<'a, 'p> Fb<'a, 'p> {
                 self.i64c(v);
                 Ok(Ty::Str)
             }
-            E::Lit(Lit::None) => Ok(Ty::None),
+            E::Lit(Lit::None) => {
+                self.i64c(0);
+                Ok(held(Ty::None))
+            }
             E::Str(parts) => {
                 // every piece first, then join them
                 let mut pieces = vec![];
@@ -1496,6 +1529,9 @@ impl<'a, 'p> Fb<'a, 'p> {
                         (kt, vt)
                     }
                 };
+                if !pairs.is_empty() && (kt == Ty::Never || vt == Ty::Never) {
+                    return self.never(&pairs.iter().flat_map(|(k, v)| [k, v]).collect::<Vec<_>>());
+                }
                 self.host("map_new");
                 let m = self.ptr();
                 self.set(m);
@@ -1559,6 +1595,7 @@ impl<'a, 'p> Fb<'a, 'p> {
                         self.op(0x7d);
                         Ok(Ty::Int)
                     }
+                    Ty::Never => Ok(t),
                     _ => self.cx.unsupported(e.line, e.col, "`-` on this value"),
                 }
             }
@@ -1620,7 +1657,7 @@ impl<'a, 'p> Fb<'a, 'p> {
                             // `var xs = []`: the type checker worked out what it will hold
                             if let Some(text) = self.cx.p.inferred.get(&(self.cx.mid, e.line, e.col)).cloned() {
                                 if let Some((known, _)) = crate::parser::parse_type_text(&text).ok().and_then(|te| self.cx.resolve_in(&te, self.cx.mid)) {
-                                    t = known;
+                                    t = held(known);
                                 }
                             }
                         }
@@ -1632,12 +1669,13 @@ impl<'a, 'p> Fb<'a, 'p> {
                         (t, vec![])
                     }
                 };
-                if !t.has_value() {
-                    if matches!(pat.k, P::Wild) {
-                        return Ok(Ty::None);
-                    }
-                    return self.cx.unsupported(e.line, e.col, "a variable holding none");
+                if !t.has_value() && matches!(pat.k, P::Wild) {
+                    return Ok(Ty::None);
                 }
+                if t == Ty::None {
+                    self.i64c(0);
+                }
+                let t = held(t);
                 let l = self.local(&t);
                 self.set(l);
                 if !refines.is_empty() {
@@ -1837,6 +1875,9 @@ impl<'a, 'p> Fb<'a, 'p> {
             }
         };
         let mut vals = vec![];
+        if item == Ty::Never && !items.is_empty() {
+            return self.never(&items.iter().collect::<Vec<_>>());
+        }
         if item.has_value() {
             for x in items {
                 vals.push(self.gen_local(x, Some(&item))?.0);
@@ -2162,7 +2203,8 @@ impl<'a, 'p> Fb<'a, 'p> {
                 Ok(item)
             }
             Ty::Map(kt, vt) => {
-                let (kt, vt) = ((**kt).clone(), (**vt).clone());
+                let (mut kt, vt) = ((**kt).clone(), (**vt).clone());
+                kt = filled(&kt, &self.type_of(idx)?); // always empty: the error shows the key
                 let m = match &obj.k {
                     E::Name(n) => match self.named(n, &[idx]) {
                         Some((l, _)) => l,
@@ -2376,7 +2418,7 @@ impl<'a, 'p> Fb<'a, 'p> {
                             self.gen_local(value, Some(&vt))?.0
                         } else {
                             let cur = self.local(&vt);
-                            self.map_get(l, k, &kt, &vt, idx);
+                            self.map_get(l, k, &kt, &vt, target);
                             self.set(cur);
                             let whole = combined(self.cx, &current);
                             self.with_item(cur, &vt, &whole)?
@@ -2436,6 +2478,18 @@ impl<'a, 'p> Fb<'a, 'p> {
         Ok(v)
     }
 
+    /// Compile these, one of which never gives a value (reading an item of `[]` fails).
+    fn never(&mut self, args: &[&Expr]) -> R<Ty> {
+        for a in args {
+            let t = self.gen(a, None)?;
+            if t.has_value() {
+                self.drop_();
+            }
+        }
+        self.op(0x00);
+        Ok(Ty::Never)
+    }
+
     fn binary(&mut self, e: &Expr, op: &str, l: &Expr, r: &Expr) -> R<Ty> {
         if op == "and" || op == "or" {
             self.gen_as(l, &Ty::Bool)?;
@@ -2461,28 +2515,31 @@ impl<'a, 'p> Fb<'a, 'p> {
             return Ok(t);
         }
         let (lt, rt) = (self.type_of(l)?, self.type_of(r)?);
-        if op == "==" || op == "!=" {
+        if lt == Ty::Never || rt == Ty::Never {
+            // an item of `[]`: reading it fails
+            self.never(&[l, r])?;
+            return Ok(if matches!(op, "==" | "!=" | "<" | ">" | "<=" | ">=") { Ty::Bool } else { Ty::Never });
+        }
+        if (op == "==" || op == "!=") && (only_none(&lt) || only_none(&rt)) {
             // x == none
-            for (a, at, b) in [(l, &lt, r), (r, &rt, l)] {
-                if !matches!(b.k, E::Lit(Lit::None)) {
+            let (tested, both) = (only_none(&lt) as usize, only_none(&lt) && only_none(&rt));
+            for (i, a) in [l, r].into_iter().enumerate() {
+                let t = self.gen(a, None)?;
+                if i == tested && !both && matches!(t, Ty::Opt(_)) {
+                    self.op(0x50);
                     continue;
                 }
-                if matches!(at, Ty::Opt(_)) {
-                    self.gen(a, None)?;
-                    self.op(0x50);
-                } else {
-                    // a plain value is never none
-                    let t = self.gen(a, None)?;
-                    if t.has_value() {
-                        self.drop_();
-                    }
-                    self.i32c(!t.has_value() as i32);
+                if t.has_value() {
+                    self.drop_();
                 }
-                if op == "!=" {
-                    self.op(0x45);
+                if i == tested {
+                    self.i32c(both as i32); // a plain value is never none
                 }
-                return Ok(Ty::Bool);
             }
+            if op == "!=" {
+                self.op(0x45);
+            }
+            return Ok(Ty::Bool);
         }
         if lt == Ty::Str && rt == Ty::Str {
             self.pair(l, &lt, r, &rt)?;
@@ -2893,6 +2950,13 @@ impl<'a, 'p> Fb<'a, 'p> {
                 }
                 Ok(())
             }
+            (_, Ty::Never) => {
+                // an item of `[]`: this never runs
+                for n in pat_binds(pat) {
+                    self.bind(&n, v, Ty::Never, mutable);
+                }
+                Ok(())
+            }
             _ => self.cx.unsupported(pat.line, pat.col, "this pattern"),
         }
     }
@@ -3108,8 +3172,8 @@ impl<'a, 'p> Fb<'a, 'p> {
 
     fn gen_match(&mut self, e: &Expr, subject: &Expr, arms: &[(Pat, Expr)], want: Option<&Ty>) -> R<Ty> {
         let st = self.type_of(subject)?;
-        if !st.has_value() {
-            return self.cx.unsupported(subject.line, subject.col, "matching on none");
+        if st == Ty::Never {
+            return self.never(&[subject]);
         }
         let t = match want {
             Some(w) => w.clone(),
@@ -3138,10 +3202,12 @@ impl<'a, 'p> Fb<'a, 'p> {
             let at = arm_type(&st, arms, i);
             let pv = if at != st {
                 let pv = self.temp(&at);
-                self.get(v);
-                self.addr();
-                self.load_slot(&at, 0);
-                self.set(pv);
+                if at != Ty::Never {
+                    self.get(v);
+                    self.addr();
+                    self.load_slot(&at, 0);
+                    self.set(pv);
+                }
                 pv
             } else {
                 v
@@ -3167,6 +3233,11 @@ impl<'a, 'p> Fb<'a, 'p> {
 
     /// [] -> i32: whether local v (type t) matches pat; binds the pattern's names as it goes.
     fn test_pat(&mut self, pat: &Pat, v: u32, t: &Ty) -> R<()> {
+        if *t == Ty::Never {
+            self.bind_pat(pat, v, t, false)?;
+            self.i32c(1);
+            return Ok(());
+        }
         match &pat.k {
             P::Wild => self.i32c(1),
             P::Bind(n) => {
@@ -3429,7 +3500,7 @@ impl<'a, 'p> Fb<'a, 'p> {
             self.cx.errors.truncate(errors);
             return Ok(Ty::Never);
         }
-        r
+        r.map(held)
     }
 
     // ----- function values -----
@@ -3720,11 +3791,11 @@ impl<'a, 'p> Fb<'a, 'p> {
     fn map_builtin(&mut self, n: &str, args: &[&Expr], kt: &Ty, vt: &Ty, e: &Expr) -> R<Ty> {
         // `{}`: what it will hold is what it's asked about
         let (mut k, mut v) = (kt.clone(), vt.clone());
-        if k == Ty::Never && args.len() > 1 {
-            k = self.type_of(args[1])?;
+        if args.len() > 1 {
+            k = filled(&k, &self.type_of(args[1])?);
         }
-        if v == Ty::Never && args.len() > 2 {
-            v = self.type_of(args[2])?;
+        if args.len() > 2 {
+            v = filled(&v, &self.type_of(args[2])?);
         }
         let (kt, vt) = (&k, &v);
         let mt = Ty::Map(Box::new(kt.clone()), Box::new(vt.clone()));
@@ -3867,6 +3938,12 @@ impl<'a, 'p> Fb<'a, 'p> {
             _ if lower::TAKES_FN.contains(&n) => vec![],
             _ => args.iter().map(|a| self.type_of(a)).collect::<R<Vec<_>>>()?,
         };
+        if types.contains(&Ty::Never) && !matches!(n, "print" | "panic" | "assert") {
+            return self.never(args);
+        }
+        if lower::TAKES_FN.contains(&n) && !args.is_empty() && self.type_of(args[0])? == Ty::Never {
+            return self.never(&args[..1]);
+        }
         let t0 = types.first().cloned().unwrap_or(Ty::Never);
         match (n, args.len()) {
             ("count_by", 1 | 2) | ("group_by", 2) => {
@@ -4348,9 +4425,6 @@ impl<'a, 'p> Fb<'a, 'p> {
                     Some(Ty::List(w)) if **w != Ty::Never => (**w).clone(),
                     _ => self.apply_type(f, &[item.clone()])?,
                 };
-                if !out_item.has_value() && item != Ty::Never {
-                    return self.cx.unsupported(f.line, f.col, "map with a function that gives none");
-                }
                 let len = self.len_local(l);
                 let out = self.new_list_local(len, &out_item);
                 self.each(l, &item, &mut |fb, x, i| {
@@ -5050,7 +5124,7 @@ pub fn compile(p: &Program, mid: usize) -> Result<Vec<u8>, Vec<JabrError>> {
                 }
             });
             let mut names = vec![];
-            called_names(s, &mut names);
+            called_names(p, *id, s, &mut names);
             seeds.extend(names.into_iter().map(|n| (*id, n)));
         }
     }
