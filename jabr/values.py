@@ -72,10 +72,10 @@ class UserFn(Fn):
 
 
 class Closure(Fn):
-    __slots__ = ("params", "body", "env")
+    __slots__ = ("params", "body", "env", "module")
 
-    def __init__(self, params, body, env):
-        self.params, self.body, self.env = params, body, env
+    def __init__(self, params, body, env, module):
+        self.params, self.body, self.env, self.module = params, body, env, module
 
 
 class Ctor(Fn):

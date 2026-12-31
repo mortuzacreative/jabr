@@ -1,0 +1,10 @@
+# Effects of function values: the innermost function counts.
+fn loud(x: int) -> int uses io
+  print("loud {x}")
+  x
+
+fn ap(x: int, f: int -> int) -> int = f(x)
+
+fn ap_io(x: int, f: int -> int) -> int uses io = f(x)
+
+print(ap_io(1, y -> ap(y, z -> loud(z))))

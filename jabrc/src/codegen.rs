@@ -25,7 +25,7 @@ use cranelift_module::{default_libcall_names, DataDescription, DataId, FuncId, L
 use crate::ast::*;
 use crate::error::JabrError;
 use crate::lower::{called_names, index_only, let_name, pat_binds, qualify, var_copy_ok, AT_SITE};
-use crate::program::{Program, TiKind, TypeInfo, Val};
+use crate::program::{builtin_effects, effect_bits, Program, TiKind, TypeInfo, Val};
 use crate::rt;
 
 /// Nested calls allowed before reporting a stack overflow (E0711).
@@ -570,6 +570,17 @@ fn range_call(e: &Expr) -> Option<&[Expr]> {
     }
 }
 
+/// Whose effects the code being compiled may use.
+#[derive(Clone)]
+enum Who {
+    /// the top level and tests: any
+    Any,
+    /// this function's
+    Fn(Rc<FnDef>),
+    /// a function value: those of the function that calls it, known when it runs
+    Caller,
+}
+
 struct Gen<'a, 'p, M: Module> {
     cx: &'a mut Cx<'p, M>,
     b: FunctionBuilder<'a>,
@@ -593,6 +604,7 @@ struct Gen<'a, 'p, M: Module> {
     root: Rc<Vec<Expr>>,
     /// the loops around the code being compiled: where `break` and `continue` go
     loops: Vec<(cranelift_codegen::ir::Block, cranelift_codegen::ir::Block)>,
+    who: Who,
 }
 
 impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
@@ -3879,6 +3891,7 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
             let v = self.arg_val(s, &info.params[i], e)?;
             args.push(v);
         }
+        self.check_effects(effect_bits(&info.def.effects), &info.def.name, e);
         for i in 0..n {
             let what = format!("argument '{}' of {}", info.names[i], info.def.name);
             self.check_refines(&info.refines[i].clone(), args[i], &info.params[i], &what, e.line, e.col)?;
@@ -3886,7 +3899,20 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
         {
             for (expr, text) in &info.def.requires {
                 let names = (0..n).map(|i| (info.names[i].clone(), args[i], info.params[i].clone())).collect();
-                let ok = self.elsewhere(info.module, names, expr, |g| g.gen_val(expr, &NT::Bool))?;
+                let who = std::mem::replace(&mut self.who, Who::Fn(info.def.clone()));
+                let calls = crate::lower::may_call(expr);
+                if calls {
+                    let addr = self.depth_addr();
+                    let top = self.b.ins().load(types::I64, MemFlags::trusted(), addr, 0);
+                    let slot = self.b.ins().iadd_imm(top, 8);
+                    self.mark_running(&info.def.name, effect_bits(&info.def.effects), addr, slot);
+                }
+                let ok = self.elsewhere(info.module, names, expr, |g| g.gen_val(expr, &NT::Bool));
+                if calls {
+                    self.leave();
+                }
+                self.who = who;
+                let ok = ok?;
                 let bad = self.b.ins().bxor_imm(ok, 1);
                 let msg = self.cx.msg(
                     e.line,
@@ -3901,7 +3927,7 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                 self.fail_if_values(bad, msg, vals);
             }
         }
-        self.enter(&info.def.name, e.line, e.col);
+        self.enter(&info.def.name, effect_bits(&info.def.effects), e.line, e.col);
         let f = self.fref(info.id);
         let call = self.b.ins().call(f, &args);
         let v = self.b.inst_results(call).first().copied();
@@ -3918,6 +3944,13 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
     fn call_builtin(&mut self, name: &str, srcs: Vec<Src>, e: &Expr) -> R<(Option<Value>, NT)> {
         if name == "print" {
             return self.gen_print(srcs, e);
+        }
+        let needed = effect_bits(builtin_effects(name));
+        let mut srcs = srcs;
+        if needed != 0 && !matches!(self.who, Who::Any) {
+            // checked after the arguments, as in the interpreter
+            srcs = srcs.into_iter().map(|s| self.arg_any(s).map(|(v, t)| Src::V(v, t))).collect::<R<_>>()?;
+            self.check_effects(needed, name, e);
         }
         let n = srcs.len();
         match (name, n) {
@@ -4534,7 +4567,7 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
     }
 
     /// All the arguments are evaluated before anything is printed: they may print too, or fail.
-    fn gen_print(&mut self, srcs: Vec<Src>, _e: &Expr) -> R<(Option<Value>, NT)> {
+    fn gen_print(&mut self, srcs: Vec<Src>, e: &Expr) -> R<(Option<Value>, NT)> {
         enum Piece<'t> {
             Text(&'t str),
             Val(Option<Value>, NT),
@@ -4565,6 +4598,7 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                 Src::V(v, t) => pieces.push(Piece::Val(Some(*v), t.clone())),
             }
         }
+        self.check_effects(effect_bits(builtin_effects("print")), "print", e);
         for p in pieces {
             match p {
                 Piece::Text(t) => self.print_text(t),
@@ -4602,7 +4636,34 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
         self.b.switch_to_block(cont);
     }
 
-    fn enter(&mut self, name: &str, line: usize, col: usize) {
+    /// Stop unless the function running may use the effects `needed` (bits).
+    fn check_effects(&mut self, needed: u8, via: &str, e: &Expr) {
+        let (text, fix) = crate::lower::effect_error(via);
+        let def = match self.who.clone() {
+            Who::Any => return,
+            Who::Caller if needed == 0 => return,
+            Who::Caller => {
+                let msg = self.cx.msg(e.line, e.col, "E0501", text, fix);
+                let (msg, needed) = (self.ic(msg), self.ic(needed as i64));
+                self.rt("jabr_effects", &[msg, needed]);
+                return;
+            }
+            Who::Fn(d) => d,
+        };
+        let has = effect_bits(&def.effects);
+        if needed & !has == 0 {
+            return;
+        }
+        let msg = self.cx.msg(e.line, e.col, "E0501", text, fix);
+        let m = &mut self.cx.messages[msg as usize];
+        for part in crate::lower::effect_parts(&def.name, has, needed) {
+            *m = m.replacen('\u{1}', &part, 1);
+        }
+        let always = self.b.ins().iconst(types::I8, 1);
+        self.fail_if(always, msg, None);
+    }
+
+    fn enter(&mut self, name: &str, effects: u8, line: usize, col: usize) {
         self.gc_poll();
         // rt::CALL_TOP points at the innermost running function's name slot; this call takes
         // the next one (so the depth is counted by the pointer itself)
@@ -4622,8 +4683,13 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
             Some("check that the recursion reaches its base case".into()),
         );
         self.fail_if(too_deep, msg, None);
-        // remember which function runs at this depth, for the "in fn ..." lines of errors
-        let name_id = self.cx.string_data(name);
+        self.mark_running(name, effects, addr, slot);
+    }
+
+    /// Remember which function runs at this depth, for the "in fn ..." lines of errors.
+    fn mark_running(&mut self, name: &str, effects: u8, addr: Value, slot: Value) {
+        // (the byte after the name's NUL holds its effects, for rt::jabr_effects)
+        let name_id = self.cx.string_data(&format!("{}\0{}", name, (b'@' + effects) as char));
         let name_gv = self.cx.module.declare_data_in_func(name_id, self.b.func);
         let name_ptr = self.b.ins().global_value(types::I64, name_gv);
         self.b.ins().store(MemFlags::trusted(), name_ptr, slot, 0);
@@ -5137,7 +5203,7 @@ fn generate_with<M: Module>(p: &Program, mid: usize, mut module: M, test: Option
         let mut b = FunctionBuilder::new(&mut ctx.func, &mut fctx);
         let entry = b.create_block();
         b.switch_to_block(entry);
-        let mut g = Gen { cx: &mut cx, b, scopes: vec![HashMap::new()], info: None, frefs: HashMap::new(), toplevel_names: HashSet::new(), hoisted: HashMap::new(), globals: HashMap::new(), cells: HashMap::new(), cell_names: None, top: false, root: Rc::new(vec![]), loops: vec![] };
+        let mut g = Gen { cx: &mut cx, b, scopes: vec![HashMap::new()], info: None, frefs: HashMap::new(), toplevel_names: HashSet::new(), hoisted: HashMap::new(), globals: HashMap::new(), cells: HashMap::new(), cell_names: None, top: false, root: Rc::new(vec![]), loops: vec![], who: Who::Any };
         g.root = Rc::new(stmts.iter().flat_map(|(_, ss)| ss.iter().cloned()).collect());
         let mut ok = true;
         g.top = true;
@@ -5171,7 +5237,7 @@ fn generate_with<M: Module>(p: &Program, mid: usize, mut module: M, test: Option
             if let Some(info) = g.cx.fns.get(&(mid, "main".to_string())).cloned() {
                 if info.params.is_empty() {
                     let (line, col) = (info.def.line, info.def.col);
-                    g.enter("main", line, col);
+                    g.enter("main", effect_bits(&info.def.effects), line, col);
                     let f = g.fref(info.id);
                     g.b.ins().call(f, &[]);
                     g.leave();
@@ -5215,6 +5281,7 @@ fn generate_with<M: Module>(p: &Program, mid: usize, mut module: M, test: Option
                 top: false,
                 root: Rc::new(vec![info.def.body.clone()]),
                 loops: vec![],
+                who: Who::Fn(info.def.clone()),
             };
             let contracts = info.def.ensures.iter().map(|(e, _)| e);
             g.bind_globals(std::iter::once(&info.def.body).chain(contracts));
@@ -5272,7 +5339,7 @@ fn generate_with<M: Module>(p: &Program, mid: usize, mut module: M, test: Option
                 b.append_block_params_for_function_params(entry);
                 b.switch_to_block(entry);
                 let args = b.block_params(entry)[0];
-                let mut g = Gen { cx: &mut cx, b, scopes: vec![HashMap::new()], info: None, frefs: HashMap::new(), toplevel_names: HashSet::new(), hoisted: HashMap::new(), globals: HashMap::new(), cells: HashMap::new(), cell_names: None, top: false, root: Rc::new(vec![]), loops: vec![] };
+                let mut g = Gen { cx: &mut cx, b, scopes: vec![HashMap::new()], info: None, frefs: HashMap::new(), toplevel_names: HashSet::new(), hoisted: HashMap::new(), globals: HashMap::new(), cells: HashMap::new(), cell_names: None, top: false, root: Rc::new(vec![]), loops: vec![], who: Who::Any };
                 let srcs: Vec<Src> = info.params.iter().enumerate().map(|(k, t)| Src::V(g.obj_get(args, k, t), t.clone())).collect();
                 let at = Expr::new(E::Lit(Lit::None), info.def.line, info.def.col);
                 let res = g.call_user(&info, srcs, &[], &at);
@@ -5304,7 +5371,7 @@ fn generate_with<M: Module>(p: &Program, mid: usize, mut module: M, test: Option
                 b.append_block_params_for_function_params(entry);
                 b.switch_to_block(entry);
                 let bits = b.block_params(entry)[0];
-                let mut g = Gen { cx: &mut cx, b, scopes: vec![HashMap::new()], info: None, frefs: HashMap::new(), toplevel_names: HashSet::new(), hoisted: HashMap::new(), globals: HashMap::new(), cells: HashMap::new(), cell_names: None, top: false, root: Rc::new(vec![]), loops: vec![] };
+                let mut g = Gen { cx: &mut cx, b, scopes: vec![HashMap::new()], info: None, frefs: HashMap::new(), toplevel_names: HashSet::new(), hoisted: HashMap::new(), globals: HashMap::new(), cells: HashMap::new(), cell_names: None, top: false, root: Rc::new(vec![]), loops: vec![], who: Who::Any };
                 let mut all = g.b.ins().iconst(types::I8, 1);
                 let mut res = Ok(());
                 if let Some((nt, refines)) = &resolved {
@@ -5357,7 +5424,7 @@ fn generate_with<M: Module>(p: &Program, mid: usize, mut module: M, test: Option
                 Ok(b) => vec![b.clone()],
                 Err(_) => vec![],
             });
-            let mut g = Gen { cx: &mut cx, b, scopes: vec![HashMap::new()], info: None, frefs: HashMap::new(), toplevel_names: HashSet::new(), hoisted: HashMap::new(), globals: HashMap::new(), cells: HashMap::new(), cell_names: None, top: false, root, loops: vec![] };
+            let mut g = Gen { cx: &mut cx, b, scopes: vec![HashMap::new()], info: None, frefs: HashMap::new(), toplevel_names: HashSet::new(), hoisted: HashMap::new(), globals: HashMap::new(), cells: HashMap::new(), cell_names: None, top: false, root, loops: vec![], who: Who::Caller };
             let res = match &pd.body {
                 Err(info) => {
                     // a user function used as a value: call it, with its contract checked and

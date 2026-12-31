@@ -577,7 +577,8 @@ export async function runModule(bytes, out, err, { stress = false } = {}) {
     }
   }
 
-  const failWith = (msg, vals) => {
+  // `called`: a function whose contract is being checked at a call (not on the engine's stack yet)
+  const failWith = (msg, vals, called = "") => {
     let m = text(msg);
     if (m[0] === "\u0002") {
       // in the contract of a function called through a value: \u0002CODE\u0003TEXT\u0003REST, and
@@ -586,7 +587,9 @@ export async function runModule(bytes, out, err, { stress = false } = {}) {
       m = text(instance.exports.site.value).replace("\u0005", () => code).replace("\u0004", () => what) + rest;
     }
     for (const v of vals) m = m.replace("\u0001", () => v);
-    err(m + trace());
+    const where = trace();
+    const inCalled = called && `\n  in fn ${called}`;
+    err(m + (where === inCalled || where.startsWith(inCalled + "\n") ? "" : inCalled) + where);
     throw new JabrStop();
   };
 
@@ -601,6 +604,14 @@ export async function runModule(bytes, out, err, { stress = false } = {}) {
       line = [];
     },
     fail: (s) => failWith(s, values),
+    // a function value used effects the function running doesn't declare; `running` is its name,
+    // with the effects it has in bits 28 to 31 (in the order fs, net, io, db)
+    fail_effects: (msg, running, needed) => {
+      const has = Number((running >> 28n) & 15n);
+      const name = text(running & ~(15n << 28n));
+      const list = (bits) => [["db", 8], ["fs", 1], ["io", 4], ["net", 2]].filter(([, b]) => bits & b).map(([n]) => n).join(", ");
+      failWith(msg, [name, list(needed & ~has), list(needed | has), name], name);
+    },
     val_int: (v) => values.push(String(v)),
     val_float: (v) => values.push(pyFloat(v)),
     val_bool: (v) => values.push(v ? "true" : "false"),

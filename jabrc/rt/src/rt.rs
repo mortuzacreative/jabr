@@ -1256,6 +1256,28 @@ pub extern "C" fn jabr_fail_float(i: i64, v: f64) {
 pub extern "C" fn jabr_fail_bool(i: i64, v: i8) {
     fail_with(i, vec![if v != 0 { "true".into() } else { "false".into() }])
 }
+/// A function value is about to use effects (bits, in the order fs, net, io, db): stop if the
+/// function running doesn't declare them. The byte after a function's name (and its
+/// NUL) says which it has.
+#[no_mangle]
+pub extern "C" fn jabr_effects(msg: i64, needed: i64) {
+    let top = CALL_TOP.load(std::sync::atomic::Ordering::Relaxed);
+    if top <= call_base() {
+        return; // the top level, or a test: anything goes
+    }
+    let name = unsafe { *(top as *const usize) } as *const u8;
+    let f = unsafe { std::ffi::CStr::from_ptr(name as *const std::ffi::c_char) };
+    let has = (unsafe { *name.add(f.to_bytes().len() + 1) } & 15) as i64;
+    if needed & !has == 0 {
+        return;
+    }
+    let list = |bits: i64| {
+        let names = [("db", 8), ("fs", 1), ("io", 4), ("net", 2)];
+        names.iter().filter(|(_, b)| bits & b != 0).map(|(n, _)| *n).collect::<Vec<_>>().join(", ")
+    };
+    let f = f.to_string_lossy().into_owned();
+    fail_with(msg, vec![f.clone(), list(needed & !has), list(needed | has), f])
+}
 /// Show any value (by descriptor) in a message, the way the interpreter's short() does.
 #[no_mangle]
 pub extern "C" fn jabr_fail_val(i: i64, bits: u64, d: i64) {
@@ -1390,6 +1412,7 @@ pub fn functions() -> Vec<(&'static str, *const u8, Vec<A>, Option<A>)> {
         f!(jabr_print_end, [], None),
         f!(jabr_fail, [I], None),
         f!(jabr_fail_int, [I, I], None),
+        f!(jabr_effects, [I, I], None),
         f!(jabr_fail_float, [I, F], None),
         f!(jabr_fail_bool, [I, B], None),
         f!(jabr_fail_val, [I, I, I], None),

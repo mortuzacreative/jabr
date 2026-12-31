@@ -1,0 +1,14 @@
+# Effects of function values: a dot call in a contract.
+fn loud(x: int) -> int uses io
+  print("loud {x}")
+  x
+
+fn ap(x: int, f: int -> int) -> int = f(x)
+
+fn ap_io(x: int, f: int -> int) -> int uses io = f(x)
+
+fn r(x: int) -> int
+  requires x.loud > 0
+  x
+
+print(r(1))

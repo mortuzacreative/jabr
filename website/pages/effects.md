@@ -59,4 +59,16 @@ fn main() -> none uses fs, io =
 
 ## Lambdas and effects
 
-A lambda has no signature. When it's written directly in a call, the function around it needs the effect. When it's called later through a variable, the effect is checked while the program runs. Top-level code may use any effect.
+A lambda has no signature. When it's written directly in a call, the function around it needs the effect. When it's passed on and called later, it may do only what the function calling it declares, which is checked while the program runs:
+
+```jabr error E0501
+fn twice(f: int -> none) -> none
+  f(1)
+  f(2)
+
+twice(n -> print(n))
+```
+
+With `uses io` on `twice`, this prints both numbers. The same goes for a function passed by its name, so code you call can't be made to do more than its signature says.
+
+Top-level code and tests may use any effect.

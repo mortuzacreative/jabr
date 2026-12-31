@@ -12,3 +12,5 @@ pub fn index_by(xs: [v], key: v -> k) -> {k: v}
   for x in xs
     m[key(x)] = x
   m
+
+pub fn call(x: a, f: a -> b) -> b = f(x)

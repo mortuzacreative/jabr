@@ -508,7 +508,7 @@ class Interp:
     def ev_Lambda(self, n, env):
         if n.later:
             env = self.hold(n.later, env)
-        return Closure(n.params, n.body, env)
+        return Closure(n.params, n.body, env, self.cur_module)
 
     def hold(self, names, env):
         envs = {}
@@ -575,7 +575,7 @@ class Interp:
         if n.targs is not None:
             f = self.copy_of(f, n.targs, env)
         if isinstance(f, Fn):
-            if min_arity(f) == 1:
+            if min_arity(f) == 1 or isinstance(f, Builtin) and f.min == 0 and f.max is None:  # (`x.print`)
                 return self.call(f, [obj], n)
             return Bound(f, obj)
         options = list(obj.fields) if type(obj) is Struct else []
@@ -956,11 +956,17 @@ class Interp:
             if self.depth >= MAX_DEPTH:
                 raise err_at(node, f"stack overflow: more than {MAX_DEPTH} nested calls", "E0711")
             self.depth += 1
+            saved, self.cur_module = self.cur_module, f.module  # (its effects are its caller's)
             try:
                 return self.eval(f.body, env)
             except ReturnSig as r:
                 return r.value
+            except JabrError as e:
+                if e.file is None and f.module:
+                    e.file = f.module.file
+                raise
             finally:
+                self.cur_module = saved
                 self.depth -= 1
         if t is Ctor:
             return self.construct(f, args, kwargs, node)

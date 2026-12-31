@@ -249,6 +249,8 @@ print(max([]))
 
 The function does something its signature doesn't mention, or calls a function that does. Add `uses`, or move that part out. See [Effects](effects.md).
 
+A function that calls one it was given, as in `f(x)`, needs the effects of that one too. This is checked while the program runs.
+
 ```jabr error E0501
 fn hello() -> none =
   print("hi")

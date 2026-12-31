@@ -1,0 +1,14 @@
+# Effects of function values: a function by name, needing two effects.
+fn loud(x: int) -> int uses io
+  print("loud {x}")
+  x
+
+fn ap(x: int, f: int -> int) -> int = f(x)
+
+fn ap_io(x: int, f: int -> int) -> int uses io = f(x)
+
+fn both(x: int) -> int uses fs, io = loud(x)
+
+fn net(f: int -> int) -> int uses net = f(1)
+
+print(net(both))

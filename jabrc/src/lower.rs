@@ -249,6 +249,54 @@ pub fn rule_uses(p: &Program) -> Vec<(usize, String)> {
     out
 }
 
+// ---------- effects ----------
+
+/// The error for a function that needs effects its caller doesn't declare: its text and fix.
+/// The runtimes fill in the parts that depend on which function is running, in this order:
+/// its name, the missing effects, all it would need, its name.
+pub fn effect_error(via: &str) -> (String, Option<String>) {
+    (format!("fn \u{1} uses \u{1} (via {}) but doesn't declare it", via), Some("add `uses \u{1}` to fn \u{1}".into()))
+}
+
+/// What the parts above are for fn `name` with the effects `has`, when `needed` are used.
+pub fn effect_parts(name: &str, has: u8, needed: u8) -> [String; 4] {
+    let list = |bits: u8| {
+        let mut names: Vec<&str> = crate::program::EFFECT_NAMES.iter().enumerate().filter(|(i, _)| bits & 1 << i != 0).map(|(_, n)| *n).collect();
+        names.sort();
+        names.join(", ")
+    };
+    [name.to_string(), list(needed & !has), list(needed | has), name.to_string()]
+}
+
+/// Can evaluating this contract call a function? (Then the function it belongs to counts as running.)
+pub fn may_call(e: &Expr) -> bool {
+    let mut found = false;
+    e.walk(&mut |n: &Expr| found |= matches!(n.k, E::Call(..) | E::Pipe(..) | E::Attr(..)));
+    found
+}
+
+/// Can a function value have effects? Only then the function running has to be known, for the
+/// checks in it. (By name: saying yes too often is slower, but never wrong.)
+pub fn effects_in_values(p: &Program, code: &[&Expr]) -> bool {
+    let effectful = |n: &str| {
+        let n = n.split('<').next().unwrap();
+        !crate::program::builtin_effects(n).is_empty()
+            || p.modules.iter().any(|m| m.items.iter().any(|i| matches!(i, crate::ast::Item::Fn(d) if d.name == n && !d.effects.is_empty())))
+    };
+    fn look(e: &Expr, in_lambda: bool, effectful: &dyn Fn(&str) -> bool) -> bool {
+        match &e.k {
+            E::Name(n) | E::Attr(_, AttrName::Field(n)) if effectful(n) => return true,
+            E::Lambda(_, body) => return look(body, true, effectful),
+            E::Call(f, ..) | E::Pipe(_, f, _) if !in_lambda && matches!(f.k, E::Name(_)) => {
+                return e.children().into_iter().any(|c| !std::ptr::eq(c, f.as_ref()) && look(c, in_lambda, effectful));
+            }
+            _ => {}
+        }
+        e.children().into_iter().any(|c| look(c, in_lambda, effectful))
+    }
+    code.iter().any(|e| look(e, false, &effectful))
+}
+
 // ---------- errors at a call site known only when the program runs ----------
 
 /// The line of an error to report at the current indirect call: a function used as a value

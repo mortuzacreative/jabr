@@ -21,6 +21,11 @@ pub const PRELUDE: &str = concat!(
 pub const PRIMITIVE_TYPES: [&str; 7] = ["int", "float", "bool", "str", "bytes", "none", "any"];
 pub const EFFECT_NAMES: [&str; 4] = ["fs", "net", "io", "db"];
 
+/// Effects as bits, in the order of EFFECT_NAMES (the runtimes name them from these).
+pub fn effect_bits(effects: impl IntoIterator<Item = impl AsRef<str>>) -> u8 {
+    effects.into_iter().filter_map(|e| EFFECT_NAMES.iter().position(|n| *n == e.as_ref())).fold(0, |m, i| m | 1 << i)
+}
+
 pub fn builtin_effects(name: &str) -> &'static [&'static str] {
     match name {
         "print" | "read_line" | "now" | "random" => &["io"],

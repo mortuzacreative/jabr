@@ -4,6 +4,8 @@
 
 - Generic functions: a lowercase letter in a parameter's type stands for any type, as in `fn first_or(xs: [a], fallback: a) -> a`, and `n` for any number. Compiled code gets a copy for each type, so they cost nothing. See [Functions for any type](https://mortuzacreative.github.io/jabr/functions.html#functions-for-any-type).
 - `break` and `continue`. Both, and `return`, can also follow `then`, `else` or `->` on the same line: `if x < 0 then continue`. The two words can no longer be used as names. See [break and continue](https://mortuzacreative.github.io/jabr/control-flow.html#break-and-continue).
+- Compiled programs check the effects of lambdas and of functions passed as values, as the interpreter always did: a function without `uses io` can no longer be made to print by passing it a lambda that does. The same check now covers `x.f` and `xs | map f`.
+- An error in a lambda called from another module names the file the lambda is in (interpreter).
 - An unknown type name in a `let` inside a function or test is found before the program runs.
 
 ## 0.1.1

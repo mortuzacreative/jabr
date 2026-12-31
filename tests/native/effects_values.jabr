@@ -1,0 +1,33 @@
+# Function values with effects, where they are allowed.
+fn loud(x: int) -> int uses io
+  print("loud {x}")
+  x
+
+fn ap(x: int, f: int -> int) -> int = f(x)
+
+fn ap_io(x: int, f: int -> int) -> int uses io = f(x)
+
+fn hold(f: int -> int) -> (int -> int) = f
+
+fn count_down(n: int, f: int -> int) -> int uses fs, io = if n == 0 then f(0) else count_down(n - 1, f)
+
+fn apply(x: a, f: a -> b) -> b uses io = f(x)
+
+print(ap_io(1, y -> loud(y)), ap_io(2, loud))
+
+# a pure function may keep and pass on what it can't call
+let g = hold(y -> loud(y))
+print(g(3), ap_io(4, g))
+print(count_down(3, loud), apply("abc", s -> s.len), apply(5, loud))
+
+# the caller's effects are back after each call
+print(ap_io(6, y -> ap(y, z -> z + 1) + loud(y)))
+
+for i in range(2)
+  print(ap(i, y -> y * 2), ap_io(i, y -> loud(y) + ap(y, z -> z)))
+
+print([1, 2] | map loud, [3] | map (x -> x.loud))
+"dot".print
+
+test "tests may use any effect"
+  hold(loud)(7) == 7

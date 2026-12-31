@@ -1,0 +1,5 @@
+# A lambda from here, called by another module's function: the error shows this file.
+use mods.generic
+
+print(generic.call(20, x -> x + 1))
+generic.call("hi", s -> print(s))

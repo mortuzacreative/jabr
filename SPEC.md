@@ -220,6 +220,8 @@ A function declares what it touches with `uses`. Pure is the default.
 fn fetch_user(id: int) -> User ! HttpErr uses net = ...
 ```
 
+Direct calls are checked before the program runs. A function value has no effects in its type, so what it does is checked when it's called, against the innermost running function's `uses` (E0501). Compiled code does this only in lambdas and functions used as values: native code finds the running function in the call trace, and WebAssembly keeps it in a global when the program has a function value with effects.
+
 Calling a `uses net` function from one that doesn't declare `net` is a compile error. An AI (or reviewer) can see what a function does to the outside world from its signature alone.
 
 ---

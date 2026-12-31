@@ -33,7 +33,7 @@ use std::rc::Rc;
 use crate::ast::*;
 use crate::error::JabrError;
 use crate::lower::{self, called_names, pat_binds, AT_SITE};
-use crate::program::{Program, TiKind, TypeInfo, Val};
+use crate::program::{builtin_effects, effect_bits, Program, TiKind, TypeInfo, Val};
 
 #[derive(Clone, PartialEq, Debug)]
 enum Ty {
@@ -270,6 +270,8 @@ const IMPORTS: &[(&str, &[u8], Option<u8>)] = &[
     ("print_sep", &[], None),
     ("print_end", &[], None),
     ("fail", &[I64], None),
+    // (message, the function running, the effects needed)
+    ("fail_effects", &[I64, I64, I32], None),
     ("str_of_int", &[I64], Some(I64)),
     ("str_of_float", &[F64], Some(I64)),
     ("str_of_bool", &[I32], Some(I64)),
@@ -357,6 +359,9 @@ const SP: u8 = 0; // top of the shadow stack (i32)
 const DEPTH: u8 = 1; // nested calls (i32)
 const ALLOCATED: u8 = 2; // bytes since the last collection (i32)
 const LIMIT: u8 = 3; // when to collect (i32)
+/// The function running, for the effects a function value may use: its name (a str) with the
+/// effects as bits 28 to 31 of the length; 0 at the top level. Kept only if `track_effects`.
+const RUNNING: u8 = 5;
 const SITE: u8 = 4; // the place of the last indirect call, as a message (i64 str)
 
 /// Free-list heads: 2 kinds x sizes of 0 to 32 granules of 16 bytes, one i32 each.
@@ -425,6 +430,7 @@ struct Cx<'p> {
     globals: HashMap<(usize, String), (u32, Option<Ty>, bool)>,
     /// the ones that functions change
     assigned: std::collections::HashSet<(usize, String)>,
+    track_effects: bool,
     /// where strings start in memory (after the globals)
     data_base: u32,
     data: Vec<u8>,
@@ -695,6 +701,19 @@ enum Place {
 }
 
 /// One function's code being built.
+/// Whose effects the code being compiled may use.
+#[derive(Clone)]
+enum Who {
+    /// the top level and tests: any
+    Any,
+    /// this function's
+    Fn(Rc<FnDef>),
+    /// a function called just now, for its `requires` (it isn't in the trace yet)
+    Callee(Rc<FnDef>),
+    /// a function value: those of the function that calls it, known when it runs
+    Caller,
+}
+
 struct Fb<'a, 'p> {
     cx: &'a mut Cx<'p>,
     code: Vec<u8>,
@@ -726,6 +745,7 @@ struct Fb<'a, 'p> {
     depth: u32,
     /// for `return`: the depth of the function's own block, the result local and type
     ret: Option<(u32, Option<u32>, Ty)>,
+    who: Who,
     /// the loops around the code: the depths `break` and `continue` leave
     loops: Vec<(u32, u32)>,
     /// inside an inlined lambda (types of its expressions depend on where it's used)
@@ -768,6 +788,7 @@ impl<'a, 'p> Fb<'a, 'p> {
             scopes: vec![HashMap::new()],
             depth: 0,
             loops: vec![],
+            who: Who::Any,
             ret: None,
             in_lambda: 0,
             memo: HashMap::new(),
@@ -862,6 +883,63 @@ impl<'a, 'p> Fb<'a, 'p> {
             self.store_slot(&t, 0);
         }
     }
+    /// Stop unless the function running may use the effects `needed` (bits).
+    fn check_effects(&mut self, needed: u8, via: &str, e: &Expr) {
+        let (text, fix) = lower::effect_error(via);
+        let (def, called) = match self.who.clone() {
+            Who::Any => return,
+            Who::Caller if needed == 0 => return,
+            Who::Caller => {
+                let msg = self.cx.msg(e.line, e.col, "E0501", &text, fix);
+                // RUNNING != 0 && (needed << 28) & ~RUNNING != 0
+                self.global_get(RUNNING);
+                self.i64c(0);
+                self.op(0x52);
+                self.i64c((needed as i64) << 28);
+                self.global_get(RUNNING);
+                self.i64c(-1);
+                self.op(0x85);
+                self.op(0x83);
+                self.i64c(0);
+                self.op(0x52);
+                self.op(0x71);
+                self.begin(0x04, &Ty::None);
+                self.i64c(msg);
+                self.global_get(RUNNING);
+                self.i32c(needed as i32);
+                self.host("fail_effects");
+                self.op(0x00);
+                self.end();
+                return;
+            }
+            Who::Fn(d) => (d, false),
+            Who::Callee(d) => (d, true),
+        };
+        let has = effect_bits(&def.effects);
+        if needed & !has == 0 {
+            return;
+        }
+        let (mut text, mut fix) = (text, fix.unwrap());
+        for (i, part) in lower::effect_parts(&def.name, has, needed).iter().enumerate() {
+            let s = if i < 2 { &mut text } else { &mut fix };
+            *s = s.replacen('\u{1}', part, 1);
+        }
+        let msg = self.cx.msg_with(e.line, e.col, "E0501", &text, Some(fix), &[], called.then_some(&def.name));
+        self.i32c(1);
+        self.fail_if(msg);
+    }
+
+    /// Set RUNNING to function `d`; gives the local that holds what it was.
+    fn set_running(&mut self, d: &FnDef) -> u32 {
+        let l = self.local(&Ty::Int);
+        self.global_get(RUNNING);
+        self.set(l);
+        let now = self.cx.string(&d.name) | (effect_bits(&d.effects) as i64) << 28;
+        self.i64c(now);
+        self.global_set(RUNNING);
+        l
+    }
+
     fn global_get(&mut self, g: u8) {
         self.ops(&[0x23, g]);
     }
@@ -3727,6 +3805,7 @@ impl<'a, 'p> Fb<'a, 'p> {
             let (l, _) = self.gen_local(src, Some(t))?;
             vals.push((l, t.clone()));
         }
+        self.check_effects(effect_bits(&sig.def.effects), &sig.def.name, e);
         self.check_args(sig, &vals, e)?;
         self.call_sig(sig, vals, e)
     }
@@ -3738,7 +3817,15 @@ impl<'a, 'p> Fb<'a, 'p> {
         let names: Vec<String> = sig.params.iter().map(|(pn, _, _)| pn.clone()).collect();
         for (expr, text) in &def.requires {
             let scope = names.iter().zip(&vals).map(|(n, (l, t))| (n.clone(), *l, t.clone())).collect();
-            self.elsewhere(sig.module, scope, |fb| fb.gen_as(expr, &Ty::Bool).map(|_| ()))?;
+            let who = std::mem::replace(&mut self.who, Who::Callee(def.clone()));
+            let before = (self.cx.track_effects && lower::may_call(expr)).then(|| self.set_running(&def));
+            let r = self.elsewhere(sig.module, scope, |fb| fb.gen_as(expr, &Ty::Bool).map(|_| ()));
+            if let Some(l) = before {
+                self.get(l);
+                self.global_set(RUNNING);
+            }
+            self.who = who;
+            r?;
             self.op(0x45);
             // the trace begins with the fn being called, as in the other toolchains
             let msg = self.cx.msg_with(
@@ -3771,7 +3858,12 @@ impl<'a, 'p> Fb<'a, 'p> {
         );
         self.fail_if(msg);
         self.cx.calls.insert((self.node, sig.index));
+        let before = self.cx.track_effects.then(|| self.set_running(&def));
         self.call(sig.index);
+        if let Some(l) = before {
+            self.get(l);
+            self.global_set(RUNNING);
+        }
         self.ops(&[0x23, 0x01]);
         self.i32c(1);
         self.op(0x6b);
@@ -4008,6 +4100,7 @@ impl<'a, 'p> Fb<'a, 'p> {
                     }
                     vals.push((l, t));
                 }
+                self.check_effects(effect_bits(builtin_effects(n)), n, e);
                 for (i, (l, t)) in vals.into_iter().enumerate() {
                     if i > 0 {
                         self.host("print_sep");
@@ -4235,6 +4328,7 @@ impl<'a, 'p> Fb<'a, 'p> {
                 Ok(Ty::Str)
             }
             ("now" | "random", 0) => {
+                self.check_effects(effect_bits(builtin_effects(n)), n, e);
                 self.host(n);
                 Ok(Ty::Float)
             }
@@ -5170,6 +5264,8 @@ pub fn compile(p: &Program, mid: usize) -> Result<Vec<u8>, Vec<JabrError>> {
         return Err(vec![e]);
     }
     let globals = lower::shared_globals(p, &stmts, &defs);
+    let code: Vec<&Expr> = stmts.iter().flat_map(|(_, ss)| ss).chain(defs.iter().flat_map(|(_, d)| std::iter::once(&d.body).chain(d.requires.iter().chain(&d.ensures).map(|(e, _)| e)))).collect();
+    let track_effects = lower::effects_in_values(p, &code);
     let assigned = lower::assigned_globals(&globals, &stmts, &defs);
 
     let mut cx = Cx {
@@ -5190,6 +5286,7 @@ pub fn compile(p: &Program, mid: usize) -> Result<Vec<u8>, Vec<JabrError>> {
         rules: Default::default(),
         descs: vec![],
         desc_index: HashMap::new(),
+        track_effects,
     };
     for (k, ((home, name), d)) in defs.iter().enumerate() {
         cx.mid = *home; // types are written in the function's module
@@ -5257,6 +5354,7 @@ pub fn compile(p: &Program, mid: usize) -> Result<Vec<u8>, Vec<JabrError>> {
         for (i, (pn, t, _)) in sig.params.iter().enumerate() {
             fb.bind(pn, i as u32, t.clone(), false);
         }
+        fb.who = Who::Fn(d.clone());
         if fb.function(&sig).is_err() && fb.cx.errors.is_empty() {
             let _ = fb.cx.unsupported::<()>(d.line, d.col, &format!("something in fn {}", d.name));
         }
@@ -5280,12 +5378,14 @@ pub fn compile(p: &Program, mid: usize) -> Result<Vec<u8>, Vec<JabrError>> {
             Err(_) => vec![],
         };
         let mut fb = Fb::new(&mut cx, &params, ANY_CLOSURE, Rc::new(body));
+        fb.who = Who::Caller;
         let res = match &pd.body {
             Err(sig) => {
                 // a user function as a value: its contract is checked here, and reported where
                 // the value was called
                 let at = Expr::new(E::Lit(Lit::None), AT_SITE, 0);
                 let args: Vec<(u32, Ty)> = types.iter().enumerate().map(|(i, t)| (i as u32 + 1, t.clone())).collect();
+                fb.check_effects(effect_bits(&sig.def.effects), &sig.def.name, &at);
                 fb.check_args(sig, &args, &at).and_then(|_| fb.call_sig(sig, args, &at)).map(|_| ())
             }
             Ok(body) => {
@@ -5406,7 +5506,7 @@ pub fn compile(p: &Program, mid: usize) -> Result<Vec<u8>, Vec<JabrError>> {
     let mut b = vec![0x01, 0x00];
     uleb(&mut b, pages);
     section(&mut out, 5, b);
-    let mut b = vec![0x05];
+    let mut b = vec![0x06];
     b.extend([I32, 0x01, 0x41]); // SP
     sleb(&mut b, start as i64);
     b.push(0x0b);
@@ -5414,6 +5514,7 @@ pub fn compile(p: &Program, mid: usize) -> Result<Vec<u8>, Vec<JabrError>> {
         b.extend([I32, 0x01, 0x41, 0x00, 0x0b]);
     }
     b.extend([I64, 0x01, 0x42, 0x00, 0x0b]); // SITE
+    b.extend([I64, 0x01, 0x42, 0x00, 0x0b]); // RUNNING
     section(&mut out, 6, b);
     let nfn = IMPORTS.len() + bodies.len();
     let mut b = vec![];

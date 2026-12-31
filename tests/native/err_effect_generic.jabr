@@ -1,0 +1,13 @@
+# Effects of function values: a generic function.
+fn loud(x: int) -> int uses io
+  print("loud {x}")
+  x
+
+fn ap(x: int, f: int -> int) -> int = f(x)
+
+fn ap_io(x: int, f: int -> int) -> int uses io = f(x)
+
+fn apply(x: a, f: a -> b) -> b = f(x)
+
+print(apply("a", s -> s.upper))
+print(apply(1, loud))
