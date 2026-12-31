@@ -25,7 +25,11 @@
 <ul><li><b>Errors as you type</b>, the same ones <code>jabr check</code> finds.</li><li><b>Quick fixes</b> for misspelled names, missing <code>match</code> arms, a <code>let</code> that should be <code>var</code>, and missing <code>uses</code>.</li><li><b>Formatting</b> with the standard layout.</li><li><b>Types</b> when you point at a name.</li><li><b>Go to definition</b> and <b>find references</b>, across files.</li><li><b>Rename</b>, everywhere at once. If the new name would clash or change what the program does, nothing is renamed and you're told why.</li><li><b>Completion</b> of fields, functions that fit the value, pipeline steps and names.</li><li><b>Outline</b> of a file's functions, types and tests.</li></ul>
 <p>It's built into the <a href="install.html#the-native-toolchain">native toolchain</a> as <code>jabr lsp</code>. The settings below expect <code>jabr</code> on your <code>PATH</code>; otherwise, write the full path to <code>jabr.exe</code>.</p>
 <h2 id="vs-code"><a class="hash" href="#vs-code" aria-label="Link to this section">#</a>VS Code</h2>
-<p>There's no Jabr extension yet. Install a generic language-server client extension, and set it to run <code>jabr lsp</code> for files ending in <code>.jabr</code>.</p>
+<ol><li>Download <a href="https://github.com/mortuzacreative/jabr/releases/download/v0.1.0/jabr-vscode-0.1.0-win32-x64.vsix">jabr-vscode-0.1.0-win32-x64.vsix</a> (9 MB, for 64-bit Windows).</li><li>In VS Code, open the Extensions view, and choose <b>Install from VSIX...</b> in its <code>...</code> menu.</li><li>Open a <code>.jabr</code> file.</li></ol>
+<p>You need nothing else: <code>jabr</code> comes with the extension. If you have your own on your <code>PATH</code>, or set one in the setting <code>jabr.path</code>, it uses that.</p>
+<p>Besides everything in the list above, it adds syntax colours, also for <code>jabr</code> code blocks in Markdown, and buttons at the top right of a file to run and test it. The command palette has <b>Jabr: Prove Contracts</b> and <b>Jabr: Build Executable</b> too.</p>
+<p>To format each time you save, add this to your settings:</p>
+<div class="ex"><pre><code>"[jabr]": { "editor.formatOnSave": true }</code></pre></div>
 <h2 id="neovim"><a class="hash" href="#neovim" aria-label="Link to this section">#</a>Neovim</h2>
 <p>Version 0.10 or later, no plugins needed. Add this to <code>init.lua</code>:</p>
 <div class="ex"><pre><code>vim.filetype.add({ extension = { jabr = "jabr" } })
