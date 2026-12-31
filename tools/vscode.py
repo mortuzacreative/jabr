@@ -73,10 +73,9 @@ def manifest(p):
 def make():
     with open(os.path.join(SRC, "package.json"), encoding="utf-8") as f:
         p = json.load(f)
-    found = glob.glob(os.path.join(ROOT, "dist", "jabr-*-windows-x64", "jabr.exe"))
-    if len(found) != 1:
-        sys.exit("run tools/release.py first (dist must hold one unpacked release)")
-    release = os.path.dirname(found[0])
+    release = os.path.join(ROOT, "dist", f"jabr-{p['version']}-windows-x64")
+    if not os.path.exists(os.path.join(release, "jabr.exe")):
+        sys.exit(f"run tools/release.py first: there is no {release}")
     server = ["jabr.exe", "libjabr_rt.a"]
     server += [os.path.relpath(f, release).replace("\\", "/") for d in ("wasm", "licenses") for f in sorted(glob.glob(os.path.join(release, d, "*")))]
     out = os.path.join(ROOT, "dist", f"jabr-vscode-{p['version']}-win32-x64.vsix")

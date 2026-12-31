@@ -10,7 +10,7 @@ This folder holds two implementations that behave the same, checked against each
 
 ## Install
 
-**Windows:** download [jabr-0.1.0-windows-x64.zip](https://github.com/mortuzacreative/jabr/releases/download/v0.1.0/jabr-0.1.0-windows-x64.zip), unpack it, and run `.\jabr run examples\hello.jabr` in its folder. The [install page](https://mortuzacreative.github.io/jabr/install.html) has the details. Nothing to install: try the [playground](https://mortuzacreative.github.io/jabr/playground/).
+**Windows:** download [jabr-0.1.1-windows-x64.zip](https://github.com/mortuzacreative/jabr/releases/download/v0.1.1/jabr-0.1.1-windows-x64.zip), unpack it, and run `.\jabr run examples\hello.jabr` in its folder. The [install page](https://mortuzacreative.github.io/jabr/install.html) has the details. Nothing to install: try the [playground](https://mortuzacreative.github.io/jabr/playground/).
 
 ## Quick start with the interpreter
 

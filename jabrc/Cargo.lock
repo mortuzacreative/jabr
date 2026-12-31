@@ -288,15 +288,15 @@ dependencies = [
 
 [[package]]
 name = "jabr_rt"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "jabr_web"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "jabrc"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "cranelift-codegen",
  "cranelift-frontend",

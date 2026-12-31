@@ -23,7 +23,7 @@ Install [Jabr from the VS Code Marketplace](https://marketplace.visualstudio.com
 code --install-extension mortuzacreative.jabr
 ```
 
-Then open a `.jabr` file. Without access to the Marketplace, download the [.vsix file](https://github.com/mortuzacreative/jabr/releases/download/v0.1.0/jabr-vscode-0.1.0-win32-x64.vsix) and choose **Install from VSIX...** in the `...` menu of the Extensions view.
+Then open a `.jabr` file. Without access to the Marketplace, download the [.vsix file](https://github.com/mortuzacreative/jabr/releases/download/v0.1.1/jabr-vscode-0.1.1-win32-x64.vsix) and choose **Install from VSIX...** in the `...` menu of the Extensions view.
 
 You need nothing else: `jabr` comes with the extension. If you have your own on your `PATH`, or set one in the setting `jabr.path`, it uses that.
 

@@ -194,7 +194,9 @@ def main():
     tracked = out("git", "ls-files", "examples", cwd=ROOT).split("\n")
     for f in filter(None, tracked):
         os.makedirs(os.path.dirname(os.path.join(folder, f)), exist_ok=True)
-        shutil.copyfile(os.path.join(ROOT, f), os.path.join(folder, f))
+        # as committed: an edit someone is trying out doesn't belong in the download
+        with open(os.path.join(folder, f), "wb") as fh:
+            fh.write(subprocess.run(["git", "show", f"HEAD:{f}"], cwd=ROOT, check=True, capture_output=True).stdout)
     shutil.copyfile(os.path.join(ROOT, "website", "out", "llms-full.txt"), os.path.join(folder, "documentation.txt"))
     with open(os.path.join(folder, "README.txt"), "w", encoding="utf-8", newline="\r\n") as f:
         f.write(README.format(v=version))

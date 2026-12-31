@@ -8,7 +8,7 @@ The [playground](playground/index.html) checks, formats and runs programs in the
 
 ## Windows
 
-1. Download [jabr-0.1.0-windows-x64.zip](https://github.com/mortuzacreative/jabr/releases/download/v0.1.0/jabr-0.1.0-windows-x64.zip) (9 MB, for 64-bit Windows).
+1. Download [jabr-0.1.1-windows-x64.zip](https://github.com/mortuzacreative/jabr/releases/download/v0.1.1/jabr-0.1.1-windows-x64.zip) (9 MB, for 64-bit Windows).
 2. Unpack it where you want to keep it, such as `C:\jabr`.
 3. Open a terminal in the unpacked folder, and try it:
 
@@ -25,7 +25,7 @@ To write just `jabr` in any folder, add this one to your `PATH`. Run this in the
 The program isn't code-signed yet, so Windows may warn that it doesn't know the publisher. To check that your download is complete and unchanged, compare the result of this with the `.sha256` file on the [release page](https://github.com/mortuzacreative/jabr/releases):
 
 ```powershell
-Get-FileHash jabr-0.1.0-windows-x64.zip
+Get-FileHash jabr-0.1.1-windows-x64.zip
 ```
 
 You need nothing else, except for these:

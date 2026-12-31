@@ -1,6 +1,6 @@
 [package]
 name = "jabr_rt"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 description = "Runtime for native Jabr programs: values, builtins and the garbage collector"
 license = "MIT"

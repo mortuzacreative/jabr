@@ -2,7 +2,7 @@
   "name": "jabr",
   "displayName": "Jabr",
   "description": "Errors as you type, completion, rename, formatting and syntax colours for the Jabr language",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "publisher": "mortuzacreative",
   "license": "MIT",
   "icon": "icon.png",
