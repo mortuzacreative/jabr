@@ -433,6 +433,9 @@ pub fn check_effects(p: &Program, id: usize) -> Vec<JabrError> {
                 .with_fix(Some(format!("add `uses {}` to fn {}", all.join(", "), d.name))),
             );
         };
+        for (e, _) in d.params.iter().filter_map(|p| p.default.as_ref()) {
+            e.walk(&mut visit);
+        }
         d.body.walk(&mut visit);
         for (e, _) in d.requires.iter().chain(d.ensures.iter()) {
             e.walk(&mut visit);
@@ -493,6 +496,9 @@ pub fn check_type_names(p: &Program, id: usize) -> Vec<JabrError> {
                 }
                 if let Some(r) = &d.ret {
                     visit(r, letters, m, p, &known, &mut errors);
+                }
+                for (e, _) in d.params.iter().filter_map(|p| p.default.as_ref()) {
+                    lets(e, letters, &mut errors);
                 }
                 lets(&d.body, letters, &mut errors);
             }

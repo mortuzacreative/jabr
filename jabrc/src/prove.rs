@@ -387,15 +387,19 @@ impl<'p> Prover<'p> {
     // ---------- translation ----------
 
     fn formula(&mut self, expr: &Expr, env: &Env, module: usize) -> Option<String> {
+        match self.pure(expr, env, module) {
+            SV::Bool(b) => Some(b),
+            _ => None,
+        }
+    }
+
+    fn pure(&mut self, expr: &Expr, env: &Env, module: usize) -> SV {
         let saved = self.cur;
         self.cur = module;
         let st = State { path: vec![], complete: true, pure: true };
         let v = self.tr(expr, &mut env.clone(), &st);
         self.cur = saved;
-        match v {
-            SV::Bool(b) => Some(b),
-            _ => None,
-        }
+        v
     }
 
     fn statement(&mut self, s: &Expr, env: &mut Env, st: State) -> State {
@@ -453,8 +457,8 @@ impl<'p> Prover<'p> {
                     }
                 }
                 if let Some(Val::UserFn(d, m)) = self.lookup_fn(name, env) {
-                    if d.params.len() == 1 {
-                        return self.call_user(&d, m, vec![o], e, st); // `x.f` calls f(x)
+                    if d.called_by_dot() {
+                        return self.call_user(&d, m, vec![Some(o)], e, st); // `x.f` calls f(x)
                     }
                 }
                 OPAQUE
@@ -646,6 +650,7 @@ impl<'p> Prover<'p> {
             }
         };
         if !kws.is_empty() {
+            let user = matches!(target, Some(Val::UserFn(..)));
             let names: Vec<String> = match &target {
                 Some(Val::UserFn(d, _)) => d.params.iter().map(|p| p.name.clone()).collect(),
                 Some(Val::Ctor(c)) => c.fields.iter().map(|(n, _)| n.clone()).collect(),
@@ -657,6 +662,10 @@ impl<'p> Prover<'p> {
                 let Some(i) = names.iter().position(|n| *n == k) else { return OPAQUE };
                 slots[i] = Some(v);
             }
+            if user {
+                let Some(Val::UserFn(d, m)) = target else { unreachable!() };
+                return self.call_user(&d, m, slots, e, st);
+            }
             if slots.iter().any(|s| s.is_none()) {
                 return OPAQUE;
             }
@@ -667,7 +676,7 @@ impl<'p> Prover<'p> {
 
     fn apply(&mut self, target: Option<Val>, args: Vec<SV>, node: &Expr, st: &State) -> SV {
         match target {
-            Some(Val::UserFn(d, m)) => self.call_user(&d, m, args, node, st),
+            Some(Val::UserFn(d, m)) => self.call_user(&d, m, args.into_iter().map(Some).collect(), node, st),
             Some(Val::Ctor(c)) => self.construct(&c, args, node, st),
             Some(Val::Builtin(name)) => match (name.as_str(), args.as_slice()) {
                 ("abs", [SV::Int(x)]) => SV::Int(format!("(ite (>= {0} 0) {0} (- {0}))", x)),
@@ -693,11 +702,22 @@ impl<'p> Prover<'p> {
         OPAQUE
     }
 
-    fn call_user(&mut self, d: &Rc<FnDef>, module: usize, args: Vec<SV>, node: &Expr, st: &State) -> SV {
-        if st.pure || args.len() != d.params.len() {
+    fn call_user(&mut self, d: &Rc<FnDef>, module: usize, mut given: Vec<Option<SV>>, node: &Expr, st: &State) -> SV {
+        if st.pure || given.len() > d.params.len() {
             return OPAQUE;
         }
-        let penv: Env = d.params.iter().map(|p| p.name.clone()).zip(args.iter().cloned()).collect();
+        given.resize(d.params.len(), None);
+        let mut penv = Env::new();
+        let mut args = vec![];
+        for (prm, a) in d.params.iter().zip(given) {
+            let a = match (a, &prm.default) {
+                (Some(a), _) => a,
+                (None, Some((e, _))) => self.pure(e, &penv, module),
+                (None, None) => return OPAQUE,
+            };
+            penv.insert(prm.name.clone(), a.clone());
+            args.push(a);
+        }
         let mut conds = vec![];
         for (prm, a) in d.params.iter().zip(&args) {
             let what = format!("argument '{}' of {}", prm.name, d.name);

@@ -1,0 +1,4 @@
+# A default has the effects of its function.
+fn f(at: float = now()) -> bool = at > 1.0
+
+print(f(2.0))

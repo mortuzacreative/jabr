@@ -19,6 +19,7 @@ from .nodes import (
     Assign, Attr, Binary, Block, Call, FnDef, For, If, Index, Jump, Lambda, Let, ListLit, Lit,
     MapLit, Match, Name, Pipe, PBind, PCtor, PGuard, PList, PLit, PTuple, PWild, Return, Str, TFn, TList,
     TKnown, TMap, TName, TOpt, TResult, Try, TTuple, TupleLit, TypeDef, Unary, While, With,
+    required_params,
     fn_letters, is_letter,
 )
 from .values import Builtin, Ctor, ModuleVal, Struct, UserFn, show
@@ -99,9 +100,10 @@ class ResT(Ty):
 
 
 class FnT(Ty):
-    __slots__ = ("params", "ret", "names", "label", "letters")
+    __slots__ = ("params", "ret", "names", "label", "letters", "required")
 
-    def __init__(self, params, ret, names=None, label="this function", letters=()):
+    def __init__(self, params, ret, names=None, label="this function", letters=(), required=None):
+        self.required = len(params) if required is None else required  # (the rest have defaults)
         self.params, self.ret, self.names, self.label = params, ret, names, label
         self.letters = letters  # of a generic function: its ParamTs (see use_fn)
 
@@ -476,7 +478,8 @@ class Checker:
             self.letters = {x: ParamT(x) for x in fn_letters(d)}
             self._fn_cache[key] = FnT([self.to_type(p.type, module) for p in d.params],
                                       self.to_type(d.ret, module) if d.ret is not None else NONE,
-                                      [p.name for p in d.params], f"fn {d.name}", tuple(self.letters.values()))
+                                      [p.name for p in d.params], f"fn {d.name}", tuple(self.letters.values()),
+                                      required_params(d))
             self.letters = saved
         return self._fn_cache[key]
 
@@ -505,7 +508,7 @@ class Checker:
             if c is ResT:
                 return ResT(go(t.ok), go(t.err))
             if c is FnT:
-                return FnT([go(x) for x in t.params], go(t.ret), t.names, t.label)
+                return FnT([go(x) for x in t.params], go(t.ret), t.names, t.label, (), t.required)
             return t
 
         return go(t)
@@ -588,7 +591,7 @@ class Checker:
     def min_arity(self, t):
         t = self.prune(t)
         if type(t) is FnT:
-            return len(t.params)
+            return max(t.required, 1) if t.params else 0
         if type(t) is CtorT:
             return len(t.ctor.fields)
         if type(t) is BuiltinRef:
@@ -604,6 +607,7 @@ class Checker:
     # ---------- entry point ----------
 
     def run(self):
+        self.callee = None
         builtin_scope = Scope()
         for name, v in self.I.globals.vars.items():
             builtin_scope.vars[name] = (self.type_of_value(v), False)
@@ -648,6 +652,8 @@ class Checker:
         self.letters = {p.name: p for p in ft.letters}
         sc = Scope(self.mod_scope)
         for p, pt in zip(d.params, ft.params):
+            if p.default is not None:  # (it can use the parameters before it)
+                self.check(p.default[0], pt, sc, f"default value of '{p.name}'")
             sc.vars[p.name] = (pt, False)
         self.ret, self.fn_name = ft.ret, d.name
         for expr, _ in d.requires:
@@ -771,7 +777,17 @@ class Checker:
         entry = sc.lookup(e.id)
         if entry is None:
             return self.err(e, f"unknown name '{e.id}'", "E0601", fix=self.suggest(e.id, sc.names()))
-        return self.use_fn(entry[0], e)
+        return self.as_value(self.use_fn(entry[0], e), e)
+
+    def i_callee(self, e, sc):
+        self.callee = e
+        return self.infer(e, sc)
+
+    def as_value(self, t, node):
+        """The type of a name: a function that isn't called right there takes all its arguments."""
+        if type(t) is FnT and t.required < len(t.params) and node is not self.callee:
+            return FnT(t.params, t.ret, t.names, t.label, t.letters)
+        return t
 
     def i_ListLit(self, e, sc):
         if not e.items:
@@ -837,13 +853,13 @@ class Checker:
                     self.item_type(it)
                 return ANY
             return self.call(self.use_fn(entry[0], fn), [("t", ot, fn.obj)] + items, kwargs, e, fn.name)
-        ft = self.infer(fn, sc)
+        ft = self.i_callee(fn, sc)
         name = fn.id if type(fn) is Name else "this function"
         return self.call(ft, items, kwargs, e, name)
 
     def i_Pipe(self, e, sc):
         lt = self.infer(e.left, sc)
-        ft = self.infer(e.fn, sc)
+        ft = self.i_callee(e.fn, sc)
         name = e.fn.id if type(e.fn) is Name else "this function"
         items = [("t", lt, e.left)] + [("e", a, sc) for a in e.args]
         return self.call(ft, items, [], e, name)
@@ -887,7 +903,8 @@ class Checker:
         if len(items) > n:
             for it in items[n:]:
                 self.item_type(it)
-            return self.err(node, f"{label} takes {n} argument(s), got {len(items)}", "E0410")
+            count = n if f.required == n else f"{f.required} to {n}"
+            return self.err(node, f"{label} takes {count} argument(s), got {len(items)}", "E0410")
         slots = list(items) + [None] * (n - len(items))
         for k, a, s in kwargs:
             if f.names is None or k not in names:
@@ -899,7 +916,7 @@ class Checker:
                 self.err(node, f"argument '{k}' was given twice", "E0410")
                 continue
             slots[i] = ("e", a, s)
-        missing = [names[i] for i in range(n) if slots[i] is None]
+        missing = [names[i] for i in range(f.required) if slots[i] is None]
         if missing:
             self.err(node, f"{label} is missing argument(s): {', '.join(missing)}", "E0410")
         is_ctor = not label.startswith("fn ") and label != "this function"
@@ -1007,7 +1024,7 @@ class Checker:
                 return o.elem
             return self.err(e, f"can't use .{name} on {self.fmt(o)}", "E0602")
         if type(o) is ModT:
-            return self.module_member(o, e)
+            return self.as_value(self.module_member(o, e), e)
         if type(o) is NamedT:
             ft = self.field_type(o, name, e)
             if ft is not None:
@@ -1220,7 +1237,7 @@ class Checker:
         if c not in (ResT, OptT):
             return self.err(e, f"`?` needs a result (T ! E) or an optional (T?), got {self.fmt(t)}", "E0702")
         if self.ret is None:
-            return self.err(e, "`?` at the top level has nowhere to pass the value up to", "E0702",
+            return self.err(e, "`?` outside a function's body has nowhere to pass the value up to", "E0702",
                             fix="handle it with `match`, or use unwrap_or(value, default)")
         r = self.prune(self.ret)
         where = f"fn {self.fn_name}" if self.fn_name else "this function"

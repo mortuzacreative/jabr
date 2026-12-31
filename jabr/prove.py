@@ -25,7 +25,7 @@ from .nodes import (
     Assign, Attr, Binary, Block, Call, For, If, Jump, Let, Lit, Match, Name, PBind, Pipe, Return,
     TName, TResult, Unary, While, With,
 )
-from .values import Builtin, Ctor, UserFn, show
+from .values import Builtin, Ctor, UserFn, called_by_dot, show
 
 try:
     import z3
@@ -220,13 +220,16 @@ class Prover:
 
     def formula(self, expr, env, module):
         """Translate a contract expression to a Z3 bool, or None if it can't be."""
+        v = self.pure(expr, env, module)
+        return v if is_bool(v) else None
+
+    def pure(self, expr, env, module):
         saved = self.m
         self.m = module
         try:
-            v = self.tr(expr, env, State(pure=True))
+            return self.tr(expr, dict(env), State(pure=True))
         finally:
             self.m = saved
-        return v if is_bool(v) else None
 
     def statement(self, s, env, st):
         """Translate one statement of a block, updating env. Returns the state for what follows."""
@@ -271,7 +274,7 @@ class Prover:
                 if isinstance(o, Rec) and e.name in o.fields:
                     return o.fields[e.name]
                 target = self.lookup_fn(e.name, env)  # `x.f` calls f(x)
-                if isinstance(target, UserFn) and len(target.d.params) == 1:
+                if isinstance(target, UserFn) and called_by_dot(target):
                     return self.call_user(target, [o], e, st)
             return OPAQUE
         if c is Unary:
@@ -484,7 +487,7 @@ class Prover:
                 if k not in names:
                     return OPAQUE
                 slots[names.index(k)] = v
-            if any(s is None for s in slots):
+            if any(s is None for s in slots) and not isinstance(target, UserFn):
                 return OPAQUE
             args = slots
         return self.apply(target, args, e, st)
@@ -511,9 +514,16 @@ class Prover:
 
     def call_user(self, f, args, node, st):
         d = f.d
-        if st.pure or len(args) != len(d.params):
+        if st.pure or len(args) > len(d.params):
             return OPAQUE
-        penv = {p.name: a for p, a in zip(d.params, args)}
+        penv = {}
+        for p, a in zip(d.params, args + [None] * (len(d.params) - len(args))):
+            if a is None:
+                if p.default is None:
+                    return OPAQUE
+                a = self.pure(p.default[0], penv, f.module)
+            penv[p.name] = a
+        args = list(penv.values())
         conds = []
         for p, a in zip(d.params, args):
             phi = self.refinement(p.type, f.module, a, node, st, f"argument '{p.name}' of {d.name}", {p.name: a})

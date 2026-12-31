@@ -283,6 +283,9 @@ fn shape(items: &[Item]) -> String {
                 for (_, t) in d.requires.iter_mut().chain(d.ensures.iter_mut()) {
                     t.clear();
                 }
+                for (_, t) in d.params.iter_mut().filter_map(|p| p.default.as_mut()) {
+                    t.clear();
+                }
                 format!("{:?}", d)
             }
             Item::Type(t) => match &t.kind {

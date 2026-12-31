@@ -1,0 +1,8 @@
+# A default must have the type of its parameter, and can't use those after it.
+fn f(a: int = "x", b: int = c, c: int = c) -> int = a
+
+fn g(x: int) -> int ! str = Ok(x)
+
+fn h(a: int = g(1)?) -> int = a
+
+print(f(1), h())

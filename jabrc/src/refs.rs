@@ -178,6 +178,9 @@ impl Walk<'_> {
                 self.push(&d.name, self.find(&d.name, d.line, d.col), Sym::Item(file, d.name.clone()), true);
                 self.scoped(|w| {
                     for prm in &d.params {
+                        if let Some((e, _)) = &prm.default {
+                            w.expr(e); // (it can use the parameters before it)
+                        }
                         w.define(&prm.name, w.find(&prm.name, prm.line, prm.col));
                         w.ty(&prm.ty);
                     }

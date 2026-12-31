@@ -594,7 +594,14 @@ fn analyse(p: &Program, mid: usize) -> Analysis {
     for (name, v) in &m.env {
         let (kind, detail) = match v {
             Val::UserFn(d, _) => {
-                let ps: Vec<String> = d.params.iter().map(|p| format!("{}: {}", p.name, te_text(&p.ty))).collect();
+                let ps: Vec<String> = d
+                    .params
+                    .iter()
+                    .map(|p| {
+                        let default = p.default.as_ref().map(|(_, text)| format!(" = {}", text)).unwrap_or_default();
+                        format!("{}: {}{}", p.name, te_text(&p.ty), default)
+                    })
+                    .collect();
                 let ret = d.ret.as_ref().map(|r| format!(" -> {}", te_text(r))).unwrap_or_default();
                 (3, format!("fn {}({}){}", d.name, ps.join(", "), ret))
             }

@@ -20,7 +20,7 @@ from .prove import prove_module
 from .typecheck import typecheck
 from .values import (
     MISSING, NUM, Bound, Builtin, Closure, Ctor, Fn, ModuleVal, Struct, UserFn,
-    err, is_result, kind, min_arity, ok, short, show,
+    called_by_dot, err, is_result, kind, ok, short, show,
 )
 
 INT_MIN, INT_MAX = -(2 ** 63), 2 ** 63 - 1
@@ -315,6 +315,7 @@ class Interp:
                 for p in item.params:
                     visit(p.type)
                 visit(item.ret)
+                lets([p.default for p in item.params])
                 lets(item.body)
                 letters = []
             elif isinstance(item, TypeDef):
@@ -485,7 +486,7 @@ class Interp:
             letters = dict(zip(fn_letters(f.d), targs))
             # (the type checker has checked the rest: only an int for a float needs converting)
             checked = {x: t if has_float(t) else TName("any") for x, t in letters.items()}
-            d.params = [Param(p.name, subst_type(p.type, checked), p.line, p.col) for p in f.d.params]
+            d.params = [replace(p, type=subst_type(p.type, checked)) for p in f.d.params]
             d.ret = subst_type(f.d.ret, checked)
             copy = UserFn(d, f.module)
             copy.letters = letters
@@ -575,7 +576,7 @@ class Interp:
         if n.targs is not None:
             f = self.copy_of(f, n.targs, env)
         if isinstance(f, Fn):
-            if min_arity(f) == 1 or isinstance(f, Builtin) and f.min == 0 and f.max is None:  # (`x.print`)
+            if called_by_dot(f):
                 return self.call(f, [obj], n)
             return Bound(f, obj)
         options = list(obj.fields) if type(obj) is Struct else []
@@ -982,8 +983,10 @@ class Interp:
 
     def bind_args(self, params, args, kwargs, what, node):
         names = [p.name if isinstance(p, Param) else p[0] for p in params]
+        need = sum(not isinstance(p, Param) or p.default is None for p in params)
         if len(args) > len(names):
-            raise err_at(node, f"{what} takes {len(names)} argument(s), got {len(args)}", "E0410")
+            count = len(names) if need == len(names) else f"{need} to {len(names)}"
+            raise err_at(node, f"{what} takes {count} argument(s), got {len(args)}", "E0410")
         vals = list(args) + [MISSING] * (len(names) - len(args))
         for k, v in kwargs or []:
             if k not in names:
@@ -992,7 +995,7 @@ class Interp:
             if vals[i] is not MISSING:
                 raise err_at(node, f"argument '{k}' was given twice", "E0410")
             vals[i] = v
-        missing = [names[i] for i, v in enumerate(vals) if v is MISSING]
+        missing = [names[i] for i, v in enumerate(vals[:need]) if v is MISSING]
         if missing:
             raise err_at(node, f"{what} is missing argument(s): {', '.join(missing)}", "E0410")
         return vals
@@ -1013,6 +1016,8 @@ class Interp:
         if f.letters is not None:
             env.vars["__letters"] = f.letters
         for p, v in zip(d.params, vals):
+            if v is MISSING:
+                v = self.default_value(f, p, env, node)
             env.vars[p.name] = self.check(v, p.type, m, f"argument '{p.name}' of {d.name}", node)
         if self.deadline is not None and time.monotonic() > self.deadline:
             raise TimeoutSig()
@@ -1064,6 +1069,30 @@ class Interp:
             self.effects, self.cur_fn, self.cur_module = saved
             self.depth -= 1
 
+    def default_value(self, f, p, env, node):
+        """What parameter p is when a call leaves it out. It counts as part of f, and can use the
+        parameters before p (in env)."""
+        d, m = f.d, f.module
+        if self.depth >= MAX_DEPTH:
+            raise err_at(node, f"stack overflow: more than {MAX_DEPTH} nested calls (in fn {d.name})", "E0711",
+                         fix="check that the recursion reaches its base case")
+        here = Env(m.env)
+        here.vars.update(env.vars)  # (a lambda in it doesn't see the parameters after p)
+        saved = (self.effects, self.cur_fn, self.cur_module)
+        self.effects, self.cur_fn, self.cur_module = f.effset, d.name, m
+        self.depth += 1
+        try:
+            return self.eval(p.default[0], here)
+        except JabrError as e:
+            if e.file is None:
+                e.file = m.file
+            if len(e.trace) < 15:
+                e.trace.append(f"fn {d.name}")
+            raise
+        finally:
+            self.effects, self.cur_fn, self.cur_module = saved
+            self.depth -= 1
+
     def contract_fail(self, which, text, r, d, env, node, code, caller_file):
         if type(r) is not bool:
             raise err_at(node, f"`{which}` in fn {d.name} must be a bool expression, got {kind(r)}", "E0304")
@@ -1073,7 +1102,7 @@ class Interp:
             fix = f"fn {d.name} returned a value that breaks `{text}`; fix the body or the contract"
         else:
             fix = f"the caller must pass values where `{text}` is true"
-        e = err_at(node, f"{which} failed for fn {d.name}: {text}", code, fix=fix, extra={"values": values})
+        e = err_at(node, f"{which} failed for fn {d.name}: {text}", code, fix=fix, extra={"values": values} if values else None)
         if caller_file:
             e.file = caller_file
         raise e

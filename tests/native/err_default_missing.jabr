@@ -1,0 +1,11 @@
+# What a call still has to give.
+fn f(a: int, b: int = 1) -> int = a + b
+
+print(f())
+print(f(1, 2, 3))
+print(f(b: 2))
+print(f(1, a: 2))
+print(f(1, c: 2))
+let g = f
+print(g(1))
+print([1, 2] | map f)

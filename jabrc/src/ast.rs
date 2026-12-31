@@ -246,6 +246,8 @@ pub struct Param {
     pub ty: TypeExpr,
     pub line: usize,
     pub col: usize,
+    /// The value when a call leaves this argument out, and its source text.
+    pub default: Option<(Expr, String)>,
 }
 
 #[derive(Clone, Debug)]
@@ -261,7 +263,8 @@ pub struct FnDef {
     pub line: usize,
     pub col: usize,
     /// In a copy of a generic function (see lower::copy_of): "<int, str>", what its letters stand
-    /// for. With the name, it tells the copies from each other.
+    /// for. With the name, it tells the copies from each other. Ends in "#..." in a part of a
+    /// function compiled on its own (see lower::add_parts).
     pub inst: String,
 }
 
@@ -291,6 +294,16 @@ impl TypeExpr {
 }
 
 impl FnDef {
+    /// How many arguments a call must give: those before the first parameter with a default.
+    pub fn required(&self) -> usize {
+        self.params.iter().filter(|p| p.default.is_none()).count()
+    }
+
+    /// Is `x.f` the call f(x)? (Else it needs more arguments: `x.f(y)`.)
+    pub fn called_by_dot(&self) -> bool {
+        !self.params.is_empty() && self.required() <= 1
+    }
+
     /// The type letters of a generic function: those in its parameters, in order.
     pub fn letters(&self) -> Vec<char> {
         let mut out = vec![];

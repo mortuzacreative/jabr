@@ -3885,34 +3885,40 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
             };
             slots[i] = Some(Src::E(a));
         }
-        let mut args = vec![];
+        let mut given = vec![];
         for (i, s) in slots.into_iter().enumerate() {
-            let Some(s) = s else { return self.unsupported(e.line, e.col, "this call") };
-            let v = self.arg_val(s, &info.params[i], e)?;
-            args.push(v);
+            given.push(match s {
+                Some(s) => Some(self.arg_val(s, &info.params[i], e)?),
+                None => None,
+            });
         }
         self.check_effects(effect_bits(&info.def.effects), &info.def.name, e);
-        for i in 0..n {
+        let part = |g: &Self, part: String| g.cx.fns[&(info.module, format!("{}{}{}", info.def.name, info.def.inst, part))].clone();
+        let mut args = vec![];
+        for (i, v) in given.into_iter().enumerate() {
+            args.push(match (v, &info.def.params[i].default) {
+                (Some(v), _) => v,
+                (None, None) => return self.unsupported(e.line, e.col, "this call"),
+                (None, Some((x, _))) if crate::lower::constant(x) => {
+                    self.elsewhere(info.module, vec![], x, |g| g.arg_val(Src::E(x), &info.params[i], e))?
+                }
+                (None, Some(_)) => {
+                    let f = part(self, crate::lower::default_part(i));
+                    self.call_code(&f, &args, e).unwrap()
+                }
+            });
             let what = format!("argument '{}' of {}", info.names[i], info.def.name);
             self.check_refines(&info.refines[i].clone(), args[i], &info.params[i], &what, e.line, e.col)?;
         }
         {
-            for (expr, text) in &info.def.requires {
-                let names = (0..n).map(|i| (info.names[i].clone(), args[i], info.params[i].clone())).collect();
-                let who = std::mem::replace(&mut self.who, Who::Fn(info.def.clone()));
-                let calls = crate::lower::may_call(expr);
-                if calls {
-                    let addr = self.depth_addr();
-                    let top = self.b.ins().load(types::I64, MemFlags::trusted(), addr, 0);
-                    let slot = self.b.ins().iadd_imm(top, 8);
-                    self.mark_running(&info.def.name, effect_bits(&info.def.effects), addr, slot);
-                }
-                let ok = self.elsewhere(info.module, names, expr, |g| g.gen_val(expr, &NT::Bool));
-                if calls {
-                    self.leave();
-                }
-                self.who = who;
-                let ok = ok?;
+            for (k, (expr, text)) in info.def.requires.iter().enumerate() {
+                let ok = if crate::lower::plain(self.cx.p, info.module, expr) {
+                    let names = (0..n).map(|i| (info.names[i].clone(), args[i], info.params[i].clone())).collect();
+                    self.elsewhere(info.module, names, expr, |g| g.gen_val(expr, &NT::Bool))?
+                } else {
+                    let f = part(self, crate::lower::requires_part(k));
+                    self.call_code(&f, &args, e).unwrap()
+                };
                 let bad = self.b.ins().bxor_imm(ok, 1);
                 let msg = self.cx.msg(
                     e.line,
@@ -3927,13 +3933,19 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                 self.fail_if_values(bad, msg, vals);
             }
         }
+        let v = self.call_code(info, &args, e);
+        Ok((v, info.ret.clone()))
+    }
+
+    /// Run a function's code: everything else a call checks is done.
+    fn call_code(&mut self, info: &Rc<FnInfo>, args: &[Value], e: &Expr) -> Option<Value> {
         self.enter(&info.def.name, effect_bits(&info.def.effects), e.line, e.col);
         let f = self.fref(info.id);
-        let call = self.b.ins().call(f, &args);
+        let call = self.b.ins().call(f, args);
         let v = self.b.inst_results(call).first().copied();
         self.leave();
         self.reload_globals();
-        Ok((v, info.ret.clone()))
+        v
     }
 
     fn str_test(&mut self, s: Value, sub: Value, which: i64) -> Value {
@@ -4683,11 +4695,7 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
             Some("check that the recursion reaches its base case".into()),
         );
         self.fail_if(too_deep, msg, None);
-        self.mark_running(name, effects, addr, slot);
-    }
-
-    /// Remember which function runs at this depth, for the "in fn ..." lines of errors.
-    fn mark_running(&mut self, name: &str, effects: u8, addr: Value, slot: Value) {
+        // remember which function runs at this depth, for the "in fn ..." lines of errors
         // (the byte after the name's NUL holds its effects, for rt::jabr_effects)
         let name_id = self.cx.string_data(&format!("{}\0{}", name, (b'@' + effects) as char));
         let name_gv = self.cx.module.declare_data_in_func(name_id, self.b.func);
@@ -5102,7 +5110,7 @@ fn generate_with<M: Module>(p: &Program, mid: usize, mut module: M, test: Option
     if let Some(spec) = props {
         queue.extend(spec.targets.iter().map(|n| (mid, n.clone())));
     }
-    if test.is_none() && props.is_none() && matches!(m.env.get("main"), Some(Val::UserFn(d, id)) if *id == mid && d.params.is_empty()) {
+    if test.is_none() && props.is_none() && matches!(m.env.get("main"), Some(Val::UserFn(d, id)) if *id == mid && d.required() == 0) {
         queue.push((mid, "main".into()));
     }
     queue.extend(crate::lower::rule_uses(p));
@@ -5130,6 +5138,7 @@ fn generate_with<M: Module>(p: &Program, mid: usize, mut module: M, test: Option
         let mut params = vec![];
         let mut refines = vec![];
         let mut ok = true;
+        let known_errors = cx.errors.len();
         for prm in &d.params {
             match cx.resolve(&prm.ty) {
                 Some((t, r)) if has_value(&t) => {
@@ -5150,7 +5159,7 @@ fn generate_with<M: Module>(p: &Program, mid: usize, mut module: M, test: Option
                 }
             }
         }
-        let (ret, ret_refines) = match &d.ret {
+        let (ret, mut ret_refines) = match &d.ret {
             None => (NT::None, vec![]),
             Some(r) => match cx.resolve(r) {
                 Some(x) => x,
@@ -5169,6 +5178,10 @@ fn generate_with<M: Module>(p: &Program, mid: usize, mut module: M, test: Option
                 }
             },
         };
+        if crate::lower::is_part(&d) {
+            ret_refines.clear(); // (the call checks the argument)
+            cx.errors.truncate(known_errors); // (the function itself has them)
+        }
         if !ok {
             continue;
         }
@@ -5235,12 +5248,9 @@ fn generate_with<M: Module>(p: &Program, mid: usize, mut module: M, test: Option
         }
         if ok && test.is_none() && props.is_none() {
             if let Some(info) = g.cx.fns.get(&(mid, "main".to_string())).cloned() {
-                if info.params.is_empty() {
-                    let (line, col) = (info.def.line, info.def.col);
-                    g.enter("main", effect_bits(&info.def.effects), line, col);
-                    let f = g.fref(info.id);
-                    g.b.ins().call(f, &[]);
-                    g.leave();
+                if info.def.required() == 0 {
+                    let at = Expr::new(E::Lit(Lit::None), info.def.line, info.def.col);
+                    ok = g.call_user(&info, vec![], &[], &at).is_ok();
                 }
             }
         }

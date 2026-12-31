@@ -177,6 +177,18 @@ class Lsp(unittest.TestCase):
         self.assertIn("pair: (a, b) -> (a, b)", c.request("textDocument/hover", dict(at(2, 9), textDocument={"uri": uri4}))["result"]["contents"]["value"])
         self.assertIn("p: (int, str)", c.request("textDocument/hover", dict(at(3, 6), textDocument={"uri": uri4}))["result"]["contents"]["value"])
 
+        # a default value is part of the signature, and names in it can be followed
+        default = "let size = 3\n\nfn box(w: int, h: int = w * size) -> int = w * h\n\nprint(box(2))\n"
+        uri5 = uri2.replace("lsp2", "lsp5")
+        c.send("textDocument/didOpen", {"textDocument": {"uri": uri5, "languageId": "jabr", "version": 1, "text": default}}, request=False)
+        self.assertEqual(c.notification("textDocument/publishDiagnostics")["diagnostics"], [])
+        for col, line, start in ((24, 2, 7), (28, 0, 4)):
+            r = c.request("textDocument/definition", dict(at(2, col), textDocument={"uri": uri5}))["result"]
+            self.assertEqual(r["range"]["start"], {"line": line, "character": start})
+        items = c.request("textDocument/completion", dict(at(4, 0), textDocument={"uri": uri5}))["result"]
+        items = items if isinstance(items, list) else items["items"]
+        self.assertIn("fn box(w: int, h: int = w * size) -> int", [i.get("detail") for i in items])
+
         # code actions: a misspelled name gets a quick fix with the suggested one
         typo = "let total = 1\nprint(totl)\n"
         c.send("textDocument/didChange", {"textDocument": {"uri": uri, "version": 3}, "contentChanges": [{"text": typo}]}, request=False)

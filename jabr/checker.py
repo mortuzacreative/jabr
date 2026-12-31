@@ -62,7 +62,7 @@ def check_module(ast, globals_env, m):
         declared = set(d.effects)
         params = {p.name for p in d.params}
         reported = set()
-        for node in walk([d.body, d.requires, d.ensures]):
+        for node in walk([[p.default for p in d.params], d.body, d.requires, d.ensures]):
             if isinstance(node, Call) and isinstance(node.fn, Name):
                 callee = node.fn.id
             elif isinstance(node, Pipe) and isinstance(node.fn, Name):

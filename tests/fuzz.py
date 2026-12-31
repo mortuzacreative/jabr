@@ -193,8 +193,9 @@ class Var:
 
 
 class Fn:
-    def __init__(self, name, params, ret, io, fuel=False):
+    def __init__(self, name, params, ret, io, fuel=False, optional=0):
         self.name, self.params, self.ret, self.io, self.fuel = name, params, ret, io, fuel
+        self.optional = optional  # how many parameters, from the last, have a default value
 
 
 class Gen:
@@ -425,6 +426,16 @@ class Gen:
             for i, (n, p) in enumerate(f.params):
                 a = Node("int", [str(self.r.randrange(0, 6))], "0") if f.fuel and i == 0 else self.arg(p, d)
                 parts += ([", "] if i else []) + [a]
+            if f.optional and self.chance(0.6):  # leave some arguments out
+                if self.chance(0.3):
+                    named = [(n, parts[2 * i]) for i, (n, _) in enumerate(f.params)
+                             if i < len(f.params) - f.optional or self.chance(0.5)]
+                    return self.node(t, f.name + "(", *[x for i, (n, a) in enumerate(named) for x in ([", "] if i else []) + [n + ": ", a]], ")")
+                left = len(f.params) - self.r.randrange(1, f.optional + 1)
+                parts = parts[:max(2 * left - 1, 0)]
+                if left == 1 and self.chance(0.3):
+                    return self.node(t, "(", parts[0], self.pick([")." + f.name, " | " + f.name + ")"]))
+                return self.node(t, f.name + "(", *parts, ")")
             if self.chance(0.15) and len(f.params) > 1 and not f.fuel:
                 # named arguments
                 named = [(n, parts[2 * i]) for i, (n, _) in enumerate(f.params)]
@@ -1138,10 +1149,18 @@ class Gen:
             params = [("fuel", "int")] + params[:2]
         ret = self.type()
         io = not fuel and self.chance(0.15)
-        f = Fn(name, params, ret, io, fuel)
-        saved, self.can_io, self.ret = self.can_io, io, ret
-        self.scopes.append([Var(n, t) for n, t in params])
-        head = f"fn {name}(" + ", ".join(f"{n}: {type_text(t)}" for n, t in params) + f") -> {type_text(ret)}" + (" uses io" if io else "")
+        optional = self.r.randrange(0, len(params) + 1 - fuel) if params and self.chance(0.35) else 0
+        f = Fn(name, params, ret, io, fuel, optional)
+        saved, self.can_io = self.can_io, io
+        self.scopes.append([])
+        head = [f"fn {name}("]
+        for i, (n, t) in enumerate(params):
+            head.append(f"{', ' if i else ''}{n}: {type_text(t)}")
+            if i >= len(params) - optional:  # (it can use the parameters before it)
+                head += [" = ", self.simple(t) if self.chance(0.3) else self.expr(t, 1)]
+            self.scopes[-1].append(Var(n, t))
+        head.append(f") -> {type_text(ret)}" + (" uses io" if io else ""))
+        self.ret = ret
         contracts = []
         ints = [n for n, t in params if t == "int"]
         if ints and self.chance(0.3):
@@ -1168,7 +1187,7 @@ class Gen:
         self.scopes.pop()
         self.can_io, self.ret = saved, None
         self.fns.append(f)
-        return Stmt([head], [("", body)]) if not contracts else Contracted(head, contracts, body)
+        return Stmt(head, [("", body)]) if not contracts else Contracted(head, contracts, body)
 
     def program(self):
         out = []
@@ -1201,11 +1220,11 @@ class Contracted(Stmt):
     """A function with contracts: they come between its first line and its body."""
 
     def __init__(self, head, contracts, body):
-        super().__init__([head], [("", contracts), ("", body)])
+        super().__init__(head, [("", contracts), ("", body)])
 
     def lines(self, ind=0):
         contracts = [l.strip() for s in self.blocks[0][1] for l in s.lines()]
-        return [self.parts[0]] + ["  " + c for c in contracts] + [l for s in self.blocks[1][1] for l in s.lines(1)]
+        return Stmt(self.parts).lines()[:1] + ["  " + c for c in contracts] + [l for s in self.blocks[1][1] for l in s.lines(1)]
 
 
 def needs_type(t, text):

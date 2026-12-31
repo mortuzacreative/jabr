@@ -708,8 +708,6 @@ enum Who {
     Any,
     /// this function's
     Fn(Rc<FnDef>),
-    /// a function called just now, for its `requires` (it isn't in the trace yet)
-    Callee(Rc<FnDef>),
     /// a function value: those of the function that calls it, known when it runs
     Caller,
 }
@@ -886,7 +884,7 @@ impl<'a, 'p> Fb<'a, 'p> {
     /// Stop unless the function running may use the effects `needed` (bits).
     fn check_effects(&mut self, needed: u8, via: &str, e: &Expr) {
         let (text, fix) = lower::effect_error(via);
-        let (def, called) = match self.who.clone() {
+        let def = match self.who.clone() {
             Who::Any => return,
             Who::Caller if needed == 0 => return,
             Who::Caller => {
@@ -912,8 +910,7 @@ impl<'a, 'p> Fb<'a, 'p> {
                 self.end();
                 return;
             }
-            Who::Fn(d) => (d, false),
-            Who::Callee(d) => (d, true),
+            Who::Fn(d) => d,
         };
         let has = effect_bits(&def.effects);
         if needed & !has == 0 {
@@ -924,7 +921,7 @@ impl<'a, 'p> Fb<'a, 'p> {
             let s = if i < 2 { &mut text } else { &mut fix };
             *s = s.replacen('\u{1}', part, 1);
         }
-        let msg = self.cx.msg_with(e.line, e.col, "E0501", &text, Some(fix), &[], called.then_some(&def.name));
+        let msg = self.cx.msg_with(e.line, e.col, "E0501", &text, Some(fix), &[], None);
         self.i32c(1);
         self.fail_if(msg);
     }
@@ -3799,14 +3796,32 @@ impl<'a, 'p> Fb<'a, 'p> {
                 None => return self.cx.unsupported(v.line, v.col, "this argument"),
             }
         }
-        let mut vals = vec![];
+        let mut given = vec![];
         for (src, (_, t, _)) in srcs.iter().zip(sig.params.iter()) {
-            let Some(src) = src else { return self.cx.unsupported(e.line, e.col, "this call") };
-            let (l, _) = self.gen_local(src, Some(t))?;
-            vals.push((l, t.clone()));
+            given.push(match src {
+                Some(src) => Some(self.gen_local(src, Some(t))?.0),
+                None => None,
+            });
         }
         self.check_effects(effect_bits(&sig.def.effects), &sig.def.name, e);
-        self.check_args(sig, &vals, e)?;
+        let mut vals: Vec<(u32, Ty)> = vec![];
+        for (i, l) in given.into_iter().enumerate() {
+            let t = sig.params[i].1.clone();
+            let l = match (l, &sig.def.params[i].default) {
+                (Some(l), _) => l,
+                (None, None) => return self.cx.unsupported(e.line, e.col, "this call"),
+                (None, Some((x, _))) if lower::constant(x) => self.elsewhere(sig.module, vec![], |fb| fb.gen_local(x, Some(&t)))?.0,
+                (None, Some(_)) => {
+                    let f = self.part(sig, lower::default_part(i));
+                    self.call_code(&f, &vals, e);
+                    let l = self.local(&t);
+                    self.set(l);
+                    l
+                }
+            };
+            vals.push((l, t));
+            self.check_arg(sig, i, l, e)?;
+        }
         self.call_sig(sig, vals, e)
     }
 
@@ -3815,17 +3830,14 @@ impl<'a, 'p> Fb<'a, 'p> {
         let def = sig.def.clone();
         // `requires`, checked at the call (as native code does)
         let names: Vec<String> = sig.params.iter().map(|(pn, _, _)| pn.clone()).collect();
-        for (expr, text) in &def.requires {
-            let scope = names.iter().zip(&vals).map(|(n, (l, t))| (n.clone(), *l, t.clone())).collect();
-            let who = std::mem::replace(&mut self.who, Who::Callee(def.clone()));
-            let before = (self.cx.track_effects && lower::may_call(expr)).then(|| self.set_running(&def));
-            let r = self.elsewhere(sig.module, scope, |fb| fb.gen_as(expr, &Ty::Bool).map(|_| ()));
-            if let Some(l) = before {
-                self.get(l);
-                self.global_set(RUNNING);
+        for (k, (expr, text)) in def.requires.iter().enumerate() {
+            if lower::plain(self.cx.p, sig.module, expr) {
+                let scope = names.iter().zip(&vals).map(|(n, (l, t))| (n.clone(), *l, t.clone())).collect();
+                self.elsewhere(sig.module, scope, |fb| fb.gen_as(expr, &Ty::Bool).map(|_| ()))?;
+            } else {
+                let f = self.part(sig, lower::requires_part(k));
+                self.call_code(&f, &vals, e);
             }
-            self.who = who;
-            r?;
             self.op(0x45);
             // the trace begins with the fn being called, as in the other toolchains
             let msg = self.cx.msg_with(
@@ -3839,7 +3851,19 @@ impl<'a, 'p> Fb<'a, 'p> {
             );
             self.fail_if_values(msg, &vals);
         }
-        for (l, _) in &vals {
+        self.call_code(sig, &vals, e);
+        Ok(sig.ret.clone())
+    }
+
+    /// A part of a function that is compiled on its own.
+    fn part(&self, sig: &FnSig, part: String) -> Rc<FnSig> {
+        self.cx.fns[&(sig.module, format!("{}{}{}", sig.def.name, sig.def.inst, part))].clone()
+    }
+
+    /// Run a function's code: everything else a call checks is done.
+    fn call_code(&mut self, sig: &FnSig, vals: &[(u32, Ty)], e: &Expr) {
+        let def = sig.def.clone();
+        for (l, _) in vals {
             self.get(*l);
         }
         // count the depth (global 1): too many nested calls is an error here, at the call
@@ -3869,7 +3893,6 @@ impl<'a, 'p> Fb<'a, 'p> {
         self.op(0x6b);
         self.ops(&[0x24, 0x01]);
         self.reload();
-        Ok(sig.ret.clone())
     }
 
     /// A list argument, compiled into a local; returns it and the item type.
@@ -5241,7 +5264,7 @@ pub fn compile(p: &Program, mid: usize) -> Result<Vec<u8>, Vec<JabrError>> {
     let m = &p.modules[mid];
     let mut stmts = lower::imported_lets(p, mid);
     stmts.push((mid, m.stmts.iter().map(|s| lower::qualify(p, mid, s)).collect()));
-    let has_main = matches!(m.env.get("main"), Some(Val::UserFn(d, id)) if *id == mid && d.params.is_empty());
+    let has_main = matches!(m.env.get("main"), Some(Val::UserFn(d, id)) if *id == mid && d.required() == 0);
     let mut seeds = lower::rule_uses(p);
     for (id, ss) in &stmts {
         for s in ss {
@@ -5291,15 +5314,20 @@ pub fn compile(p: &Program, mid: usize) -> Result<Vec<u8>, Vec<JabrError>> {
     for (k, ((home, name), d)) in defs.iter().enumerate() {
         cx.mid = *home; // types are written in the function's module
         let mut params = vec![];
+        let known_errors = cx.errors.len();
         for prm in &d.params {
             if let Ok((t, r)) = cx.resolve(&prm.ty) {
                 params.push((prm.name.clone(), t, r));
             }
         }
-        let (ret, ret_refines) = match &d.ret {
+        let (ret, mut ret_refines) = match &d.ret {
             None => (Ty::None, vec![]),
             Some(r) => cx.resolve(r).unwrap_or((Ty::None, vec![])),
         };
+        if lower::is_part(d) {
+            ret_refines.clear(); // (the call checks the argument)
+            cx.errors.truncate(known_errors); // (the function itself has them)
+        }
         cx.fns.insert((*home, name.clone()), Rc::new(FnSig { index: FIRST_USER + k as u32, module: *home, params, ret, ret_refines, def: d.clone() }));
     }
     if !cx.errors.is_empty() {
@@ -5336,7 +5364,7 @@ pub fn compile(p: &Program, mid: usize) -> Result<Vec<u8>, Vec<JabrError>> {
         if has_main {
             let sig = fb.cx.fns[&(mid, "main".to_string())].clone();
             let at = Expr::new(E::Lit(Lit::None), sig.def.line, sig.def.col);
-            if fb.call_sig(&sig, vec![], &at).is_ok_and(|t| t.has_value()) {
+            if fb.call_user(&sig, &[], &[], &at).is_ok_and(|t| t.has_value()) {
                 fb.drop_();
             }
         }
@@ -5660,9 +5688,14 @@ impl Fb<'_, '_> {
 
     /// The refinement types of a call's arguments.
     fn check_args(&mut self, sig: &FnSig, vals: &[(u32, Ty)], e: &Expr) -> R<()> {
-        for ((l, _), (pname, t, refines)) in vals.iter().zip(&sig.params) {
-            self.check_refines(refines, *l, t, &format!("argument '{}' of {}", pname, sig.def.name), e.line, e.col)?;
+        for (i, (l, _)) in vals.iter().enumerate() {
+            self.check_arg(sig, i, *l, e)?;
         }
         Ok(())
+    }
+
+    fn check_arg(&mut self, sig: &FnSig, i: usize, l: u32, e: &Expr) -> R<()> {
+        let (pname, t, refines) = &sig.params[i];
+        self.check_refines(refines, l, t, &format!("argument '{}' of {}", pname, sig.def.name), e.line, e.col)
     }
 }

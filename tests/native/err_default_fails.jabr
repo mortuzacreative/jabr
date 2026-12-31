@@ -1,0 +1,9 @@
+# An error in a default: it counts as part of the function.
+fn inverse(x: int) -> int = div(100, x)
+
+fn f(x: int, y: int = inverse(x)) -> int = x + y
+
+fn g(x: int) -> int = f(x)
+
+print(g(5))
+print(g(0))

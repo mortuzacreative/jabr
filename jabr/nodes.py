@@ -220,6 +220,12 @@ class Param(Node):
     type: Any
     line: int = 0
     col: int = 0
+    default: Any = None  # (expr, source text): the value when a call leaves this argument out
+
+
+def required_params(d):
+    """How many arguments a call must give: those before the first parameter with a default."""
+    return sum(p.default is None for p in d.params)
 
 
 @node

@@ -2,6 +2,8 @@
 
 import math
 
+from .nodes import required_params
+
 MISSING = object()
 NUM = (int, float)
 
@@ -125,6 +127,15 @@ def min_arity(f):
     if isinstance(f, Bound):
         return max(min_arity(f.fn) - 1, 0)
     return 0
+
+
+def called_by_dot(f):
+    """Is `x.f` the call f(x)? (Else it needs more arguments: `x.f(y)`.)"""
+    if isinstance(f, UserFn):
+        return bool(f.d.params) and required_params(f.d) <= 1
+    if isinstance(f, Builtin) and f.min == 0 and f.max is None:  # print
+        return True
+    return min_arity(f) == 1
 
 
 def kind(v):

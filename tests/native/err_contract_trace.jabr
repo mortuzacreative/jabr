@@ -1,0 +1,9 @@
+# An error inside a contract shows the function it belongs to.
+fn head(xs: [int]) -> int
+  requires xs[0] > 0
+  xs[0]
+
+fn f(xs: [int]) -> int = head(xs)
+
+print(f([1]))
+print(f([]))

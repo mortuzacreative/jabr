@@ -114,6 +114,8 @@ Record update: `user with active: false`.
 
 Named arguments: `User(name: "Ada", email: "a@x.com", active: true)`.
 
+Default values: `fn greet(name: str, greeting: str = "Hello") -> str`. Parameters with a default come last, and a call can leave them out. The default is worked out at each call that does, after the arguments, in the function's module and with its effects; it can use the parameters before it. Used as a value, a function takes all its arguments.
+
 **Dot calls:** `x.f` calls any function `f` with `x` as its first argument, unless `x` is a record with a field `f`. So `s.lower` is `lower(s)`, `s.split(",")` is `split(s, ",")`, and `order.total` calls your own `total(order)`. There are no methods or classes; this one rule replaces them.
 
 ---

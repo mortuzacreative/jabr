@@ -1,0 +1,4 @@
+# Parameters with a default come last.
+fn f(a: int = 1, b: int) -> int = a + b
+
+print(f(1, 2))

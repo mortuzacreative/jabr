@@ -216,7 +216,18 @@ impl Parser {
             }
             self.advance();
             let ty = self.parse_type()?;
-            params.push(Param { name: pname, ty, line: ptok.line, col: ptok.col });
+            let mut default = None;
+            if self.accept_op("=") {
+                let start = self.peek(0).pos;
+                let e = self.parse_expr()?;
+                default = Some((e, self.text_from(start)));
+            } else if params.last().is_some_and(|p: &Param| p.default.is_some()) {
+                return Err(self.err_here(
+                    format!("parameter '{}' needs a default value, because the one before it has one", pname),
+                    Some(format!("put '{}' before the parameters with a default value", pname)),
+                ));
+            }
+            params.push(Param { name: pname, ty, line: ptok.line, col: ptok.col, default });
             if !self.accept_op(",") {
                 break;
             }

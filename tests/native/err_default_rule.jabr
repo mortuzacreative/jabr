@@ -1,0 +1,9 @@
+# A default that breaks the rule of its type.
+type Port = int where it > 0 and it < 65536
+
+fn pick() -> int = 80000
+
+fn serve(host: str, port: Port = pick()) -> str = "{host}:{port}"
+
+print(serve("a", 80))
+print(serve("a"))

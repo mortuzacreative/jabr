@@ -46,6 +46,31 @@ print(User(name: "Ada", email: "a@x.com", active: true))
 
 Arguments go by position or by name. Names help when several arguments have the same type.
 
+## Default values
+
+A parameter can have a default value, for calls that leave it out.
+
+```jabr
+fn greet(name: str, greeting: str = "Hello", times: int = 1) -> str =
+  range(times) | map (i -> "{greeting}, {name}!") | join(" ")
+
+print(greet("Rina"))
+print(greet("Rina", "Hi"))
+print(greet("Rina", times: 2))
+```
+
+The default is any expression. It's worked out at each call that needs it, and can use the parameters before it:
+
+```jabr
+fn area(width: int, height: int = width) -> int = width * height
+
+print(area(3), area(3, 5))
+```
+
+- Parameters with a default come after those without.
+- A default belongs to the function: if it reads a file or the clock, the function needs [`uses`](effects.md).
+- A function used as a value takes all its arguments. To leave some out there, write a lambda: `names | map (n -> greet(n))`.
+
 ## Calling with a dot
 
 `x.f` calls any function `f` with `x` as its first argument, unless `x` is a record with a field `f`.

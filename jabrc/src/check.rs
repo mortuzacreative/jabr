@@ -133,6 +133,8 @@ pub struct FnTy {
     label: String,
     /// a generic function's type letters (see use_fn)
     letters: Vec<char>,
+    /// how many arguments a call must give, if some parameters have defaults
+    required: Option<usize>,
 }
 
 /// The type arguments at each use of a generic function, by position: what its letters stand for.
@@ -321,6 +323,8 @@ struct Checker<'p> {
     ret: Option<Ty>,
     /// 2 in a loop, 1 in a lambda in a loop, else 0
     in_loop: u8,
+    /// the function of the call being checked (only compared by address)
+    callee: *const Expr,
     fn_name: Option<String>,
     /// "return value of fn f" while checking a fn without a result type
     no_ret: Option<String>,
@@ -349,6 +353,7 @@ impl<'p> Checker<'p> {
             errors: vec![],
             ret: None,
             in_loop: 0,
+            callee: std::ptr::null(),
             fn_name: None,
             no_ret: None,
             fn_cache: HashMap::new(),
@@ -638,7 +643,7 @@ impl<'p> Checker<'p> {
             T::Fn(params, ret) => {
                 let ps = params.iter().map(|x| self.to_type(x, module, tv)).collect();
                 let r = self.to_type(ret, module, tv);
-                Ty::Fn(Rc::new(FnTy { params: ps, ret: r, names: None, label: "this function".into(), letters: vec![] }))
+                Ty::Fn(Rc::new(FnTy { params: ps, ret: r, names: None, label: "this function".into(), letters: vec![], required: None }))
             }
         }
     }
@@ -664,6 +669,7 @@ impl<'p> Checker<'p> {
             names: Some(d.params.iter().map(|p| p.name.clone()).collect()),
             label: format!("fn {}", d.name),
             letters: std::mem::replace(&mut self.letters, saved),
+            required: Some(d.required()),
         });
         self.fn_cache.insert(key, f.clone());
         f
@@ -694,6 +700,7 @@ impl<'p> Checker<'p> {
                     names: f.names.clone(),
                     label: f.label.clone(),
                     letters: vec![],
+                    required: f.required,
                 })),
                 _ => t.clone(),
             }
@@ -736,6 +743,7 @@ impl<'p> Checker<'p> {
             names: Some(c.fields.iter().map(|(n, _)| n.clone()).collect()),
             label: c.name.clone(),
             letters: vec![],
+            required: None,
         })
     }
 
@@ -814,7 +822,8 @@ impl<'p> Checker<'p> {
 
     fn min_arity(&mut self, t: &Ty) -> i64 {
         match self.prune(t) {
-            Ty::Fn(f) => f.params.len() as i64,
+            Ty::Fn(f) if f.params.is_empty() => 0,
+            Ty::Fn(f) => f.required.unwrap_or(f.params.len()).max(1) as i64,
             Ty::Ctor(c) => c.fields.len() as i64,
             Ty::Builtin(n) => {
                 if n == "print" {
@@ -926,6 +935,9 @@ impl<'p> Checker<'p> {
         self.letters = ft.letters.clone();
         let sc = Scope::new(self.mod_scope.as_ref());
         for (p, pt) in d.params.iter().zip(ft.params.iter()) {
+            if let Some((e, _)) = &p.default {
+                self.check(e, pt, &sc, &format!("default value of '{}'", p.name), false); // (it can use the parameters before it)
+            }
             sc.set_at(&p.name, pt.clone(), false, p.line, p.col);
         }
         self.ret = Some(ft.ret.clone());
@@ -1087,7 +1099,7 @@ impl<'p> Checker<'p> {
                         // takes an n-item tuple apart: `items(m) | map ((k, v) -> ...)`
                         let parts: Vec<Ty> = params.iter().map(|_| self.fresh(false)).collect();
                         if self.unify(&f.params[0], &Ty::Tuple(parts.clone())) {
-                            exp = Ty::Fn(Rc::new(FnTy { params: parts, ret: f.ret.clone(), names: None, label: "this function".into(), letters: vec![] }));
+                            exp = Ty::Fn(Rc::new(FnTy { params: parts, ret: f.ret.clone(), names: None, label: "this function".into(), letters: vec![], required: None }));
                         }
                     }
                 }
@@ -1148,7 +1160,8 @@ impl<'p> Checker<'p> {
             E::Name(n) => match sc.lookup(n) {
                 Some((t, _)) => {
                     self.note(sc, n, &t, e.line, e.col);
-                    self.use_fn(&t, e.line, e.col)
+                    let t = self.use_fn(&t, e.line, e.col);
+                    self.as_value(t, e)
                 }
                 None => {
                     let fix = suggest(n, &sc.names());
@@ -1171,12 +1184,12 @@ impl<'p> Checker<'p> {
                 self.ret = Some(self.fresh(false));
                 let b = self.infer(body, &lsc);
                 (self.ret, self.in_loop) = saved;
-                Ty::Fn(Rc::new(FnTy { params: ps, ret: b, names: None, label: "this function".into(), letters: vec![] }))
+                Ty::Fn(Rc::new(FnTy { params: ps, ret: b, names: None, label: "this function".into(), letters: vec![], required: None }))
             }
             E::Call(f, args, kwargs) => self.i_call(e, f, args, kwargs, sc),
             E::Pipe(left, f, args) => {
                 let lt = self.infer(left, sc);
-                let ft = self.infer(f, sc);
+                let ft = self.i_callee(f, sc);
                 let name = if let E::Name(n) = &f.k { n.clone() } else { "this function".into() };
                 let mut items = vec![Arg::T(lt, left.line, left.col)];
                 items.extend(args.iter().map(|a| Arg::E(a, sc.clone())));
@@ -1356,6 +1369,26 @@ impl<'p> Checker<'p> {
 
     // ----- calls -----
 
+    fn i_callee(&mut self, f: &Expr, sc: &Rc<Scope>) -> Ty {
+        self.callee = f;
+        self.infer(f, sc)
+    }
+
+    /// The type of a name: a function that isn't called right there takes all its arguments.
+    fn as_value(&self, t: Ty, e: &Expr) -> Ty {
+        match t {
+            Ty::Fn(f) if f.required.is_some_and(|r| r < f.params.len()) && !std::ptr::eq(self.callee, e) => Ty::Fn(Rc::new(FnTy {
+                params: f.params.clone(),
+                ret: f.ret.clone(),
+                names: f.names.clone(),
+                label: f.label.clone(),
+                letters: f.letters.clone(),
+                required: None,
+            })),
+            t => t,
+        }
+    }
+
     fn i_call(&mut self, e: &Expr, f: &Expr, args: &[Expr], kwargs: &[(String, Expr)], sc: &Rc<Scope>) -> Ty {
         let items: Vec<Arg> = args.iter().map(|a| Arg::E(a, sc.clone())).collect();
         let kws: Vec<(String, &Expr, Rc<Scope>)> = kwargs.iter().map(|(k, a)| (k.clone(), a, sc.clone())).collect();
@@ -1394,7 +1427,7 @@ impl<'p> Checker<'p> {
                 }
             }
         }
-        let ft = self.infer(f, sc);
+        let ft = self.i_callee(f, sc);
         let name = if let E::Name(n) = &f.k { n.clone() } else { "this function".into() };
         self.call(&ft, items, kws, e, &name)
     }
@@ -1462,6 +1495,7 @@ impl<'p> Checker<'p> {
         };
         let _ = fname;
         let n = f.params.len();
+        let required = f.required.unwrap_or(n);
         let names: Vec<String> = f.names.clone().unwrap_or_else(|| (1..=n).map(|i| i.to_string()).collect());
         let label = f.label.clone();
         if items.len() > n {
@@ -1469,7 +1503,8 @@ impl<'p> Checker<'p> {
             for it in items.into_iter().skip(n) {
                 self.item_type(it);
             }
-            return self.err(node.line, node.col, format!("{} takes {} argument(s), got {}", label, n, count), "E0410", None);
+            let takes = if required == n { n.to_string() } else { format!("{} to {}", required, n) };
+            return self.err(node.line, node.col, format!("{} takes {} argument(s), got {}", label, takes, count), "E0410", None);
         }
         let mut slots: Vec<Option<Arg>> = items.into_iter().map(Some).collect();
         while slots.len() < n {
@@ -1489,7 +1524,7 @@ impl<'p> Checker<'p> {
             }
             slots[i] = Some(Arg::E(a, s));
         }
-        let missing: Vec<String> = (0..n).filter(|&i| slots[i].is_none()).map(|i| names[i].clone()).collect();
+        let missing: Vec<String> = (0..required).filter(|&i| slots[i].is_none()).map(|i| names[i].clone()).collect();
         if !missing.is_empty() {
             let msg = format!("{} is missing argument(s): {}", label, missing.join(", "));
             self.err(node.line, node.col, msg, "E0410", None);
@@ -1691,7 +1726,8 @@ impl<'p> Checker<'p> {
         if let Ty::Mod(m) = o {
             let t = self.module_member(m, name, e.line, e.col);
             self.note_member(obj, name, &t, e.line, e.col);
-            return self.use_fn(&t, e.line, e.col);
+            let t = self.use_fn(&t, e.line, e.col);
+            return self.as_value(t, e);
         }
         if let Ty::Named(ti) = &o {
             if let Some(ft) = self.field_type(ti, name, e.line, e.col, false) {
@@ -1967,7 +2003,7 @@ impl<'p> Checker<'p> {
             return self.err(
                 e.line,
                 e.col,
-                "`?` at the top level has nowhere to pass the value up to",
+                "`?` outside a function's body has nowhere to pass the value up to",
                 "E0702",
                 Some("handle it with `match`, or use unwrap_or(value, default)".into()),
             );

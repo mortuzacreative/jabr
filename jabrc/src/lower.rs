@@ -109,7 +109,12 @@ pub fn copy_of(p: &Program, mid: usize, d: &FnDef, inst: &str) -> Option<FnDef> 
     let letters: Letters = names.into_iter().zip(types).collect();
     let mut d = d.clone();
     d.inst = inst.to_string();
-    d.params.iter_mut().for_each(|prm| prm.ty = subst(&prm.ty, &letters));
+    for prm in &mut d.params {
+        prm.ty = subst(&prm.ty, &letters);
+        if let Some((e, _)) = &mut prm.default {
+            *e = copy_code(p, mid, e, &letters);
+        }
+    }
     d.ret = d.ret.map(|r| subst(&r, &letters));
     d.body = copy_code(p, mid, &d.body, &letters);
     for (e, _) in d.requires.iter_mut().chain(d.ensures.iter_mut()) {
@@ -152,22 +157,84 @@ pub fn reachable(p: &Program, mut queue: Vec<(usize, String)>) -> Vec<((usize, S
             continue;
         }
         let large = p.insts.borrow().get(inst).is_some_and(|ts| ts.iter().any(|t| parts(t) > MAX_PARTS));
-        if large || (!inst.is_empty() && defs.keys().filter(|(_, n)| n.contains('<')).count() > MAX_COPIES) {
+        if large || (!inst.is_empty() && defs.keys().filter(|(_, n)| n.ends_with('>')).count() > MAX_COPIES) {
             *p.endless.borrow_mut() = Some((home, d));
             break;
         }
         let Some(d) = copy_of(p, home, &d, inst) else { continue };
         let mut names = vec![];
         called_names(p, home, &d.body, &mut names);
-        for (e, _) in d.requires.iter().chain(d.ensures.iter()) {
+        for (e, _) in d.requires.iter().chain(d.ensures.iter()).chain(d.params.iter().filter_map(|prm| prm.default.as_ref())) {
             called_names(p, home, e, &mut names);
         }
         queue.extend(names.into_iter().map(|n| (home, n)));
+        add_parts(p, home, &d, &mut defs);
         defs.insert(key, Rc::new(d));
     }
     let mut out: Vec<_> = defs.into_iter().collect();
     out.sort_by(|a, b| a.0.cmp(&b.0));
     out
+}
+
+/// Defaults and `requires` belong to the function called, but are worked out before its body runs.
+/// Unless they're trivial, they are compiled as functions of their own, with its name and effects:
+/// so errors in them show it in their trace, and a default can use the function itself.
+fn add_parts(p: &Program, mid: usize, d: &FnDef, defs: &mut HashMap<(usize, String), Rc<FnDef>>) {
+    let mut add = |part: String, params: &[Param], ret: TypeExpr, body: &Expr| {
+        let params = params.iter().map(|prm| Param { default: None, ..prm.clone() }).collect();
+        let inst = format!("{}{}", d.inst, part);
+        let def = FnDef { params, ret: Some(ret), requires: vec![], ensures: vec![], body: body.clone(), inst, ..d.clone() };
+        defs.insert((mid, format!("{}{}", d.name, def.inst)), Rc::new(def));
+    };
+    for (i, prm) in d.params.iter().enumerate() {
+        if let Some((e, _)) = prm.default.as_ref().filter(|(e, _)| !constant(e)) {
+            add(default_part(i), &d.params[..i], prm.ty.clone(), e);
+        }
+    }
+    for (i, (e, _)) in d.requires.iter().enumerate() {
+        if !plain(p, mid, e) {
+            add(requires_part(i), &d.params, TypeExpr { k: T::Name("bool".into()), line: e.line, col: e.col }, e);
+        }
+    }
+}
+
+/// The ends of the names of those functions.
+pub fn default_part(i: usize) -> String {
+    format!("#{}", i)
+}
+
+pub fn requires_part(i: usize) -> String {
+    format!("#requires{}", i)
+}
+
+/// Is this function such a part?
+pub fn is_part(d: &FnDef) -> bool {
+    d.inst.contains('#')
+}
+
+/// A default that can be written out at each call.
+pub fn constant(e: &Expr) -> bool {
+    match &e.k {
+        E::Lit(_) => true,
+        E::Unary(op, x) => op == "-" && matches!(x.k, E::Lit(_)),
+        E::List(items) => items.is_empty(),
+        E::Map(pairs) => pairs.is_empty(),
+        _ => false,
+    }
+}
+
+/// A contract that calls nothing (but `len`) and can't fail, so it can be checked at each call.
+pub fn plain(p: &Program, mid: usize, e: &Expr) -> bool {
+    let all = |es: &[&Expr]| es.iter().all(|x| plain(p, mid, x));
+    let is_len = |n: &str| n == "len" && matches!(env_get(p, mid, n), Some(Val::Builtin(_)));
+    match &e.k {
+        E::Name(_) => true,
+        E::Unary(op, x) if op == "not" => plain(p, mid, x),
+        E::Binary(op, a, b) => matches!(op.as_str(), "==" | "!=" | "<" | "<=" | ">" | ">=" | "and" | "or") && all(&[a, b]),
+        E::Attr(x, AttrName::Field(n)) => (is_len(n) || matches!(p.dots.get(&(mid, e.line, e.col)), Some(Some(_)))) && plain(p, mid, x),
+        E::Call(f, args, kws) => matches!(&f.k, E::Name(n) if is_len(n)) && kws.is_empty() && all(&args.iter().collect::<Vec<_>>()),
+        _ => constant(e),
+    }
 }
 
 /// Top-level variables that functions use, given the statements to run. One is left out if a
@@ -266,13 +333,6 @@ pub fn effect_parts(name: &str, has: u8, needed: u8) -> [String; 4] {
         names.join(", ")
     };
     [name.to_string(), list(needed & !has), list(needed | has), name.to_string()]
-}
-
-/// Can evaluating this contract call a function? (Then the function it belongs to counts as running.)
-pub fn may_call(e: &Expr) -> bool {
-    let mut found = false;
-    e.walk(&mut |n: &Expr| found |= matches!(n.k, E::Call(..) | E::Pipe(..) | E::Attr(..)));
-    found
 }
 
 /// Can a function value have effects? Only then the function running has to be known, for the

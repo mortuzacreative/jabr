@@ -17,10 +17,11 @@ sequence is fixed per function name, so a run is repeatable.
 import random
 import time
 import zlib
+from dataclasses import replace
 
 from .errors import JabrError
 from .interp import PRIMITIVE_TYPES, TimeoutSig
-from .nodes import FnDef, Param, TFn, TList, TMap, TName, TOpt, TResult, TTuple, fn_letters, subst_type
+from .nodes import FnDef, TFn, TList, TMap, TName, TOpt, TResult, TTuple, fn_letters, subst_type
 from .values import Ctor, Struct, UserFn, err, ok, show
 
 CASES = 100           # inputs that satisfy `requires`, per function
@@ -237,7 +238,7 @@ def run_props(interp, m):
         if fn_letters(d):  # a generic function is tested with ints
             letters = {x: TName("int") for x in fn_letters(d)}
             f = interp.copy_of(f, list(letters.values()), m.env)
-            f.d.params = [Param(p.name, subst_type(p.type, letters), p.line, p.col) for p in d.params]
+            f.d.params = [replace(p, type=subst_type(p.type, letters)) for p in d.params]
         r = check_fn(interp, m, f)
         if r is not None:
             results.append(r)

@@ -131,6 +131,13 @@ class Parser:
                            fix=f"write `{p.value}: int` (or whichever type it is)")
             self.advance()
             params.append(Param(p.value, self.parse_type(), p.line, p.col))
+            if self.accept("OP", "="):
+                start = self.peek()
+                e = self.parse_expr()
+                params[-1].default = (e, self.text_from(start))
+            elif len(params) > 1 and params[-2].default is not None:
+                self.error(f"parameter '{p.value}' needs a default value, because the one before it has one",
+                           fix=f"put '{p.value}' before the parameters with a default value")
             if not self.accept("OP", ","):
                 break
         self.expect("OP", ")")
