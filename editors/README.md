@@ -58,8 +58,13 @@ auto-format = true
 
 ## VS Code
 
-VS Code needs an extension to start a language server. Any generic LSP client extension works:
-point it at the command `JABR lsp` for files ending in `.jabr`.
+Install the extension in [vscode/](vscode/README.md): download the
+[.vsix](https://github.com/mortuzacreative/jabr/releases/download/v0.1.0/jabr-vscode-0.1.0-win32-x64.vsix)
+and choose **Install from VSIX...** in the Extensions view's `...` menu. It brings its own `jabr`.
+
+`python tools/vscode.py` makes the `.vsix` from the release that `tools/release.py` made. With
+`--test` it's then installed in VS Code, in a temporary profile, and tested there
+(`vscode/test/suite.js`).
 
 ## What it doesn't do yet
 

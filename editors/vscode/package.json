@@ -1,0 +1,73 @@
+{
+  "name": "jabr",
+  "displayName": "Jabr",
+  "description": "Errors as you type, completion, rename, formatting and syntax colours for the Jabr language",
+  "version": "0.1.0",
+  "publisher": "mortuzacreative",
+  "license": "MIT",
+  "icon": "icon.png",
+  "galleryBanner": { "color": "#00a86b", "theme": "dark" },
+  "homepage": "https://mortuzacreative.github.io/jabr/",
+  "repository": { "type": "git", "url": "https://github.com/mortuzacreative/jabr.git", "directory": "editors/vscode" },
+  "bugs": { "url": "https://github.com/mortuzacreative/jabr/issues" },
+  "categories": ["Programming Languages", "Formatters", "Linters"],
+  "keywords": ["jabr", "language server"],
+  "engines": { "vscode": "^1.75.0" },
+  "main": "./extension.js",
+  "activationEvents": [],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "Programs can't be run, tested or built from a folder you don't trust. Everything else works, because checking a program doesn't run it."
+    },
+    "virtualWorkspaces": false
+  },
+  "contributes": {
+    "languages": [
+      {
+        "id": "jabr",
+        "aliases": ["Jabr"],
+        "extensions": [".jabr"],
+        "configuration": "./language-configuration.json",
+        "icon": { "light": "./icon.png", "dark": "./icon.png" }
+      }
+    ],
+    "grammars": [
+      { "language": "jabr", "scopeName": "source.jabr", "path": "./syntaxes/jabr.tmLanguage.json" },
+      { "scopeName": "markdown.jabr.codeblock", "path": "./syntaxes/markdown.tmLanguage.json", "injectTo": ["text.html.markdown"], "embeddedLanguages": { "meta.embedded.block.jabr": "jabr" } }
+    ],
+    "configuration": {
+      "title": "Jabr",
+      "properties": {
+        "jabr.path": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "markdownDescription": "Full path to `jabr.exe`. When this is empty, the one on your `PATH` is used, or else the one that comes with this extension."
+        }
+      }
+    },
+    "configurationDefaults": {
+      "[jabr]": { "editor.tabSize": 2, "editor.insertSpaces": true, "editor.detectIndentation": false }
+    },
+    "commands": [
+      { "command": "jabr.run", "title": "Run File", "category": "Jabr", "icon": "$(play)", "enablement": "isWorkspaceTrusted" },
+      { "command": "jabr.test", "title": "Test File", "category": "Jabr", "icon": "$(beaker)", "enablement": "isWorkspaceTrusted" },
+      { "command": "jabr.prove", "title": "Prove Contracts", "category": "Jabr", "enablement": "isWorkspaceTrusted" },
+      { "command": "jabr.build", "title": "Build Executable", "category": "Jabr", "enablement": "isWorkspaceTrusted" },
+      { "command": "jabr.restart", "title": "Restart Language Server", "category": "Jabr" }
+    ],
+    "menus": {
+      "editor/title/run": [
+        { "command": "jabr.run", "when": "resourceLangId == jabr && resourceScheme == file", "group": "1_run@1" },
+        { "command": "jabr.test", "when": "resourceLangId == jabr && resourceScheme == file", "group": "1_run@2" }
+      ],
+      "commandPalette": [
+        { "command": "jabr.run", "when": "editorLangId == jabr" },
+        { "command": "jabr.test", "when": "editorLangId == jabr" },
+        { "command": "jabr.prove", "when": "editorLangId == jabr" },
+        { "command": "jabr.build", "when": "editorLangId == jabr" }
+      ]
+    }
+  }
+}

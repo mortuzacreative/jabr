@@ -272,6 +272,7 @@ It runs every example with the interpreter and natively, and stops if one fails,
 | `jabrc/web/`, `playground/`, `tests/test_web.mjs` | The front end for the browser, the playground page, and its test |
 | `website/` | The documentation site: pages, generator (`build.py`) and publishing (`deploy.py`) |
 | `tools/release.py` | Makes and tests the Windows download |
+| `tools/vscode.py` | Makes and tests the VS Code extension |
 | `registry/index.toml` | The package registry: names and git URLs |
 | `packages/` | The packages kept in this repository: `text`, `csv`, `dates` |
 | `bench/` | Speed benchmarks of other languages |

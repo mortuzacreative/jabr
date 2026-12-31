@@ -17,7 +17,19 @@ It's built into the [native toolchain](install.md#the-native-toolchain) as `jabr
 
 ## VS Code
 
-There's no Jabr extension yet. Install a generic language-server client extension, and set it to run `jabr lsp` for files ending in `.jabr`.
+1. Download [jabr-vscode-0.1.0-win32-x64.vsix](https://github.com/mortuzacreative/jabr/releases/download/v0.1.0/jabr-vscode-0.1.0-win32-x64.vsix) (9 MB, for 64-bit Windows).
+2. In VS Code, open the Extensions view, and choose **Install from VSIX...** in its `...` menu.
+3. Open a `.jabr` file.
+
+You need nothing else: `jabr` comes with the extension. If you have your own on your `PATH`, or set one in the setting `jabr.path`, it uses that.
+
+Besides everything in the list above, it adds syntax colours, also for `jabr` code blocks in Markdown, and buttons at the top right of a file to run and test it. The command palette has **Jabr: Prove Contracts** and **Jabr: Build Executable** too.
+
+To format each time you save, add this to your settings:
+
+```json
+"[jabr]": { "editor.formatOnSave": true }
+```
 
 ## Neovim
 
