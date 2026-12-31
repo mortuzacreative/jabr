@@ -62,12 +62,13 @@ class Builtin(Fn):
 
 
 class UserFn(Fn):
-    __slots__ = ("d", "module", "effset")
+    __slots__ = ("d", "module", "effset", "letters")
 
     def __init__(self, d, module):
         self.d = d
         self.module = module
         self.effset = frozenset(d.effects)
+        self.letters = None  # in a copy of a generic function: what they stand for (Interp.copy_of)
 
 
 class Closure(Fn):

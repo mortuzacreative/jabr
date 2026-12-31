@@ -1,0 +1,14 @@
+# Generic functions used from generics_modules.jabr, with a type of the same name as one there.
+pub type Shape = {side: int}
+
+pub fn wrap(x: a) -> [a] = [x]
+
+pub fn swap(p: (a, b)) -> (b, a) = (p.1, p.0)
+
+pub fn shapes() -> [Shape] = wrap(Shape(2))
+
+pub fn index_by(xs: [v], key: v -> k) -> {k: v}
+  var m = {}
+  for x in xs
+    m[key(x)] = x
+  m

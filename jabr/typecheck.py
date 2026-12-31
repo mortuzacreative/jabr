@@ -18,7 +18,8 @@ from .lexer import Lexer
 from .nodes import (
     Assign, Attr, Binary, Block, Call, FnDef, For, If, Index, Lambda, Let, ListLit, Lit,
     MapLit, Match, Name, Pipe, PBind, PCtor, PGuard, PList, PLit, PTuple, PWild, Return, Str, TFn, TList,
-    TMap, TName, TOpt, TResult, Try, TTuple, TupleLit, TypeDef, Unary, While, With,
+    TKnown, TMap, TName, TOpt, TResult, Try, TTuple, TupleLit, TypeDef, Unary, While, With,
+    fn_letters, is_letter,
 )
 from .values import Builtin, Ctor, ModuleVal, Struct, UserFn, show
 
@@ -52,6 +53,14 @@ class Var(Ty):
 
     def __init__(self, id_, numeric=False):
         self.id, self.numeric = id_, numeric
+
+
+class ParamT(Ty):
+    """A type letter of the generic function being checked: it could be any type (`n`: any number)."""
+    __slots__ = ("name", "numeric")
+
+    def __init__(self, name):
+        self.name, self.numeric = name, name == "n"
 
 
 class ListT(Ty):
@@ -90,10 +99,11 @@ class ResT(Ty):
 
 
 class FnT(Ty):
-    __slots__ = ("params", "ret", "names", "label")
+    __slots__ = ("params", "ret", "names", "label", "letters")
 
-    def __init__(self, params, ret, names=None, label="this function"):
+    def __init__(self, params, ret, names=None, label="this function", letters=()):
         self.params, self.ret, self.names, self.label = params, ret, names, label
+        self.letters = letters  # of a generic function: its ParamTs (see use_fn)
 
 
 class NamedT(Ty):
@@ -187,6 +197,9 @@ def sigs_for(name):
     return _PARSED[name]
 
 
+LETTER_FIX = ("`{0}` can be any type: use the letter `n` for numbers, "
+              "or take a function that does this (`less: (a, a) -> bool`)")
+PARAM_FIX = "`{0}` is whatever type the caller uses, so only a value that has type `{0}` fits here"
 OPT_FIX = "this value might be none: handle it with `?`, `match`, or unwrap_or(value, default)"
 
 
@@ -234,6 +247,8 @@ class Checker:
         self.ret = None  # expected return type of the current fn; None at top level
         self.fn_name = None
         self._fn_cache = {}
+        self.letters = {}  # the type letters of the current fn: name -> ParamT
+        self.uses = []  # (node, types) of each use of a generic function, in the order found
         self.keys = []  # (node, type) of map keys, checked at the end when every type is known
 
     # ---------- errors ----------
@@ -244,6 +259,8 @@ class Checker:
 
     def mismatch(self, node, ctx, expected, actual, code="E0401"):
         fix = OPT_FIX if type(self.prune(actual)) is OptT and type(self.prune(expected)) is not OptT else None
+        if type(self.prune(expected)) is ParamT:
+            fix = PARAM_FIX.format(self.fmt(expected))
         if ctx == self.no_ret:
             fix = f"say what it returns: `-> {self.fmt(actual)}` after the parameters"
         return self.err(node, f"{ctx}: expected {self.fmt(expected)}, got {self.fmt(actual)}", code, fix)
@@ -293,6 +310,8 @@ class Checker:
             return "any"
         if c is Var:
             return "number" if t.numeric else "?"
+        if c is ParamT:
+            return t.name
         if c is ListT:
             return f"[{self.fmt(t.elem)}]"
         if c is MapT:
@@ -342,7 +361,7 @@ class Checker:
             return True
         if self.occurs(v, t):
             return False
-        if v.numeric and t is not INT and t is not FLOAT and t is not ANY:
+        if v.numeric and t is not INT and t is not FLOAT and t is not ANY and not (type(t) is ParamT and t.numeric):
             return False
         self.subst[v.id] = t
         return True
@@ -379,6 +398,8 @@ class Checker:
                     and self.unify(a.ret, b.ret))
         if ta is NamedT:
             return a.ti is b.ti
+        if ta is ParamT:
+            return a.name == b.name
         if ta is ModT:
             return a.module is b.module
         return False
@@ -390,6 +411,8 @@ class Checker:
             return True
         if type(e) is Prim and type(a) is Prim:
             return e is a or (e is FLOAT and a is INT)
+        if (a is INT and type(e) is ParamT and e.numeric) or (e is FLOAT and type(a) is ParamT and a.numeric):
+            return True
         if type(e) is OptT and type(a) not in (OptT, Var):
             return a is NONE or self.accepts(e.inner, a)
         if wrap and type(e) is ResT and type(a) not in (ResT, Var):
@@ -416,6 +439,8 @@ class Checker:
                 return PRIMS[n]
             if n == "any":
                 return ANY
+            if is_letter(n):
+                return self.letters.get(n, ANY)  # one it doesn't have is reported separately
             ti = (module.types.get(n) if module is not None else None) or self.I.prelude_types.get(n)
             if ti is None and module is self.m:
                 ti = self.m.types.get(n)
@@ -444,10 +469,70 @@ class Checker:
     def fn_type(self, d, module):
         key = id(d)
         if key not in self._fn_cache:
+            saved = self.letters
+            self.letters = {x: ParamT(x) for x in fn_letters(d)}
             self._fn_cache[key] = FnT([self.to_type(p.type, module) for p in d.params],
                                       self.to_type(d.ret, module) if d.ret is not None else NONE,
-                                      [p.name for p in d.params], f"fn {d.name}")
+                                      [p.name for p in d.params], f"fn {d.name}", tuple(self.letters.values()))
+            self.letters = saved
         return self._fn_cache[key]
+
+    def use_fn(self, t, node):
+        """The type of a function where it's used: a generic one's letters can be anything here."""
+        if type(t) is not FnT or not t.letters:
+            return t
+        new = {p.name: self.fresh(p.numeric) for p in t.letters}
+        self.uses.append((node, list(new.values())))
+
+        def go(t):
+            c = type(t)
+            if c is ParamT:
+                return new[t.name]
+            if c is ListT:
+                return ListT(go(t.elem))
+            if c is MapT:
+                m = MapT(go(t.key), go(t.value))
+                if not self.holds_container(t.key):  # (else the signature has the error)
+                    self.keys.append((node, m.key))
+                return m
+            if c is TupleT:
+                return TupleT([go(x) for x in t.items])
+            if c is OptT:
+                return OptT(go(t.inner))
+            if c is ResT:
+                return ResT(go(t.ok), go(t.err))
+            if c is FnT:
+                return FnT([go(x) for x in t.params], go(t.ret), t.names, t.label)
+            return t
+
+        return go(t)
+
+    def written(self, t):
+        """An inferred type as a written one, for the interpreter (see Interp.copy_of)."""
+        t = self.prune(t)
+        c = type(t)
+        if c in (BuiltinRef, CtorT):
+            t = self.as_fn(t)
+            c = type(t)
+        if c in (Prim, ParamT):
+            return TName(t.name)
+        if c is Var:
+            return TName("int")  # nothing says what it is, so it makes no difference
+        if c is ListT:
+            return TList(self.written(t.elem))
+        if c is MapT:
+            return TMap(self.written(t.key), self.written(t.value))
+        if c is TupleT:
+            return TTuple([self.written(x) for x in t.items])
+        if c is OptT:
+            return TOpt(self.written(t.inner))
+        if c is ResT:
+            return TResult(self.written(t.ok), self.written(t.err))
+        if c is FnT:
+            return TFn([self.written(x) for x in t.params], self.written(t.ret))
+        if c is NamedT:
+            return TKnown(t.ti)
+        return TName("any")
 
     def ctor_fn(self, ctor):
         ti = ctor.ti
@@ -545,6 +630,8 @@ class Checker:
             self.check(t.body, BOOL, Scope(mod), f'the last line of test "{t.name}"')
 
         self.check_keys()
+        for node, types in self.uses:  # (one checked twice: the last time counts)
+            node.targs = [self.written(t) for t in types]
         seen, out = set(), []
         for e in self.errors:
             key = (e.line, e.col, e.code, e.msg)
@@ -555,6 +642,7 @@ class Checker:
 
     def check_fn(self, d):
         ft = self.fn_type(d, self.m)
+        self.letters = {p.name: p for p in ft.letters}
         sc = Scope(self.mod_scope)
         for p, pt in zip(d.params, ft.params):
             sc.vars[p.name] = (pt, False)
@@ -571,6 +659,7 @@ class Checker:
         self.no_ret = f"return value of fn {d.name}" if d.ret is None else None
         self.check(d.body, ft.ret, sc, f"return value of fn {d.name}", ret=True)
         self.ret, self.fn_name, self.no_ret = None, None, None
+        self.letters = {}
 
     def check_bool(self, expr, sc, ctx, code):
         t = self.infer(expr, sc)
@@ -679,7 +768,7 @@ class Checker:
         entry = sc.lookup(e.id)
         if entry is None:
             return self.err(e, f"unknown name '{e.id}'", "E0601", fix=self.suggest(e.id, sc.names()))
-        return entry[0]
+        return self.use_fn(entry[0], e)
 
     def i_ListLit(self, e, sc):
         if not e.items:
@@ -744,7 +833,7 @@ class Checker:
                 for it in items:
                     self.item_type(it)
                 return ANY
-            return self.call(entry[0], [("t", ot, fn.obj)] + items, kwargs, e, fn.name)
+            return self.call(self.use_fn(entry[0], fn), [("t", ot, fn.obj)] + items, kwargs, e, fn.name)
         ft = self.infer(fn, sc)
         name = fn.id if type(fn) is Name else "this function"
         return self.call(ft, items, kwargs, e, name)
@@ -868,7 +957,7 @@ class Checker:
     def module_member(self, o, node):
         sub = o.module
         if node.name in sub.pubs and node.name in sub.env.vars:
-            return self.type_of_value(sub.env.vars[node.name])
+            return self.use_fn(self.type_of_value(sub.env.vars[node.name]), node)
         return self.err(node, f"module '{sub.name}' has no pub item '{node.name}'", "E0608",
                         fix=self.suggest(node.name, list(sub.pubs)))
 
@@ -923,8 +1012,9 @@ class Checker:
         e.as_fn = True
         entry = sc.lookup(name)
         if entry is not None and self.is_callable(entry[0]):
-            if self.min_arity(entry[0]) == 1:
-                return self.call(entry[0], [("t", ot, e.obj)], [], e, name)
+            ft = self.use_fn(entry[0], e)
+            if self.min_arity(ft) == 1:
+                return self.call(ft, [("t", ot, e.obj)], [], e, name)
             return ANY
         return self.attr_missing(o, e, sc)
 
@@ -958,13 +1048,20 @@ class Checker:
         if type(t) is Var:
             t.numeric = True
             return True
-        return False
+        return type(t) is ParamT and t.numeric
+
+    def letter_fix(self, *types):
+        """What to do instead when an operator can't work on a type letter."""
+        for t in types:
+            if type(t) is ParamT and not t.numeric:
+                return LETTER_FIX.format(t.name)
+        return None
 
     def i_Unary(self, e, sc):
         t = self.infer(e.operand, sc)
         if e.op == "-":
             if not self.numeric(t):
-                fix = OPT_FIX if type(self.prune(t)) is OptT else None
+                fix = OPT_FIX if type(self.prune(t)) is OptT else self.letter_fix(self.prune(t))
                 return self.err(e, f"can't negate {self.fmt(t)}", "E0403", fix=fix)
             return t
         if not self.accepts(BOOL, t):
@@ -979,6 +1076,10 @@ class Checker:
             a = a.inner
         if type(b) is OptT:
             b = b.inner
+        a, b = self.prune(a), self.prune(b)
+        for x, y in ((a, b), (b, a)):
+            if type(x) is ParamT and x.numeric and y in (INT, FLOAT):
+                return True
         return self.unify(a, b)
 
     def i_Binary(self, e, sc):
@@ -1001,7 +1102,7 @@ class Checker:
                   or (a is STR and b is STR) or (type(a) is TupleT and type(b) is TupleT)
                   or (type(a) is Var and b is STR) or (a is STR and type(b) is Var))
             if not ok:
-                fix = OPT_FIX if OptT in (type(a), type(b)) else None
+                fix = OPT_FIX if OptT in (type(a), type(b)) else self.letter_fix(a, b)
                 self.err(e, f"can't compare {self.fmt(a)} {op} {self.fmt(b)}", "E0402", fix=fix)
             return BOOL
         if op == "in":
@@ -1038,8 +1139,10 @@ class Checker:
                 return FLOAT
             if a is INT and b is INT:
                 return INT
+            if ParamT in (type(a), type(b)):
+                return a if type(a) is ParamT else b
             return a if type(a) is Var else b
-        fix = None
+        fix = self.letter_fix(a, b)
         if OptT in (type(a), type(b)):
             fix = OPT_FIX
         elif op == "+" and STR in (a, b):

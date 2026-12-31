@@ -1,0 +1,7 @@
+# A generic function's contract names its values, whatever their type.
+fn at(xs: [a], i: int) -> a
+  requires i < len(xs)
+  xs[i]
+
+print(at(["x", "y"], 1), at([2.5], 0))
+print(at([["x"]], 3))

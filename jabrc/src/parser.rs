@@ -269,7 +269,7 @@ impl Parser {
                 None,
             ));
         }
-        Ok(FnDef { name, params, ret, effects, requires, ensures, body, is_pub, line: tok.line, col: tok.col })
+        Ok(FnDef { name, params, ret, effects, requires, ensures, body, is_pub, line: tok.line, col: tok.col, inst: String::new() })
     }
 
     fn parse_typedef(&mut self, is_pub: bool) -> R<TypeDef> {

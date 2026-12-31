@@ -337,7 +337,7 @@ fn smaller(v: &PV) -> Vec<PV> {
 const PRIMS: [&str; 7] = ["int", "float", "bool", "str", "bytes", "none", "any"];
 
 fn find_type(p: &Program, name: &str, m: usize) -> Option<Rc<TypeInfo>> {
-    p.modules[m].types.get(name).or_else(|| p.prelude_types.get(name)).cloned()
+    p.find_type(name, m)
 }
 
 /// props.py's has_refinement: does checking a value of type T run a `where` rule somewhere?
@@ -753,6 +753,11 @@ fn same_failure(a: &Failure, b: &Failure) -> bool {
     a.code == b.code && a.msg.split(':').next() == b.msg.split(':').next()
 }
 
+/// A function to test, as code generation names it.
+fn target(d: &Rc<FnDef>) -> String {
+    format!("{}{}", d.name, d.inst)
+}
+
 /// The functions to test, as the interpreter picks them.
 fn targets(p: &Program, mid: usize, proven: &[String]) -> Vec<Rc<FnDef>> {
     let m = &p.modules[mid];
@@ -768,7 +773,15 @@ fn targets(p: &Program, mid: usize, proven: &[String]) -> Vec<Rc<FnDef>> {
         let checks_ensures = !d.ensures.is_empty() && !proven.contains(&d.name);
         let refined = d.ret.as_ref().map_or(false, |r| has_refinement(p, r, mid, &mut vec![]));
         if checks_ensures || refined {
-            out.push(d.clone());
+            let n = d.letters().len();
+            if n == 0 {
+                out.push(d.clone());
+            } else {
+                // a generic function is tested with ints
+                let int = TypeExpr { k: T::Name("int".into()), line: 0, col: 0 };
+                let inst = crate::lower::inst_name(p, vec![int; n]);
+                out.extend(crate::lower::copy_of(p, mid, d, &inst).map(Rc::new));
+            }
         }
     }
     out
@@ -793,13 +806,13 @@ pub fn run(p: &Program, mid: usize) -> Vec<PropResult> {
     };
     candidates.retain(|d| {
         let one = std::slice::from_ref(d);
-        crate::codegen::props_compile(p, mid, &PropSpec { targets: vec![d.name.clone()], aliases: aliases_for(one) })
+        crate::codegen::props_compile(p, mid, &PropSpec { targets: vec![target(d)], aliases: aliases_for(one) })
     });
     if candidates.is_empty() {
         return vec![];
     }
     let aliases = aliases_for(&candidates);
-    let spec = PropSpec { targets: candidates.iter().map(|d| d.name.clone()).collect(), aliases: aliases.clone() };
+    let spec = PropSpec { targets: candidates.iter().map(target).collect(), aliases: aliases.clone() };
     let Ok(native) = crate::codegen::compile_props(p, mid, &spec) else { return vec![] };
     if let Some(setup) = native.setup {
         // the module's `let`s, for the functions that use them

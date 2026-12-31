@@ -29,6 +29,9 @@ fn share(total: int, n: Pos) -> int
   ensures result <= total
   = div(total, n)
 
+# for any type: `a` is whatever the caller uses, `n` is int or float
+fn or_else(x: a?, other: a) -> a = unwrap_or(x, other)
+
 fn save(path: str, items: [Item]) -> none ! IoErr uses fs, io
   let text = items | map (i -> "{i.name},{i.price * rate}") | join "\n"
   write_file(path, text)?

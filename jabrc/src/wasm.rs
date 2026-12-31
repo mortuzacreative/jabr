@@ -495,7 +495,7 @@ impl<'p> Cx<'p> {
     /// The compiled user function a name means here.
     fn user_fn(&self, name: &str) -> Option<Rc<FnSig>> {
         match self.env_get(name)? {
-            Val::UserFn(d, id) => self.fns.get(&(id, d.name.clone())).cloned(),
+            Val::UserFn(d, id) => self.fns.get(&(id, d.name.clone() + name.find('<').map_or("", |i| &name[i..]))).cloned(),
             _ => None,
         }
     }
@@ -522,7 +522,7 @@ impl<'p> Cx<'p> {
     }
 
     fn type_info(&self, name: &str, module: usize) -> Option<Rc<TypeInfo>> {
-        self.p.modules[module].types.get(name).or_else(|| self.p.prelude_types.get(name)).cloned()
+        self.p.find_type(name, module)
     }
 
     /// A type written in the source (in module `module`), with its refinement rules, also those
@@ -3598,7 +3598,7 @@ impl<'a, 'p> Fb<'a, 'p> {
 
     /// A user function as a value, through a wrapper with the calling convention of closures.
     fn fn_value(&mut self, sig: &Rc<FnSig>, e: &Expr) -> R<Ty> {
-        let key = (sig.module, sig.def.name.clone());
+        let key = (sig.module, format!("{}{}", sig.def.name, sig.def.inst));
         let slot = match self.cx.wrappers.get(&key) {
             Some(s) => *s,
             None => {
@@ -5144,6 +5144,9 @@ pub fn compile(p: &Program, mid: usize) -> Result<Vec<u8>, Vec<JabrError>> {
         seeds.push((mid, "main".into()));
     }
     let defs = lower::reachable(p, seeds);
+    if let Some(e) = lower::endless_copies(p) {
+        return Err(vec![e]);
+    }
     let globals = lower::shared_globals(p, &stmts, &defs);
     let assigned = lower::assigned_globals(&globals, &stmts, &defs);
 

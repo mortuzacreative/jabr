@@ -118,6 +118,15 @@ Named arguments: `User(name: "Ada", email: "a@x.com", active: true)`.
 
 ---
 
+### Generic functions
+
+```
+fn first_or(xs: [a], fallback: a) -> a = unwrap_or(first(xs), fallback)
+fn limit(x: n, hi: n) -> n = if x > hi then hi else x
+```
+
+A single lowercase letter in a signature is a type variable, as in the built-in functions' signatures, and `n` must be a number. Letters in the result or the body must be in a parameter. The body is checked once, with each letter as a type nothing is known about; each use then picks the types. The interpreter runs one body; native code and WebAssembly compile a copy per set of types (`jabrc/src/lower.rs`). Types can't have letters yet.
+
 ## 6. Pipelines
 
 `a | f b` means `f(a, b)`. Pipelines are the preferred style for data work.

@@ -5,13 +5,15 @@ import os
 import sys
 import time
 
-from .checker import check_module
+from dataclasses import replace
+
+from .checker import check_module, walk
 from .errors import JabrError
 from .nodes import (
     Lit,
     Attr, Binary, Block, FnDef, Index, Let, Name, Param, PBind, PCtor, PGuard, PList, PLit, PTuple,
-    PWild, TestDef, TFn, TList, TMap, TName, TOpt, TResult, TTuple, TypeDef, Use,
-    fmt_type,
+    PWild, TestDef, TFn, TKnown, TList, TMap, TName, TOpt, TResult, TTuple, TypeDef, Use,
+    fmt_type, fn_letters, has_float, is_letter, subst_type, type_key, type_letters,
 )
 from .parser import parse_source
 from .prove import prove_module
@@ -178,6 +180,7 @@ class Interp:
         self.deadline = None  # time.monotonic() value after which calls and loops stop
         self.program_args = []  # what args() gives: `jabr run FILE these words`
         self._disp = {}
+        self.copies = {}  # of generic functions: see copy_of
         from . import stdlib
         stdlib.install(self)
         prelude = self.load_module(PRELUDE, "<prelude>", "prelude")
@@ -261,10 +264,16 @@ class Interp:
     def check_type_names(self, m):
         errors = []
 
+        letters = []  # of the current function
+
         def visit(t):
             if t is None:
                 return
-            if isinstance(t, TName):
+            if isinstance(t, TName) and is_letter(t.name):
+                if t.name not in letters:
+                    errors.append(err_at(t, f"unknown type '{t.name}'", "E0404",
+                                         fix="a type letter must be in the function's parameters: `fn same(x: a) -> a`"))
+            elif isinstance(t, TName):
                 if t.name not in PRIMITIVE_TYPES and t.name not in m.types and t.name not in self.prelude_types:
                     known = list(PRIMITIVE_TYPES) + list(m.types) + list(self.prelude_types)
                     errors.append(err_at(t, f"unknown type '{t.name}'", "E0404", fix=suggest(t.name, known)))
@@ -286,11 +295,20 @@ class Interp:
                     visit(x)
                 visit(t.ret)
 
+        def lets(e):
+            for n in walk(e):
+                if isinstance(n, Let) and n.type is not None:
+                    n.generic = bool(type_letters([n.type]))
+                    visit(n.type)
+
         for item in m.ast.items:
             if isinstance(item, FnDef):
+                letters = fn_letters(item)
                 for p in item.params:
                     visit(p.type)
                 visit(item.ret)
+                lets(item.body)
+                letters = []
             elif isinstance(item, TypeDef):
                 for _, t in item.fields or []:
                     visit(t)
@@ -298,8 +316,10 @@ class Interp:
                     for _, t in fields:
                         visit(t)
                 visit(item.base)
-            elif isinstance(item, Let):
-                visit(item.type)
+            elif isinstance(item, TestDef):
+                lets(item.body)
+            elif not isinstance(item, Use):
+                lets(item)
         return errors
 
     def do_use(self, m, u):
@@ -437,7 +457,32 @@ class Interp:
         v = env.lookup(n.id)
         if v is MISSING:
             raise err_at(n, f"unknown name '{n.id}'", "E0601", fix=suggest(n.id, env.names()))
-        return v
+        return v if n.targs is None else self.copy_of(v, n.targs, env)
+
+    def copy_of(self, f, targs, env):
+        """The generic function f with the types its letters stand for at one use, so that values are
+        converted as in compiled code: an int given where a letter is float becomes one."""
+        if type(f) is not UserFn or f.letters is not None:
+            return f
+        outer = env.lookup("__letters")
+        if outer is not MISSING:  # used in a generic function: its letters stand for something too
+            targs = [subst_type(t, outer) for t in targs]
+        key = (id(f.d), tuple(type_key(t) for t in targs))
+        copy = self.copies.get(key)
+        if copy is None:
+            d = replace(f.d)
+            d.letters = []
+            if getattr(f.d, "proven", False):
+                d.proven = True
+            letters = dict(zip(fn_letters(f.d), targs))
+            # (the type checker has checked the rest: only an int for a float needs converting)
+            checked = {x: t if has_float(t) else TName("any") for x, t in letters.items()}
+            d.params = [Param(p.name, subst_type(p.type, checked), p.line, p.col) for p in f.d.params]
+            d.ret = subst_type(f.d.ret, checked)
+            copy = UserFn(d, f.module)
+            copy.letters = letters
+            self.copies[key] = copy
+        return copy
 
     def ev_ListLit(self, n, env):
         return [self.eval(x, env) for x in n.items]
@@ -479,6 +524,8 @@ class Interp:
             obj = self.eval(fn.obj, env)
             if type(obj) is not ModuleVal and not (type(obj) is Struct and fn.name in obj.fields and not fn.as_fn):
                 f = env.lookup(fn.name)
+                if fn.targs is not None:
+                    f = self.copy_of(f, fn.targs, env)
                 if not isinstance(f, Fn):
                     return self.call(self.attr_of(obj, fn, env), [], n)
                 args = [obj] + [self.eval(a, env) for a in n.args]
@@ -510,12 +557,15 @@ class Interp:
         if type(obj) is ModuleVal:
             sub = obj.module
             if name in sub.pubs and name in sub.env.vars:
-                return sub.env.vars[name]
+                v = sub.env.vars[name]
+                return v if n.targs is None else self.copy_of(v, n.targs, env)
             raise err_at(n, f"module '{obj.name}' has no pub item '{name}'", "E0608",
                          fix=suggest(name, list(sub.pubs)))
         if type(obj) is Struct and name in obj.fields and not n.as_fn:
             return obj.fields[name]
         f = env.lookup(name)
+        if n.targs is not None:
+            f = self.copy_of(f, n.targs, env)
         if isinstance(f, Fn):
             if min_arity(f) == 1:
                 return self.call(f, [obj], n)
@@ -737,7 +787,8 @@ class Interp:
         v = self.eval(n.value, env)
         if n.type is not None:
             what = n.pattern.name if isinstance(n.pattern, PBind) else "value"
-            v = self.check(v, n.type, self.cur_module, f"let {what}", n)
+            T = subst_type(n.type, env.lookup("__letters")) if n.generic else n.type
+            v = self.check(v, T, self.cur_module, f"let {what}", n)
         self.bind_pattern(n.pattern, v, env, n.mutable, n)
         return None
 
@@ -932,6 +983,8 @@ class Interp:
         if self.effects is not None and not f.effset <= self.effects:
             raise self.effect_error(f.effset, d.name, node)
         env = Env(m.env)
+        if f.letters is not None:
+            env.vars["__letters"] = f.letters
         for p, v in zip(d.params, vals):
             env.vars[p.name] = self.check(v, p.type, m, f"argument '{p.name}' of {d.name}", node)
         if self.deadline is not None and time.monotonic() > self.deadline:
@@ -1047,6 +1100,8 @@ class Interp:
             elif n == "bytes":
                 if tv is bytes:
                     return v
+            elif is_letter(n):
+                return v
             else:
                 ti = self.find_type(n, m, T)
                 if ti.kind == "alias":
@@ -1084,5 +1139,8 @@ class Interp:
                 return err(self.check(v.fields["error"], T.err, m, ctx, node))
         elif cls is TFn:
             if isinstance(v, Fn):
+                return v
+        elif cls is TKnown:
+            if tv is Struct and v.tname == T.ti.name:
                 return v
         raise self.type_error(v, T, ctx, node)

@@ -228,6 +228,23 @@ class Errors(unittest.TestCase):
 
     def test_unknown_type_is_static(self):
         self.check("fn f(n: Intt) -> int = 1", "E0404")
+        self.check("fn f(n: int) -> int\n  let x: Intt = n\n  1", "E0404")
+
+    def test_type_letters(self):
+        self.check("fn f(x: int) -> a = panic(1)", "E0404")
+        self.check("fn f(x: a) -> a\n  let y: b = x\n  x", "E0404")
+        self.check("type T = {v: a}", "E0404")
+        self.check("let x: a = 1", "E0404")
+        self.check("fn f(x: a) -> a = 5", "E0401")
+        self.check("fn f(x: a, y: a) -> bool = x < y", "E0402")
+        self.check("fn f(x: a) -> a = x + x", "E0403")
+        self.check("fn f(x: a) -> a = -x", "E0403")
+        self.check("fn f(x: n) -> n = x / 2", "E0401")
+        self.check("fn f(x: n) -> n = x * 1.5", "E0401")
+        self.check('fn f(x: n) -> n = x\nf("a")', "E0401")
+        self.check('fn f(x: a, y: a) -> a = x\nf(1, "a")', "E0401")
+        self.check('fn f(x: a) -> a = x\nlet s: str = f(1)', "E0401")
+        self.check("fn f(x: a) -> {a: int} = to_map([(x, 1)])\nf([1])", "E0412")
 
     def test_static_effect_check(self):
         self.check('fn greet(name: str) -> none = print("hi {name}")', "E0501", "uses io")

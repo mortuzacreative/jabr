@@ -18,8 +18,10 @@ pub fn imported_lets(p: &Program, mid: usize) -> Vec<(usize, Vec<Expr>)> {
         .collect()
 }
 
-/// What `name` means in module `mid` (`lib.x` looks in the module imported as lib).
+/// What `name` means in module `mid` (`lib.x` looks in the module imported as lib). A copy of a
+/// generic function (`first_or<int>`) means the function itself.
 pub fn env_get(p: &Program, mid: usize, name: &str) -> Option<Val> {
+    let name = name.split('<').next().unwrap();
     if let Some((m, item)) = name.split_once('.') {
         if let Some(Val::Module(sub)) = p.modules[mid].env.get(m) {
             return p.modules[*sub].env.get(item).cloned();
@@ -29,21 +31,132 @@ pub fn env_get(p: &Program, mid: usize, name: &str) -> Option<Val> {
     p.modules[mid].env.get(name).or_else(|| p.globals.get(name)).cloned()
 }
 
+// ---------- generic functions ----------
+//
+// Each use of a generic function names a copy of it for the types its letters stand for there:
+// `first_or(xs, 0)` calls "first_or<int>". `qualify` writes these names, from what the type
+// checker found (Program::targs), and `reachable` makes the copies. So after that there are only
+// plain functions with plain types.
+
+/// What the type letters stand for in a copy of a generic function.
+type Letters = HashMap<char, TypeExpr>;
+
+/// More copies than this, or types with more parts, and a function calls itself with ever larger types.
+const MAX_COPIES: usize = 2000;
+const MAX_PARTS: usize = 100;
+
+fn subst(t: &TypeExpr, letters: &Letters) -> TypeExpr {
+    let go = |x: &TypeExpr| Box::new(subst(x, letters));
+    let all = |ts: &[TypeExpr]| ts.iter().map(|x| subst(x, letters)).collect();
+    let k = match &t.k {
+        T::Name(n) => match type_letter(n).and_then(|c| letters.get(&c)) {
+            Some(known) => known.k.clone(),
+            None => t.k.clone(),
+        },
+        T::List(x) => T::List(go(x)),
+        T::Map(k, v) => T::Map(go(k), go(v)),
+        T::Opt(x) => match *go(x) {
+            TypeExpr { k: inner @ T::Opt(_), .. } => inner,
+            x => T::Opt(Box::new(x)),
+        },
+        T::Res(a, b) => T::Res(go(a), go(b)),
+        T::Tuple(ts) => T::Tuple(all(ts)),
+        T::Fn(ps, r) => T::Fn(all(ps), go(r)),
+    };
+    TypeExpr { k, line: t.line, col: t.col }
+}
+
+/// The type as text, with the "@2.Shape" names that `fmt_type` shortens.
+fn type_key(t: &TypeExpr) -> String {
+    let list = |ts: &[TypeExpr]| ts.iter().map(type_key).collect::<Vec<_>>().join(",");
+    match &t.k {
+        T::Name(n) => n.clone(),
+        T::List(x) => format!("[{}]", type_key(x)),
+        T::Map(k, v) => format!("{{{}:{}}}", type_key(k), type_key(v)),
+        T::Opt(x) => format!("({})?", type_key(x)),
+        T::Res(a, b) => format!("({}!{})", type_key(a), type_key(b)),
+        T::Tuple(ts) => format!("({},)", list(ts)),
+        T::Fn(ps, r) => format!("(({})->{})", list(ps), type_key(r)),
+    }
+}
+
+/// How many parts a type has (not counting those of the records and sum types it names).
+fn parts(t: &TypeExpr) -> usize {
+    1 + match &t.k {
+        T::Name(_) => 0,
+        T::List(x) | T::Opt(x) => parts(x),
+        T::Map(a, b) | T::Res(a, b) => parts(a) + parts(b),
+        T::Tuple(ts) => ts.iter().map(parts).sum(),
+        T::Fn(ps, r) => ps.iter().map(parts).sum::<usize>() + parts(r),
+    }
+}
+
+/// The end of the name of a generic function's copy for these types: "<int,str>".
+pub fn inst_name(p: &Program, types: Vec<TypeExpr>) -> String {
+    let text = format!("<{}>", types.iter().map(type_key).collect::<Vec<_>>().join(","));
+    p.insts.borrow_mut().entry(text.clone()).or_insert(types);
+    text
+}
+
+/// The copy of function `d` (in module `mid`) named by `inst` ("" for a function without letters),
+/// qualified and with types in place of its letters.
+pub fn copy_of(p: &Program, mid: usize, d: &FnDef, inst: &str) -> Option<FnDef> {
+    let names = d.letters();
+    if names.is_empty() != inst.is_empty() {
+        return None; // (some other thing with the name of a function)
+    }
+    let types = if inst.is_empty() { vec![] } else { p.insts.borrow().get(inst)?.clone() };
+    let letters: Letters = names.into_iter().zip(types).collect();
+    let mut d = d.clone();
+    d.inst = inst.to_string();
+    d.params.iter_mut().for_each(|prm| prm.ty = subst(&prm.ty, &letters));
+    d.ret = d.ret.map(|r| subst(&r, &letters));
+    d.body = copy_code(p, mid, &d.body, &letters);
+    for (e, _) in d.requires.iter_mut().chain(d.ensures.iter_mut()) {
+        *e = copy_code(p, mid, e, &letters);
+    }
+    Some(d)
+}
+
+/// The type of a `let` without a written one, in a copy of a generic function: what the type
+/// checker found (with letters), if it's needed and every name in it means something in the module.
+fn let_type(p: &Program, mid: usize, e: &Expr, letters: &Letters) -> Option<TypeExpr> {
+    let t = crate::parser::parse_type_text(p.inferred.get(&(mid, e.line, e.col))?).ok()?;
+    let (mut has_letters, mut known) = (false, true);
+    t.names(&mut |n| {
+        let letter = type_letter(n).is_some_and(|c| letters.contains_key(&c));
+        has_letters |= letter;
+        known &= letter || crate::program::PRIMITIVE_TYPES.contains(&n) || p.find_type(n, mid).is_some();
+    });
+    (has_letters && known).then(|| subst(&t, letters))
+}
+
+/// An error if following the uses found a function that calls itself with ever larger types.
+pub fn endless_copies(p: &Program) -> Option<JabrError> {
+    let (mid, d) = p.endless.borrow().clone()?;
+    let msg = format!("fn {} calls itself with ever larger types, so compiling it would never end", d.name);
+    let mut e = JabrError::new(msg, d.line, d.col, "E0801").with_fix(Some("call it with the types it was given".into()));
+    e.file = Some(p.modules[mid].file.clone());
+    Some(e)
+}
+
 /// The user functions reachable from these (module, name) uses, qualified and ready to compile,
 /// in a stable order. Functions nothing calls aren't compiled.
 pub fn reachable(p: &Program, mut queue: Vec<(usize, String)>) -> Vec<((usize, String), Rc<FnDef>)> {
     let mut defs: HashMap<(usize, String), Rc<FnDef>> = HashMap::new();
     while let Some((id, n)) = queue.pop() {
         let Some(Val::UserFn(d, home)) = env_get(p, id, &n) else { continue };
-        let key = (home, d.name.clone());
+        let inst = n.find('<').map_or("", |i| &n[i..]);
+        let key = (home, format!("{}{}", d.name, inst));
         if defs.contains_key(&key) {
             continue;
         }
-        let mut d = (*d).clone();
-        d.body = qualify(p, home, &d.body);
-        for (e, _) in d.requires.iter_mut().chain(d.ensures.iter_mut()) {
-            *e = qualify(p, home, e);
+        let large = p.insts.borrow().get(inst).is_some_and(|ts| ts.iter().any(|t| parts(t) > MAX_PARTS));
+        if large || (!inst.is_empty() && defs.keys().filter(|(_, n)| n.contains('<')).count() > MAX_COPIES) {
+            *p.endless.borrow_mut() = Some((home, d));
+            break;
         }
+        let Some(d) = copy_of(p, home, &d, inst) else { continue };
         let mut names = vec![];
         called_names(p, home, &d.body, &mut names);
         for (e, _) in d.requires.iter().chain(d.ensures.iter()) {
@@ -127,7 +240,7 @@ pub fn rule_uses(p: &Program) -> Vec<(usize, String)> {
         for ti in m.types.values().filter(|t| t.module == id) {
             if let crate::program::TiKind::Alias(_, Some((rule, _))) = &ti.kind {
                 let mut names = vec![];
-                called_names(p, id, rule, &mut names);
+                called_names(p, id, &qualify(p, id, rule), &mut names);
                 out.extend(names.into_iter().map(|n| (id, n)));
             }
         }
@@ -167,7 +280,7 @@ pub fn site_message(p: &Program, mid: usize, line: usize, col: usize) -> String 
 pub fn fmt_type(t: &TypeExpr) -> String {
     let list = |ts: &[TypeExpr]| ts.iter().map(fmt_type).collect::<Vec<_>>().join(", ");
     match &t.k {
-        T::Name(n) => n.clone(),
+        T::Name(n) => n.rsplit('.').next().unwrap().to_string(),
         T::List(x) => format!("[{}]", fmt_type(x)),
         T::Map(k, v) => format!("{{{}: {}}}", fmt_type(k), fmt_type(v)),
         T::Opt(x) => format!("{}?", fmt_type(x)),
@@ -391,9 +504,28 @@ pub fn pat_binds(p: &Pat) -> Vec<String> {
 }
 
 /// A copy of `e` (code in module `mid`) where `lib.x`, for a module imported as `use lib`,
-/// becomes the single name "lib.x"; Cx::env_get looks such names up in that module.
+/// becomes the single name "lib.x"; Cx::env_get looks such names up in that module. A use of a
+/// generic function gets the name of its copy.
 pub fn qualify(p: &Program, mid: usize, e: &Expr) -> Expr {
-    fn go(p: &Program, mid: usize, e: &mut Expr) {
+    copy_code(p, mid, e, &Letters::new())
+}
+
+fn copy_code(p: &Program, mid: usize, e: &Expr, letters: &Letters) -> Expr {
+    fn go(p: &Program, mid: usize, e: &mut Expr, letters: &Letters) {
+        if let E::Let(pat, _, ann, _) = &e.k {
+            let new = match ann {
+                Some(t) => Some(subst(t, letters)),
+                None if !letters.is_empty() && matches!(pat.k, P::Bind(_)) => let_type(p, mid, e, letters),
+                None => None,
+            };
+            let E::Let(_, _, ann, _) = &mut e.k else { unreachable!() };
+            *ann = new;
+        }
+        if let E::Name(x) | E::Attr(_, AttrName::Field(x)) = &mut e.k {
+            if let Some(types) = p.targs.get(&(mid, e.line, e.col)) {
+                x.push_str(&inst_name(p, types.iter().map(|t| subst(t, letters)).collect()));
+            }
+        }
         if let E::Attr(obj, AttrName::Field(x)) = &e.k {
             if let E::Name(m) = &obj.k {
                 if matches!(p.modules[mid].env.get(m), Some(Val::Module(_))) {
@@ -403,11 +535,11 @@ pub fn qualify(p: &Program, mid: usize, e: &Expr) -> Expr {
             }
         }
         for c in e.children_mut() {
-            go(p, mid, c);
+            go(p, mid, c, letters);
         }
     }
     let mut e = e.clone();
-    go(p, mid, &mut e);
+    go(p, mid, &mut e, letters);
     e
 }
 

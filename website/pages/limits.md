@@ -7,7 +7,7 @@ What Jabr 0.1 doesn't do yet, and where the versions differ.
 | Missing | Instead |
 |---|---|
 | `break` and `continue` | The loop's condition, or `return` from a function |
-| Your own generic functions (`[a] -> a`) | Write the function for the type you need; the built-in ones are generic |
+| Records and sum types with type letters (`Pair(a, b)`) | A tuple, or a type for each use; [functions can have them](functions.md#functions-for-any-type) |
 | Functions inside functions | A lambda, or another function in the file |
 | Default values for parameters | A second function |
 | `bytes` | Reserved, with no functions yet |
@@ -31,6 +31,7 @@ The interpreter, native code and WebAssembly give the same output and errors, an
 | `len` of a tuple | works | not supported |
 | Changing part of an item in place (`p.tags[0] = x`) | works | not supported |
 | A built-in function passed as a value to your own function | works | not supported; use a lambda such as `(a, b) -> max(a, b)` |
+| A generic function that calls itself with an ever larger type (`f([x])` in `f(x: a)`) | works | not supported |
 | A function that might use a top-level variable before it's set | an error if it happens | refused; move the variable up |
 
 "Not supported" always means a clear error ([E0801](error-codes.md#e0801-not-supported-when-compiling)) when compiling. WebAssembly also has no files, JSON, HTTP, keyboard input, arguments or environment variables.

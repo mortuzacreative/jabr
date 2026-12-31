@@ -1,6 +1,7 @@
 //! Loads modules (with `use`), registers types and functions, and runs the static checks.
 //! Mirrors Interp.load_module, checker.py and check_type_names in the Python version.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -97,6 +98,12 @@ pub struct Program {
     pub facts: HashMap<usize, Vec<crate::check::Fact>>,
     /// What `x.name` means at (module, line, col) (see check::Dots).
     pub dots: HashMap<(usize, usize, usize), Option<(usize, String)>>,
+    /// What the letters of a generic function stand for where it's used, by (module, line, col).
+    pub targs: HashMap<(usize, usize, usize), Vec<TypeExpr>>,
+    /// The same by text, for the copies of generic functions (see lower::copy_of).
+    pub insts: RefCell<HashMap<String, Vec<TypeExpr>>>,
+    /// The module and a function that calls itself with ever larger types (lower::endless_copies).
+    pub endless: RefCell<Option<(usize, Rc<FnDef>)>>,
     /// Texts to use instead of files (unsaved ones in an editor), by `overlay_key`.
     pub overlay: HashMap<String, String>,
     /// Each `use` so far: (the file it's in, the module's dotted name, the file it loaded).
@@ -125,6 +132,15 @@ pub fn overlay_key(path: &Path) -> String {
 }
 
 impl Program {
+    /// The type a name means in module `m`. "@2.Shape" (from the type checker) is module 2's Shape.
+    pub fn find_type(&self, name: &str, m: usize) -> Option<Rc<TypeInfo>> {
+        let (m, name) = match name.strip_prefix('@').and_then(|x| x.split_once('.')) {
+            Some((id, n)) => (id.parse().ok()?, n),
+            None => (m, name),
+        };
+        self.modules[m].types.get(name).or_else(|| self.prelude_types.get(name)).cloned()
+    }
+
     pub fn new() -> Self {
         let mut p = Program {
             modules: vec![],
@@ -137,6 +153,9 @@ impl Program {
             collect_facts: false,
             facts: HashMap::new(),
             dots: HashMap::new(),
+            targs: HashMap::new(),
+            insts: Default::default(),
+            endless: Default::default(),
             overlay: HashMap::new(),
             uses: vec![],
             bundled: HashMap::new(),
@@ -187,7 +206,8 @@ impl Program {
         if id > 0 {
             let mut errors = check_effects(self, id);
             errors.extend(check_type_names(self, id));
-            let (type_errors, types, facts, dots) = crate::check::typecheck(self, id);
+            let (type_errors, types, facts, dots, targs) = crate::check::typecheck(self, id);
+            self.targs.extend(targs.into_iter().map(|((l, c), ts)| ((id, l, c), ts)));
             self.dots.extend(dots.into_iter().map(|((l, c), d)| ((id, l, c), d)));
             if self.collect_facts {
                 self.facts.insert(id, facts);
@@ -426,49 +446,64 @@ pub fn check_type_names(p: &Program, id: usize) -> Vec<JabrError> {
         .chain(m.types.keys().cloned())
         .chain(p.prelude_types.keys().cloned())
         .collect();
-    fn visit(t: &TypeExpr, m: &Module, p: &Program, known: &[String], errors: &mut Vec<JabrError>) {
+    fn visit(t: &TypeExpr, letters: &[char], m: &Module, p: &Program, known: &[String], errors: &mut Vec<JabrError>) {
         match &t.k {
+            T::Name(n) if type_letter(n).is_some() => {
+                if !type_letter(n).is_some_and(|c| letters.contains(&c)) {
+                    let fix = "a type letter must be in the function's parameters: `fn same(x: a) -> a`";
+                    errors.push(at(t.line, t.col, format!("unknown type '{}'", n), "E0404").with_fix(Some(fix.into())));
+                }
+            }
             T::Name(n) => {
                 if !PRIMITIVE_TYPES.contains(&n.as_str()) && !m.types.contains_key(n) && !p.prelude_types.contains_key(n) {
                     errors.push(at(t.line, t.col, format!("unknown type '{}'", n), "E0404").with_fix(suggest(n, known)));
                 }
             }
-            T::List(e) | T::Opt(e) => visit(e, m, p, known, errors),
+            T::List(e) | T::Opt(e) => visit(e, letters, m, p, known, errors),
             T::Map(k, v) | T::Res(k, v) => {
-                visit(k, m, p, known, errors);
-                visit(v, m, p, known, errors);
+                visit(k, letters, m, p, known, errors);
+                visit(v, letters, m, p, known, errors);
             }
-            T::Tuple(items) => items.iter().for_each(|x| visit(x, m, p, known, errors)),
+            T::Tuple(items) => items.iter().for_each(|x| visit(x, letters, m, p, known, errors)),
             T::Fn(params, ret) => {
-                params.iter().for_each(|x| visit(x, m, p, known, errors));
-                visit(ret, m, p, known, errors);
+                params.iter().for_each(|x| visit(x, letters, m, p, known, errors));
+                visit(ret, letters, m, p, known, errors);
             }
         }
     }
+    // the types of the `let`s in some code
+    let lets = |e: &Expr, letters: &[char], errors: &mut Vec<JabrError>| {
+        e.walk(&mut |n: &Expr| {
+            if let E::Let(_, _, Some(t), _) = &n.k {
+                visit(t, letters, m, p, &known, errors);
+            }
+        })
+    };
     for item in &m.items {
         match item {
             Item::Fn(d) => {
+                let letters = &d.letters()[..];
                 for prm in &d.params {
-                    visit(&prm.ty, m, p, &known, &mut errors);
+                    visit(&prm.ty, letters, m, p, &known, &mut errors);
                 }
                 if let Some(r) = &d.ret {
-                    visit(r, m, p, &known, &mut errors);
+                    visit(r, letters, m, p, &known, &mut errors);
                 }
+                lets(&d.body, letters, &mut errors);
             }
             Item::Type(d) => match &d.kind {
-                TypeDefKind::Record(fields) => fields.iter().for_each(|(_, t)| visit(t, m, p, &known, &mut errors)),
+                TypeDefKind::Record(fields) => fields.iter().for_each(|(_, t)| visit(t, &[], m, p, &known, &mut errors)),
                 TypeDefKind::Sum(vs) => {
                     for (_, fields) in vs {
-                        fields.iter().for_each(|(_, t)| visit(t, m, p, &known, &mut errors));
+                        fields.iter().for_each(|(_, t)| visit(t, &[], m, p, &known, &mut errors));
                     }
                 }
-                TypeDefKind::Alias(b, _) => visit(b, m, p, &known, &mut errors),
+                TypeDefKind::Alias(b, _) => visit(b, &[], m, p, &known, &mut errors),
             },
             Item::Stmt(s) => {
-                if let E::Let(_, _, Some(t), _) = &s.k {
-                    visit(t, m, p, &known, &mut errors);
-                }
+                lets(s, &[], &mut errors);
             }
+            Item::Test(t) => lets(&t.body, &[], &mut errors),
             _ => {}
         }
     }

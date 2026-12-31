@@ -169,6 +169,14 @@ class Lsp(unittest.TestCase):
         for name in ("greet", "ada", "xs", "area", "User", "len", "match"):
             self.assertIn(name, plain)
 
+        # a generic function: with its letters where it's used, and the types they became after `let`
+        generic = "fn pair(x: a, y: b) -> (a, b) = (x, y)\n\nlet p = pair(1, \"x\")\nprint(p)\n"
+        uri4 = uri2.replace("lsp2", "lsp4")
+        c.send("textDocument/didOpen", {"textDocument": {"uri": uri4, "languageId": "jabr", "version": 1, "text": generic}}, request=False)
+        self.assertEqual(c.notification("textDocument/publishDiagnostics")["diagnostics"], [])
+        self.assertIn("pair: (a, b) -> (a, b)", c.request("textDocument/hover", dict(at(2, 9), textDocument={"uri": uri4}))["result"]["contents"]["value"])
+        self.assertIn("p: (int, str)", c.request("textDocument/hover", dict(at(3, 6), textDocument={"uri": uri4}))["result"]["contents"]["value"])
+
         # code actions: a misspelled name gets a quick fix with the suggested one
         typo = "let total = 1\nprint(totl)\n"
         c.send("textDocument/didChange", {"textDocument": {"uri": uri, "version": 3}, "contentChanges": [{"text": typo}]}, request=False)

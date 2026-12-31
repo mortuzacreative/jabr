@@ -367,7 +367,7 @@ impl<'p, M: Module> Cx<'p, M> {
     /// The compiled user function a name refers to in the current module.
     fn user_fn(&self, name: &str) -> Option<Rc<FnInfo>> {
         match self.env_get(self.mid, name)? {
-            Val::UserFn(d, id) => self.fns.get(&(id, d.name.clone())).cloned(),
+            Val::UserFn(d, id) => self.fns.get(&(id, d.name.clone() + name.find('<').map_or("", |i| &name[i..]))).cloned(),
             _ => None,
         }
     }
@@ -453,7 +453,7 @@ impl<'p, M: Module> Cx<'p, M> {
                 "str" => (NT::Str, vec![]),
                 "none" => (held(NT::None), vec![]),
                 _ => {
-                    let ti = self.p.modules[mid].types.get(n).or_else(|| self.p.prelude_types.get(n))?.clone();
+                    let ti = self.p.find_type(n, mid)?;
                     match &ti.kind {
                         TiKind::Record(_) => (NT::Rec(TI(ti.clone())), vec![]),
                         TiKind::Sum(_) => (NT::Sum(TI(ti.clone())), vec![]),
@@ -2816,7 +2816,7 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
 
     /// A user function as a value, through a wrapper with the closure calling convention.
     fn fn_value(&mut self, info: &Rc<FnInfo>) -> Value {
-        let key = (info.module, info.def.name.clone());
+        let key = (info.module, format!("{}{}", info.def.name, info.def.inst));
         let id = match self.cx.wrappers.get(&key) {
             Some(id) => *id,
             None => {
@@ -5019,6 +5019,9 @@ fn generate_with<M: Module>(p: &Program, mid: usize, mut module: M, test: Option
     }
     queue.extend(crate::lower::rule_uses(p));
     let defs = crate::lower::reachable(p, queue);
+    if let Some(e) = crate::lower::endless_copies(p) {
+        return Err(vec![e]);
+    }
     let mut all_stmts = stmts.clone();
     if let Some(TestCheck::Eq(e) | TestCheck::True(e)) = &check {
         all_stmts.push((mid, vec![e.clone()]));

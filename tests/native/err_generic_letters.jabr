@@ -1,0 +1,12 @@
+# What a type letter can't be, or do.
+fn lost(x: int) -> a = panic("no")
+fn less(x: a, y: a) -> bool = x < y
+fn half(x: n) -> n = x / 2
+fn wrong(x: a) -> a = 5
+fn body(x: a) -> a
+  let y: b = x
+  y
+type T = {v: a}
+fn same(x: a, y: a) -> bool = x == y
+fn keyed(x: a) -> {a: int} = to_map([(x, 1)])
+print(same(1, "x"), same(1, 2.5), keyed([1]))

@@ -16,6 +16,7 @@ Jabr: indentation-based (2 spaces), statically typed, no classes, null or except
 let x = 1 / var y = 2           immutable / mutable
 fn f(a: int) -> int = a + 1     one expression after `=`
 fn g(a: int) -> int             or an indented block without `=`; the last line is the result
+fn h(xs: [a], d: a) -> a        a lowercase letter is any type; n is int or float
 fn p(s: str) -> none uses io = print(s)    effects: io, fs, net, db
 type User = {name: str, age: int}          record: User("Ada", 36), u with age: 37
 type Shape = Circle(r: float) | Dot        sum type; match must cover every case

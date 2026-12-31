@@ -174,7 +174,7 @@ print("total: " + 3)
 
 ### E0404: Unknown type
 
-There's no type with this name. Check the spelling, or import it with `use`.
+There's no type with this name. Check the spelling, or import it with `use`. A [type letter](functions.md#functions-for-any-type) must be in one of the function's parameters.
 
 ```jabr error E0404
 fn age(u: Usr) -> int = 3

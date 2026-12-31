@@ -101,6 +101,92 @@ NAMES = ["a", "b", "c", "x", "y", "z", "item", "total", "word", "left", "right",
 WORDS = ["", "a", "ab", "Hello", "one two", "x,y,z", "héllo wörld", "  pad ", "42", "-7", "line\\nbreak", "q\\\"uote", "tab\\there", "ZZ top", "😀 ok"]
 
 
+# Generic functions that programs can use: parameters, result, body. ("letter", x) is a type letter.
+A, B, C, N = (("letter", x) for x in "abcn")
+GENERIC = {
+    "first_or": ([("xs", ("list", A)), ("d", A)], A, """
+  match first(xs)
+    none -> d
+    x -> x"""),
+    "pick_one": ([("yes", "bool"), ("x", A), ("y", A)], A, " = if yes then x else y"),
+    "apply_to": ([("x", A), ("f", ("fn", (A,), B))], B, " = f(x)"),
+    "fold_all": ([("xs", ("list", A)), ("start", B), ("f", ("fn", (B, A), B))], B, """
+  var acc = start
+  for x in xs
+    acc = f(acc, x)
+  acc"""),
+    "map_two": ([("xs", ("list", A)), ("f", ("fn", (A,), B)), ("g", ("fn", (B,), C))], ("list", C), " = xs | map f | map g"),
+    "turn": ([("p", ("tuple", (A, B)))], ("tuple", (B, A)), " = (p.1, p.0)"),
+    "twice": ([("x", A)], ("list", A), " = [x, x]"),
+    "nest": ([("x", A)], ("list", ("list", A)), " = twice(twice(x))"),
+    "keep": ([("x", A)], A, """
+  let y: a = x
+  let all = [y]
+  let back = i -> all[i]
+  back(0)"""),
+    "look": ([("m", ("map", A, B)), ("k", A), ("d", B)], B, " = unwrap_or(get(m, k), d)"),
+    "group": ([("xs", ("list", A)), ("key", ("fn", (A,), B))], ("map", B, ("list", A)), """
+  var m = {}
+  for x in xs
+    let k = key(x)
+    m[k] = unwrap_or(get(m, k), []) + [x]
+  m"""),
+    "split_by": ([("xs", ("list", A)), ("f", ("fn", (A,), "bool"))], ("tuple", (("list", A), ("list", A))), """
+  var yes = []
+  var no: [a] = []
+  for x in xs
+    if f(x) then
+      yes = yes + [x]
+    else
+      no += [x]
+  (yes, no)"""),
+    "last_good": ([("xs", ("list", A)), ("f", ("fn", (A,), "bool"))], ("opt", A), """
+  match xs
+    [] -> none
+    [x, ..rest] ->
+      let r = last_good(rest, f)
+      if r != none then r else if f(x) then x else none"""),
+    "total_of": ([("xs", ("list", A)), ("f", ("fn", (A,), N))], N, """
+  var t: n = 0
+  for x in xs
+    t = t * 1 + f(x) % 1000
+  t"""),
+    "limit": ([("x", N), ("lo", N), ("hi", N)], N, """
+  let top = if lo < hi then hi else lo
+  if x < lo then lo else if x > top then top else x"""),
+}
+
+
+def match_type(pattern, t, known):
+    """Can the letters in `pattern` make it `t`? Fills `known`."""
+    if isinstance(pattern, tuple) and pattern[0] == "letter":
+        if pattern[1] == "n" and t not in ("int", "float"):
+            return False
+        return known.setdefault(pattern[1], t) == t
+    if isinstance(pattern, str) or isinstance(t, str) or pattern[0] != t[0]:
+        return pattern == t
+    if pattern[0] == "tuple":
+        return len(pattern[1]) == len(t[1]) and all(match_type(p, x, known) for p, x in zip(pattern[1], t[1]))
+    return all(match_type(p, x, known) for p, x in zip(pattern[1:], t[1:]))
+
+
+def fill_type(t, known):
+    if isinstance(t, str):
+        return t
+    if t[0] == "letter":
+        return known[t[1]]
+    if t[0] == "tuple":
+        return ("tuple", tuple(fill_type(x, known) for x in t[1]))
+    if t[0] == "fn":
+        return ("fn", tuple(fill_type(x, known) for x in t[1]), fill_type(t[2], known))
+    return (t[0], *(fill_type(x, known) for x in t[1:]))
+
+
+def generic_fn(name):
+    params, ret, body = GENERIC[name]
+    return f"fn {name}(" + ", ".join(f"{n}: {type_text(t)}" for n, t in params) + f") -> {type_text(ret)}{body}"
+
+
 class Var:
     def __init__(self, name, ty, mutable=False, top=False):
         self.name, self.ty, self.mutable, self.top = name, ty, mutable, top
@@ -124,6 +210,7 @@ class Gen:
         # without turning floats into text
         self.mix = self.r.random() < 0.15
         self.hazard = self.r.choice([0, 0, 0.01, 0.05])
+        self.generic = self.r.random() < 0.6  # use generic functions
 
     # ----- small helpers -----
 
@@ -385,7 +472,31 @@ class Gen:
         def match_():
             return self.match(t, d)
 
-        return [if_, call, call, callv, field, item, tup, last, reduce_, match_]
+        def generic():
+            name = self.pick(sorted(GENERIC))
+            params, ret, _ = GENERIC[name]
+            known = {}
+            if not match_type(ret, t, known):
+                return None
+            keys = {"look": "a", "group": "b"}.get(name)  # (letters for map keys)
+            for x in "abcn":
+                if x not in known:
+                    known[x] = self.pick(["int", "float"]) if x == "n" else self.type(0 if x == keys else 1, key=x == keys)
+            if self.mix and "float" in known.values():
+                return None
+            args = []
+            for _, p in params:
+                p = fill_type(p, known)
+                args.append(self.lam(p[1], p[2], d, inline=True) if p[0] == "fn" else self.expr(p, d))
+            if self.chance(0.25):
+                rest = [x for a in args[1:] for x in (" ", Node(a.ty, ["(", a, ")"], None))]
+                return self.node(t, "(", args[0], f" | {name}", *rest, ")")
+            if self.chance(0.25):
+                rest = [x for i, a in enumerate(args[1:]) for x in ([", "] if i else []) + [a]]
+                return self.node(t, "(", args[0], f").{name}", *(["(", *rest, ")"] if rest else []))
+            return self.node(t, name + "(", *[x for i, a in enumerate(args) for x in ([", "] if i else []) + [a]], ")")
+
+        return [if_, call, call, callv, field, item, tup, last, reduce_, match_] + [generic] * (3 * self.generic)
 
     def match(self, t, d):
         """A match on something, as a block-shaped expression can't be nested: a tuple of cases."""
@@ -1037,6 +1148,8 @@ class Gen:
             self.sums[n] = vs
             text = " | ".join(v + ("(" + ", ".join(f"g{k}: {type_text(t)}" for k, t in enumerate(fs)) + ")" if fs else "") for v, fs in vs)
             out.append(Stmt([f"type {n} = {text}"]))
+        if self.generic:
+            out += [Stmt([generic_fn(name)]) for name in GENERIC]
         # some top-level variables that functions can use
         for _ in range(self.r.randrange(0, 4)):
             out.append(self.s_let(0, mutable=self.chance(0.5)))

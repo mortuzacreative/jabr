@@ -33,6 +33,7 @@ class Name(Node):
     id: str
     line: int = 0
     col: int = 0
+    targs: Any = None  # of a generic function: the types its letters stand for here, set by the type checker
 
 
 @node
@@ -81,6 +82,7 @@ class Attr(Node):
     line: int = 0
     col: int = 0
     as_fn: bool = False  # `x.f` is f(x): set by the type checker, even if x is a record with a field f in an optional
+    targs: Any = None  # as in Name
 
 
 @node
@@ -166,6 +168,7 @@ class Let(Node):
     value: Any
     line: int = 0
     col: int = 0
+    generic: bool = False  # its type has type letters: set by Interp.check_type_names
 
 
 @node
@@ -223,6 +226,7 @@ class FnDef(Node):
     pub: bool
     line: int = 0
     col: int = 0
+    letters: Any = None  # see fn_letters
 
 
 @node
@@ -327,6 +331,12 @@ class TName(Node):
 
 
 @node
+class TKnown(Node):
+    """A type the checker worked out (never written): a record or sum type, whatever module it's from."""
+    ti: Any
+
+
+@node
 class TList(Node):
     elem: Any
     line: int = 0
@@ -371,9 +381,86 @@ class TFn(Node):
     col: int = 0
 
 
+def is_letter(name):
+    """Is this type name a type letter (`a` in `fn same(x: a) -> a`)?"""
+    return len(name) == 1 and "a" <= name <= "z"
+
+
+def type_parts(t):
+    """The types directly inside a written type."""
+    c = type(t)
+    if c is TList:
+        return [t.elem]
+    if c is TMap:
+        return [t.key, t.value]
+    if c is TOpt:
+        return [t.inner]
+    if c is TResult:
+        return [t.ok, t.err]
+    if c is TTuple:
+        return t.items
+    if c is TFn:
+        return t.params + [t.ret]
+    return []
+
+
+def type_letters(types):
+    """The type letters in these written types, in order."""
+    out = []
+    for t in types:
+        if type(t) is TName:
+            found = [t.name] if is_letter(t.name) else []
+        else:
+            found = type_letters(type_parts(t))
+        out += [x for x in found if x not in out]
+    return out
+
+
+def type_key(t):
+    """A text that tells types from each other, also two with one name from different modules."""
+    if type(t) is TKnown:
+        return f"{t.ti.name}@{id(t.ti)}"
+    parts = type_parts(t)
+    return type(t).__name__ + "(" + ",".join(type_key(x) for x in parts) + ")" if parts else fmt_type(t)
+
+
+def has_float(t):
+    return type(t) is TName and t.name == "float" or any(has_float(x) for x in type_parts(t))
+
+
+def fn_letters(d):
+    """The type letters of a generic function: those in its parameters."""
+    if d.letters is None:
+        d.letters = type_letters([p.type for p in d.params])
+    return d.letters
+
+
+def subst_type(t, letters):
+    """A copy of a written type with its letters replaced by the types they stand for."""
+    c = type(t)
+    if c is TName:
+        return letters.get(t.name, t)
+    if c is TList:
+        return TList(subst_type(t.elem, letters), t.line, t.col)
+    if c is TMap:
+        return TMap(subst_type(t.key, letters), subst_type(t.value, letters), t.line, t.col)
+    if c is TOpt:
+        inner = subst_type(t.inner, letters)
+        return inner if type(inner) is TOpt else TOpt(inner, t.line, t.col)
+    if c is TResult:
+        return TResult(subst_type(t.ok, letters), subst_type(t.err, letters), t.line, t.col)
+    if c is TTuple:
+        return TTuple([subst_type(x, letters) for x in t.items], t.line, t.col)
+    if c is TFn:
+        return TFn([subst_type(x, letters) for x in t.params], subst_type(t.ret, letters), t.line, t.col)
+    return t
+
+
 def fmt_type(t):
     if t is None:
         return "?"
+    if isinstance(t, TKnown):
+        return t.ti.name
     if isinstance(t, TName):
         return t.name
     if isinstance(t, TList):

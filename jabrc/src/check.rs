@@ -109,6 +109,17 @@ pub fn builtin_names() -> Vec<&'static str> {
     v
 }
 
+/// What to do instead when an operator can't work on a type letter.
+fn letter_fix(types: &[&Ty]) -> Option<String> {
+    types.iter().find_map(|t| match t {
+        Ty::Param(c) if *c != 'n' => Some(format!(
+            "`{}` can be any type: use the letter `n` for numbers, or take a function that does this (`less: (a, a) -> bool`)",
+            c
+        )),
+        _ => None,
+    })
+}
+
 const OPT_FIX: &str = "this value might be none: handle it with `?`, `match`, or unwrap_or(value, default)";
 
 // ---------- types ----------
@@ -118,7 +129,12 @@ pub struct FnTy {
     ret: Ty,
     names: Option<Vec<String>>,
     label: String,
+    /// a generic function's type letters (see use_fn)
+    letters: Vec<char>,
 }
+
+/// The type arguments at each use of a generic function, by position: what its letters stand for.
+pub type TypeArgs = HashMap<(usize, usize), Vec<TypeExpr>>;
 
 #[derive(Clone)]
 pub enum Ty {
@@ -130,6 +146,8 @@ pub enum Ty {
     Bytes,
     Any,
     Var(usize),
+    /// a type letter of the generic function being checked: any type (`n`: any number)
+    Param(char),
     List(Box<Ty>),
     Map(Box<Ty>, Box<Ty>),
     Tuple(Vec<Ty>),
@@ -164,6 +182,10 @@ fn prim_name(t: &Ty) -> Option<&'static str> {
         Ty::Bytes => "bytes",
         _ => return None,
     })
+}
+
+fn is_num_letter(t: &Ty) -> bool {
+    matches!(t, Ty::Param('n'))
 }
 
 fn is_any(t: &Ty) -> bool {
@@ -282,7 +304,7 @@ fn is_lambda_arg(a: &Arg) -> bool {
 /// and name), or None for a function called with a dot.
 pub type Dots = HashMap<(usize, usize), Option<(usize, String)>>;
 
-pub fn typecheck(p: &Program, mid: usize) -> (Vec<JabrError>, Vec<((usize, usize), String)>, Vec<Fact>, Dots) {
+pub fn typecheck(p: &Program, mid: usize) -> (Vec<JabrError>, Vec<((usize, usize), String)>, Vec<Fact>, Dots, TypeArgs) {
     Checker::new(p, mid).run()
 }
 
@@ -307,6 +329,10 @@ struct Checker<'p> {
     dot_calls: HashSet<(usize, usize)>,
     /// Positions and types of map keys, checked at the end when every type is known.
     keys: Vec<(usize, usize, Ty)>,
+    /// The type letters of the current function.
+    letters: Vec<char>,
+    /// Positions and types of each use of a generic function, in the order found.
+    uses: Vec<((usize, usize), Vec<Ty>)>,
 }
 
 impl<'p> Checker<'p> {
@@ -328,6 +354,8 @@ impl<'p> Checker<'p> {
             dots: HashMap::new(),
             dot_calls: HashSet::new(),
             keys: vec![],
+            letters: vec![],
+            uses: vec![],
         }
     }
 
@@ -339,7 +367,10 @@ impl<'p> Checker<'p> {
     }
 
     fn mismatch(&mut self, line: usize, col: usize, ctx: &str, expected: &Ty, actual: &Ty, code: &str) -> Ty {
-        let fix = if matches!(self.prune(actual), Ty::Opt(_)) && !matches!(self.prune(expected), Ty::Opt(_)) {
+        let fix = if matches!(self.prune(expected), Ty::Param(_)) {
+            let c = self.fmt(expected);
+            Some(format!("`{}` is whatever type the caller uses, so only a value that has type `{}` fits here", c, c))
+        } else if matches!(self.prune(actual), Ty::Opt(_)) && !matches!(self.prune(expected), Ty::Opt(_)) {
             Some(OPT_FIX.to_string())
         } else if self.no_ret.as_deref() == Some(ctx) {
             Some(format!("say what it returns: `-> {}` after the parameters", self.fmt(actual)))
@@ -409,6 +440,7 @@ impl<'p> Checker<'p> {
         match &t {
             Ty::Any => "any".into(),
             Ty::Var(id) => if self.numeric[*id] { "number" } else { "?" }.into(),
+            Ty::Param(c) => c.to_string(),
             Ty::List(e) => format!("[{}]", self.fmt(e)),
             Ty::Map(k, v) => format!("{{{}: {}}}", self.fmt(k), self.fmt(v)),
             Ty::Tuple(items) => format!("({})", items.iter().map(|x| self.fmt(x)).collect::<Vec<_>>().join(", ")),
@@ -452,7 +484,7 @@ impl<'p> Checker<'p> {
         if self.occurs(v, &t) {
             return false;
         }
-        if self.numeric[v] && !matches!(t, Ty::Int | Ty::Float | Ty::Any) {
+        if self.numeric[v] && !matches!(t, Ty::Int | Ty::Float | Ty::Any | Ty::Param('n')) {
             return false;
         }
         self.subst[v] = Some(t);
@@ -506,6 +538,7 @@ impl<'p> Checker<'p> {
                     && self.unify(&f.ret, &g.ret)
             }
             (Ty::Named(x), Ty::Named(y)) => Rc::ptr_eq(x, y),
+            (Ty::Param(x), Ty::Param(y)) => x == y,
             (Ty::Mod(x), Ty::Mod(y)) => x == y,
             _ => false,
         }
@@ -518,6 +551,9 @@ impl<'p> Checker<'p> {
         }
         if let (Some(x), Some(y)) = (prim_name(&e), prim_name(&a)) {
             return x == y || (x == "float" && y == "int");
+        }
+        if (is_num_letter(&e) && matches!(a, Ty::Int)) || (matches!(e, Ty::Float) && is_num_letter(&a)) {
+            return true;
         }
         if let Ty::Opt(inner) = &e {
             if !matches!(a, Ty::Opt(_) | Ty::Var(_)) {
@@ -564,6 +600,10 @@ impl<'p> Checker<'p> {
                 if n == "any" {
                     return Ty::Any;
                 }
+                if let Some(c) = type_letter(n) {
+                    // (one it doesn't have is reported separately)
+                    return if self.letters.contains(&c) { Ty::Param(c) } else { Ty::Any };
+                }
                 match self.module_type(n, module) {
                     None => Ty::Any,
                     Some(ti) => match &ti.kind {
@@ -593,7 +633,7 @@ impl<'p> Checker<'p> {
             T::Fn(params, ret) => {
                 let ps = params.iter().map(|x| self.to_type(x, module, tv)).collect();
                 let r = self.to_type(ret, module, tv);
-                Ty::Fn(Rc::new(FnTy { params: ps, ret: r, names: None, label: "this function".into() }))
+                Ty::Fn(Rc::new(FnTy { params: ps, ret: r, names: None, label: "this function".into(), letters: vec![] }))
             }
         }
     }
@@ -607,6 +647,7 @@ impl<'p> Checker<'p> {
         if let Some(f) = self.fn_cache.get(&key) {
             return f.clone();
         }
+        let saved = std::mem::replace(&mut self.letters, d.letters());
         let params = d.params.iter().map(|p| self.ty(&p.ty, Some(module))).collect();
         let ret = match &d.ret {
             Some(r) => self.ty(r, Some(module)),
@@ -617,9 +658,69 @@ impl<'p> Checker<'p> {
             ret,
             names: Some(d.params.iter().map(|p| p.name.clone()).collect()),
             label: format!("fn {}", d.name),
+            letters: std::mem::replace(&mut self.letters, saved),
         });
         self.fn_cache.insert(key, f.clone());
         f
+    }
+
+    /// The type of a function where it's used: a generic one's letters can be anything here.
+    fn use_fn(&mut self, t: &Ty, line: usize, col: usize) -> Ty {
+        fn go(c: &mut Checker, t: &Ty, new: &HashMap<char, Ty>, at: (usize, usize)) -> Ty {
+            match t {
+                Ty::Param(x) => new[x].clone(),
+                Ty::List(x) => Ty::List(Box::new(go(c, x, new, at))),
+                Ty::Map(k, v) => {
+                    let key = go(c, k, new, at);
+                    if !c.holds_container(k) {
+                        c.keys.push((at.0, at.1, key.clone())); // (else the signature has the error)
+                    }
+                    Ty::Map(Box::new(key), Box::new(go(c, v, new, at)))
+                }
+                Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(|x| go(c, x, new, at)).collect()),
+                Ty::Opt(x) => Ty::Opt(Box::new(go(c, x, new, at))),
+                Ty::Res(a, b) => {
+                    let a = go(c, a, new, at);
+                    Ty::Res(Box::new(a), Box::new(go(c, b, new, at)))
+                }
+                Ty::Fn(f) => Ty::Fn(Rc::new(FnTy {
+                    params: f.params.iter().map(|x| go(c, x, new, at)).collect(),
+                    ret: go(c, &f.ret, new, at),
+                    names: f.names.clone(),
+                    label: f.label.clone(),
+                    letters: vec![],
+                })),
+                _ => t.clone(),
+            }
+        }
+        let letters = match t {
+            Ty::Fn(f) if !f.letters.is_empty() => f.letters.clone(),
+            _ => return t.clone(),
+        };
+        let vars: Vec<Ty> = letters.iter().map(|c| self.fresh(*c == 'n')).collect();
+        self.uses.push(((line, col), vars.clone()));
+        go(self, t, &letters.into_iter().zip(vars).collect(), (line, col))
+    }
+
+    /// An inferred type as a written one. A record or sum type gets a name that works in every
+    /// module (see Program::find_type).
+    fn written(&mut self, t: &Ty) -> TypeExpr {
+        let k = match self.prune(t) {
+            Ty::Var(_) => T::Name("int".into()), // nothing says what it is, so it makes no difference
+            Ty::Param(c) => T::Name(c.to_string()),
+            Ty::List(x) => T::List(Box::new(self.written(&x))),
+            Ty::Map(k, v) => T::Map(Box::new(self.written(&k)), Box::new(self.written(&v))),
+            Ty::Tuple(ts) => T::Tuple(ts.iter().map(|x| self.written(x)).collect()),
+            Ty::Opt(x) => T::Opt(Box::new(self.written(&x))),
+            Ty::Res(a, b) => T::Res(Box::new(self.written(&a)), Box::new(self.written(&b))),
+            Ty::Named(ti) => T::Name(format!("@{}.{}", ti.module, ti.name)),
+            t @ (Ty::Fn(_) | Ty::Builtin(_) | Ty::Ctor(_)) => match self.as_fn(&t, None) {
+                Some(f) => T::Fn(f.params.iter().map(|x| self.written(x)).collect(), Box::new(self.written(&f.ret))),
+                None => T::Name("any".into()),
+            },
+            t => T::Name(prim_name(&t).unwrap_or("any").into()),
+        };
+        TypeExpr { k, line: 0, col: 0 }
     }
 
     fn ctor_fn(&mut self, c: &Rc<CtorInfo>) -> Rc<FnTy> {
@@ -629,6 +730,7 @@ impl<'p> Checker<'p> {
             ret: Ty::Named(c.ti.clone()),
             names: Some(c.fields.iter().map(|(n, _)| n.clone()).collect()),
             label: c.name.clone(),
+            letters: vec![],
         })
     }
 
@@ -726,7 +828,7 @@ impl<'p> Checker<'p> {
 
     // ---------- entry point ----------
 
-    fn run(mut self) -> (Vec<JabrError>, Vec<((usize, usize), String)>, Vec<Fact>, Dots) {
+    fn run(mut self) -> (Vec<JabrError>, Vec<((usize, usize), String)>, Vec<Fact>, Dots, TypeArgs) {
         let builtin_scope = Scope::new(None);
         let globals: Vec<(String, Val)> = self.p.globals.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
         for (name, v) in globals {
@@ -781,6 +883,12 @@ impl<'p> Checker<'p> {
 
         self.check_keys();
 
+        let mut targs = TypeArgs::new();
+        for (at, types) in std::mem::take(&mut self.uses) {
+            let types = types.iter().map(|t| self.written(t)).collect();
+            targs.insert(at, types); // (one checked twice: the last time counts)
+        }
+
         // fully known types only (no `?` left from inference)
         let mut types = vec![];
         for (pos, t) in &self.let_types {
@@ -805,11 +913,12 @@ impl<'p> Checker<'p> {
                 out.push(e);
             }
         }
-        (out, types, facts, self.dots)
+        (out, types, facts, self.dots, targs)
     }
 
     fn check_fn(&mut self, d: &Rc<FnDef>) {
         let ft = self.fn_type(d, self.mid);
+        self.letters = ft.letters.clone();
         let sc = Scope::new(self.mod_scope.as_ref());
         for (p, pt) in d.params.iter().zip(ft.params.iter()) {
             sc.set_at(&p.name, pt.clone(), false, p.line, p.col);
@@ -834,6 +943,7 @@ impl<'p> Checker<'p> {
         self.no_ret = None;
         self.ret = None;
         self.fn_name = None;
+        self.letters = vec![];
     }
 
     fn check_bool(&mut self, e: &Expr, sc: &Rc<Scope>, ctx: &str, code: &str) {
@@ -966,7 +1076,7 @@ impl<'p> Checker<'p> {
                         // takes an n-item tuple apart: `items(m) | map ((k, v) -> ...)`
                         let parts: Vec<Ty> = params.iter().map(|_| self.fresh(false)).collect();
                         if self.unify(&f.params[0], &Ty::Tuple(parts.clone())) {
-                            exp = Ty::Fn(Rc::new(FnTy { params: parts, ret: f.ret.clone(), names: None, label: "this function".into() }));
+                            exp = Ty::Fn(Rc::new(FnTy { params: parts, ret: f.ret.clone(), names: None, label: "this function".into(), letters: vec![] }));
                         }
                     }
                 }
@@ -1026,7 +1136,7 @@ impl<'p> Checker<'p> {
             E::Name(n) => match sc.lookup(n) {
                 Some((t, _)) => {
                     self.note(sc, n, &t, e.line, e.col);
-                    t
+                    self.use_fn(&t, e.line, e.col)
                 }
                 None => {
                     let fix = suggest(n, &sc.names());
@@ -1048,7 +1158,7 @@ impl<'p> Checker<'p> {
                 self.ret = Some(self.fresh(false));
                 let b = self.infer(body, &lsc);
                 self.ret = saved;
-                Ty::Fn(Rc::new(FnTy { params: ps, ret: b, names: None, label: "this function".into() }))
+                Ty::Fn(Rc::new(FnTy { params: ps, ret: b, names: None, label: "this function".into(), letters: vec![] }))
             }
             E::Call(f, args, kwargs) => self.i_call(e, f, args, kwargs, sc),
             E::Pipe(left, f, args) => {
@@ -1065,7 +1175,8 @@ impl<'p> Checker<'p> {
                 let t = self.infer(operand, sc);
                 if op == "-" {
                     if !self.numeric(&t) {
-                        let fix = if matches!(self.prune(&t), Ty::Opt(_)) { Some(OPT_FIX.to_string()) } else { None };
+                        let known = self.prune(&t);
+                        let fix = if matches!(known, Ty::Opt(_)) { Some(OPT_FIX.to_string()) } else { letter_fix(&[&known]) };
                         let msg = format!("can't negate {}", self.fmt(&t));
                         return self.err(e.line, e.col, msg, "E0403", fix);
                     }
@@ -1233,6 +1344,7 @@ impl<'p> Checker<'p> {
             if let Ty::Mod(m) = o {
                 let ft = self.module_member(m, name, f.line, f.col);
                 self.note_member(obj, name, &ft, f.line, f.col);
+                let ft = self.use_fn(&ft, f.line, f.col);
                 return self.call(&ft, items, kws, e, name);
             }
             if let Ty::Named(ti) = &o {
@@ -1249,6 +1361,7 @@ impl<'p> Checker<'p> {
                     self.dots.insert((f.line, f.col), None);
                     let mut all = vec![Arg::T(ot, obj.line, obj.col)];
                     all.extend(items);
+                    let t = self.use_fn(&t, f.line, f.col);
                     return self.call(&t, all, kws, e, name);
                 }
                 _ => {
@@ -1557,7 +1670,7 @@ impl<'p> Checker<'p> {
         if let Ty::Mod(m) = o {
             let t = self.module_member(m, name, e.line, e.col);
             self.note_member(obj, name, &t, e.line, e.col);
-            return t;
+            return self.use_fn(&t, e.line, e.col);
         }
         if let Ty::Named(ti) = &o {
             if let Some(ft) = self.field_type(ti, name, e.line, e.col, false) {
@@ -1575,6 +1688,7 @@ impl<'p> Checker<'p> {
                 self.note_member(obj, name, &t, e.line, e.col);
                 self.dots.insert((e.line, e.col), None);
                 self.dot_calls.insert((e.line, e.col));
+                let t = self.use_fn(&t, e.line, e.col);
                 if self.min_arity(&t) == 1 {
                     return self.call(&t, vec![Arg::T(ot, obj.line, obj.col)], vec![], e, name);
                 }
@@ -1632,6 +1746,7 @@ impl<'p> Checker<'p> {
                 self.numeric[id] = true;
                 true
             }
+            Ty::Param(c) => c == 'n',
             _ => false,
         }
     }
@@ -1647,7 +1762,9 @@ impl<'p> Checker<'p> {
         if let Ty::Opt(i) = b {
             b = *i;
         }
-        self.unify(&a, &b)
+        let (a, b) = (self.prune(&a), self.prune(&b));
+        let num = |t: &Ty| matches!(t, Ty::Int | Ty::Float);
+        (is_num_letter(&a) && num(&b)) || (is_num_letter(&b) && num(&a)) || self.unify(&a, &b)
     }
 
     fn i_binary(&mut self, e: &Expr, op: &str, l: &Expr, r: &Expr, sc: &Rc<Scope>) -> Ty {
@@ -1680,7 +1797,7 @@ impl<'p> Checker<'p> {
                 || (matches!(a, Ty::Var(_)) && matches!(b, Ty::Str))
                 || (matches!(a, Ty::Str) && matches!(b, Ty::Var(_)));
             if !ok {
-                let fix = if matches!(a, Ty::Opt(_)) || matches!(b, Ty::Opt(_)) { Some(OPT_FIX.to_string()) } else { None };
+                let fix = if matches!(a, Ty::Opt(_)) || matches!(b, Ty::Opt(_)) { Some(OPT_FIX.to_string()) } else { letter_fix(&[&a, &b]) };
                 let msg = format!("can't compare {} {} {}", self.fmt(&a), op, self.fmt(&b));
                 self.err(e.line, e.col, msg, "E0402", fix);
             }
@@ -1737,6 +1854,9 @@ impl<'p> Checker<'p> {
             if matches!(a, Ty::Int) && matches!(b, Ty::Int) {
                 return Ty::Int;
             }
+            if is_num_letter(&a) || is_num_letter(&b) {
+                return Ty::Param('n');
+            }
             return if matches!(a, Ty::Var(_)) { a } else { b };
         }
         let fix = if matches!(a, Ty::Opt(_)) || matches!(b, Ty::Opt(_)) {
@@ -1744,7 +1864,7 @@ impl<'p> Checker<'p> {
         } else if op == "+" && (matches!(a, Ty::Str) || matches!(b, Ty::Str)) {
             Some("use interpolation instead: \"{a}{b}\"".to_string())
         } else {
-            None
+            letter_fix(&[&a, &b])
         };
         let msg = if op != "+" {
             format!("can't use `{}` on {} and {}", op, self.fmt(&a), self.fmt(&b))

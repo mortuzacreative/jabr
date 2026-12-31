@@ -108,6 +108,57 @@ count = 40
 print(tick(2))
 ```
 
+## Functions for any type
+
+A lowercase letter in a parameter's type stands for any type. The same letter means the same type everywhere in the function:
+
+```jabr
+fn first_or(xs: [a], fallback: a) -> a =
+  match xs
+    [] -> fallback
+    [x, ..] -> x
+
+print(first_or([3, 4], 0), first_or([], "none yet"))
+```
+
+Different letters can be different types. Take a function where the work depends on the type:
+
+```jabr
+type User = {name: str, age: int}
+
+fn index_by(xs: [v], key: v -> k) -> {k: v}
+  var out = {}
+  for x in xs
+    out[key(x)] = x
+  out
+
+let users = [User("Ada", 36), User("Bob", 41)]
+let by_name = users | index_by .name
+print(by_name["Bob"].age)
+```
+
+The letter `n` stands for `int` or `float` only, so it can be used in sums and comparisons:
+
+```jabr
+fn clamp(x: n, low: n, high: n) -> n
+  requires low <= high
+  if x < low then low else if x > high then high else x
+
+print(clamp(12, 0, 10), clamp(0.25, 0.5, 1.0))
+```
+
+Inside the function, a value of type `a` can be passed on, stored, printed and compared with `==`. Anything that only some types allow is an error, before the program runs:
+
+```jabr error E0402
+fn bigger(x: a, y: a) -> a = if x > y then x else y
+```
+
+- A letter in the result, or in a `let` inside the function, must also be in a parameter.
+- To start a sum, write the type: `var total: n = 0`.
+- Only functions can have type letters, not records and sum types.
+- Compiled code has a separate copy of the function for each type it's used with, so it's as fast as one written for that type.
+- `jabr test` tests the contracts of such a function with ints.
+
 ## Recursion
 
 ```jabr

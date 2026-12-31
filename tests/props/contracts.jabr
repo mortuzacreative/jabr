@@ -46,3 +46,20 @@ fn safe(m: {str: int}, k: str) -> int
 
 test "a plain test"
   area(Rect(2.0, 3.0)) == 6.0
+
+# generic functions are tested with ints
+fn limit(x: n, lo: n, hi: n) -> n
+  requires lo <= hi
+  ensures result >= lo and result <= hi
+  if x < lo then lo else if x > hi then hi else x
+
+fn put_at(xs: [a], i: int, v: a) -> [a]
+  requires i >= 0 and i < len(xs)
+  ensures len(result) == len(xs) and result[i] == v
+  var ys = xs
+  ys[i] = v
+  ys
+
+fn drop_first(xs: [a]) -> [a]
+  ensures len(result) == len(xs) - 1
+  = xs | skip 1

@@ -8,6 +8,7 @@ import glob
 import os
 import subprocess
 import sys
+import tempfile
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -38,6 +39,21 @@ class ProveNative(unittest.TestCase):
                 py = run([sys.executable, "-m", "jabr", "prove", rel])
                 native = run([NATIVE, "prove", rel])
                 self.assertEqual(py, native)
+
+
+@unittest.skipUnless(os.path.exists(NATIVE), "needs the native toolchain")
+class GenericCopies(unittest.TestCase):
+    def test_ever_larger_types(self):
+        """Compiling makes a copy per type: a function that would need endless copies is refused."""
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "deep.jabr")
+            with open(path, "w") as fh:
+                fh.write("fn deep(x: a, k: int) -> int = if k == 0 then 0 else deep([x], k - 1) + deep((x, x), k - 1)\nprint(deep(1, 3))\n")
+            self.assertEqual(run([sys.executable, "-m", "jabr", "run", path])[:2], (0, "0\n"))
+            for cmd in (["run", path], ["build", path, "--wasm", "-o", os.path.join(d, "deep.wasm")]):
+                code, _, err = run([NATIVE, *cmd])
+                self.assertNotEqual(code, 0)
+                self.assertIn("fn deep calls itself with ever larger types", err)
 
 
 if __name__ == "__main__":

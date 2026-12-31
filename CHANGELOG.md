@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Generic functions: a lowercase letter in a parameter's type stands for any type, as in `fn first_or(xs: [a], fallback: a) -> a`, and `n` for any number. Compiled code gets a copy for each type, so they cost nothing. See [Functions for any type](https://mortuzacreative.github.io/jabr/functions.html#functions-for-any-type).
+- An unknown type name in a `let` inside a function or test is found before the program runs.
+
 ## 0.1.1
 
 - `lsp`, and so the VS Code extension: go to definition and hover also work for the name after a dot (`shapes.area`, `user.name`), and go to definition for named arguments, patterns and imports.

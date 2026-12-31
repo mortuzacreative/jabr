@@ -1,0 +1,118 @@
+# Generic functions: one written function, many types.
+fn first_or(xs: [a], fallback: a) -> a =
+  match first(xs)
+    none -> fallback
+    x -> x
+
+fn pick(yes: bool, x: a, y: a) -> a = if yes then x else y
+
+fn apply(x: a, f: a -> b) -> b = f(x)
+
+fn total(xs: [n]) -> n
+  var t: n = 0
+  for x in xs
+    t += x
+  t
+
+fn index_by(xs: [v], key: v -> k) -> {k: v}
+  var m = {}
+  for x in xs
+    m[key(x)] = x
+  m
+
+fn both(x: a, y: b) -> (b, a) = (y, x)
+
+fn twice(x: a) -> [a] = [x, x]
+
+fn nested(x: a) -> [[a]] = twice(twice(x))
+
+fn biggest(xs: [a], less: (a, a) -> bool) -> a?
+  var best = first(xs)
+  for x in xs
+    if best == none or less(unwrap_or(best, x), x) then
+      best = x
+  best
+
+type P = {name: str, age: int}
+
+print(first_or([1, 2], 0), first_or([], "none"), first_or([2.5], 1), first_or([], 1.0))
+print(pick(true, 2.5, 1), pick(false, 2.5, 1))
+print(apply(3, x -> "n{x}"), 3 | apply(x -> x * 2), (4).apply(x -> x + 0.5))
+print(total([1, 2, 3]), total([1.5, 2.5]), total([]))
+print(index_by(["one", "three"], x -> x.len))
+let ps = [P("Ann", 30), P("Bob", 41)]
+print(ps | index_by(.name))
+print(both(1, "x"), nested(3), nested(P("Z", 1)))
+print(biggest(ps, (p, q) -> p.age < q.age), biggest([3, 9, 2], (p, q) -> p < q))
+let f = twice
+print(f(4), [1, 2] | map twice, ["a"] | map (x -> twice(x)))
+type Pos = int where it > 0
+type Tree = Leaf | Node(left: Tree, v: int, right: Tree)
+type Err = Missing(key: str) | Bad(why: str)
+
+fn look(m: {k: v}, key: k) -> v ! str
+  match get(m, key)
+    none -> Err("no {key}")
+    v -> v
+
+fn pairs(xs: [a], ys: [b]) -> [(a, b)] = zip(xs, ys)
+
+fn fold(xs: [a], start: b, f: (b, a) -> b) -> b
+  var acc = start
+  for x in xs
+    acc = f(acc, x)
+  acc
+
+fn counter(xs: [a]) -> {a: int}
+  var m: {a: int} = {}
+  for x in xs
+    m[x] = unwrap_or(get(m, x), 0) + 1
+  m
+
+fn retry(f: int -> a ! e, n0: int) -> a ! e
+  match f(n0)
+    Ok(v) -> v
+    Err(e) -> if n0 > 0 then retry(f, n0 - 1) else Err(e)
+
+fn first_two(xs: [a]) -> (a, a)?
+  match xs
+    [x, y, ..] -> (x, y)
+    _ -> none
+
+fn swap_in(xs: [a], i: int, v: a) -> [a]
+  requires i >= 0 and i < len(xs)
+  ensures len(result) == len(xs)
+  var ys = xs
+  ys[i] = v
+  ys
+
+fn keep(x: a) -> a
+  let y: a = x
+  let z = y
+  let f = q -> (z, q)
+  f(1).0
+
+fn mean(xs: [n]) -> float
+  requires len(xs) > 0
+  var t: n = 0
+  for x in xs
+    t = t + x * 1
+  t / len(xs)
+
+fn chain(x: a?) -> a?
+  let v = x?
+  v
+
+fn step(x: Pos) -> Pos = x + 1
+
+fn poly(x: n) -> float = 2.5 * x + 1
+
+print(look({"a": 1}, "a"), look({1: "x"}, 2), pairs([1, 2], ["a", "b"]))
+print(fold([1, 2, 3], 0, (s, x) -> s + x), fold(["a", "b"], "", (s, x) -> "{s}{x}"), fold([1, 2], [], (s, x) -> s + [x * 2]))
+print(fold([1.5, 2.0], 0.0, (s, x) -> s + x), counter(["a", "b", "a"]), counter([(1, true), (1, true)]))
+print(retry(i -> if i == 1 then Ok("done") else Err(Missing("k{i}")), 3))
+print(first_two([1, 2, 3]), first_two(["a"]), swap_in([1, 2], 0, 9), swap_in(["a"], 0, "b"))
+print(keep(Node(Leaf, 3, Leaf)), keep(none), keep([first([1])]), keep(2.0), mean([1, 2]), mean([0.5]))
+print(chain(3), chain(first([[1]])), keep(step(3)), keep((1, "x", [2.5])), poly(2), poly(0.5))
+let id = keep
+print([3, 4] | map keep | map id, {"k": keep})

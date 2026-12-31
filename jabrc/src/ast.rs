@@ -258,6 +258,49 @@ pub struct FnDef {
     pub is_pub: bool,
     pub line: usize,
     pub col: usize,
+    /// In a copy of a generic function (see lower::copy_of): "<int, str>", what its letters stand
+    /// for. With the name, it tells the copies from each other.
+    pub inst: String,
+}
+
+/// Is this type name a type letter (`a` in `fn same(x: a) -> a`)?
+pub fn type_letter(name: &str) -> Option<char> {
+    let mut cs = name.chars();
+    cs.next().filter(|c| c.is_ascii_lowercase() && cs.next().is_none())
+}
+
+impl TypeExpr {
+    /// Call `f` for each name in this type, in order.
+    pub fn names(&self, f: &mut dyn FnMut(&str)) {
+        match &self.k {
+            T::Name(n) => f(n),
+            T::List(x) | T::Opt(x) => x.names(f),
+            T::Map(a, b) | T::Res(a, b) => {
+                a.names(f);
+                b.names(f);
+            }
+            T::Tuple(ts) => ts.iter().for_each(|x| x.names(f)),
+            T::Fn(ps, r) => {
+                ps.iter().for_each(|x| x.names(f));
+                r.names(f);
+            }
+        }
+    }
+}
+
+impl FnDef {
+    /// The type letters of a generic function: those in its parameters, in order.
+    pub fn letters(&self) -> Vec<char> {
+        let mut out = vec![];
+        for p in &self.params {
+            p.ty.names(&mut |n| {
+                if let Some(c) = type_letter(n).filter(|c| !out.contains(c)) {
+                    out.push(c);
+                }
+            });
+        }
+        out
+    }
 }
 
 #[derive(Clone, Debug)]

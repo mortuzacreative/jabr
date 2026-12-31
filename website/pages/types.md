@@ -15,6 +15,7 @@ Records, sum types, types with a rule, and how inference works.
 | `A -> B` | [function](functions.md#functions-as-values) |
 | `none` | nothing; what a function returns when it has no result |
 | `User`, `Shape`... | records and sum types you define |
+| `a`, `b`, `n`... | in a function's signature, [any type](functions.md#functions-for-any-type); `n` is any number |
 
 `bytes` is reserved for later. `any` turns checks off for a value; native code can't compile it, so avoid it.
 
