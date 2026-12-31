@@ -254,6 +254,8 @@ pub struct Fact {
     pub ty: String,
     /// (module, line, col) of the definition, when known
     pub def: Option<(usize, usize, usize)>,
+    /// a name after a dot (a field, or a function called with one), not a name in scope
+    pub member: bool,
 }
 
 struct RawFact {
@@ -262,6 +264,7 @@ struct RawFact {
     name: String,
     ty: Ty,
     def: Option<(usize, usize, usize)>,
+    member: bool,
 }
 
 enum Arg<'a> {
@@ -792,7 +795,7 @@ impl<'p> Checker<'p> {
             .take()
             .unwrap_or_default()
             .into_iter()
-            .map(|f| Fact { line: f.line, col: f.col, len: f.name.chars().count(), ty: self.fmt(&f.ty), name: f.name, def: f.def })
+            .map(|f| Fact { line: f.line, col: f.col, len: f.name.chars().count(), ty: self.fmt(&f.ty), name: f.name, def: f.def, member: f.member })
             .collect::<Vec<Fact>>();
         let mut seen = HashSet::new();
         let mut out = vec![];
@@ -853,7 +856,7 @@ impl<'p> Checker<'p> {
             );
         }
         if let Some(facts) = &mut self.facts {
-            facts.push(RawFact { line, col, name: name.to_string(), ty: t.clone(), def: Some((self.mid, line, col)) });
+            facts.push(RawFact { line, col, name: name.to_string(), ty: t.clone(), def: Some((self.mid, line, col)), member: false });
         }
         sc.set_at(name, t, mutable, line, col);
     }
@@ -867,8 +870,18 @@ impl<'p> Checker<'p> {
             Some(Some((l, c))) => Some((self.mid, l, c)),
             _ => self.item_def(name),
         };
-        let fact = RawFact { line, col, name: name.to_string(), ty: t.clone(), def };
+        let fact = RawFact { line, col, name: name.to_string(), ty: t.clone(), def, member: false };
         self.facts.as_mut().unwrap().push(fact);
+    }
+
+    /// The type of the name after a dot. (refs.rs finds where it's defined.)
+    fn note_member(&mut self, obj: &Expr, name: &str, t: &Ty, line: usize, col: usize) {
+        // (after `|`, `mod.f` has the position of its dot)
+        let at_dot = matches!(&obj.k, E::Name(o) if obj.line == line && obj.col + o.chars().count() == col);
+        let col = col + at_dot as usize;
+        if let Some(facts) = &mut self.facts {
+            facts.push(RawFact { line, col, name: name.to_string(), ty: t.clone(), def: None, member: true });
+        }
     }
 
     /// Where a module-level name (a function, type or constructor) is defined.
@@ -1219,10 +1232,12 @@ impl<'p> Checker<'p> {
             let o = self.prune(&ot);
             if let Ty::Mod(m) = o {
                 let ft = self.module_member(m, name, f.line, f.col);
+                self.note_member(obj, name, &ft, f.line, f.col);
                 return self.call(&ft, items, kws, e, name);
             }
             if let Ty::Named(ti) = &o {
                 if let Some(ft) = self.field_type(ti, name, f.line, f.col, true) {
+                    self.note_member(obj, name, &ft, f.line, f.col);
                     self.dots.insert((f.line, f.col), Some((ti.module, ti.name.clone())));
                     return self.call(&ft, items, kws, e, name);
                 }
@@ -1230,6 +1245,7 @@ impl<'p> Checker<'p> {
             let entry = sc.lookup(name);
             match entry {
                 Some((t, _)) if self.is_callable(&t) => {
+                    self.note_member(obj, name, &t, f.line, f.col);
                     self.dots.insert((f.line, f.col), None);
                     let mut all = vec![Arg::T(ot, obj.line, obj.col)];
                     all.extend(items);
@@ -1539,10 +1555,13 @@ impl<'p> Checker<'p> {
             AttrName::Field(n) => n,
         };
         if let Ty::Mod(m) = o {
-            return self.module_member(m, name, e.line, e.col);
+            let t = self.module_member(m, name, e.line, e.col);
+            self.note_member(obj, name, &t, e.line, e.col);
+            return t;
         }
         if let Ty::Named(ti) = &o {
             if let Some(ft) = self.field_type(ti, name, e.line, e.col, false) {
+                self.note_member(obj, name, &ft, e.line, e.col);
                 // (a call seen here before stays one)
                 let known = self.dots.entry((e.line, e.col)).or_insert(None);
                 if !matches!(known, None) || !self.dot_calls.contains(&(e.line, e.col)) {
@@ -1553,6 +1572,7 @@ impl<'p> Checker<'p> {
         }
         if let Some((t, _)) = sc.lookup(name) {
             if self.is_callable(&t) {
+                self.note_member(obj, name, &t, e.line, e.col);
                 self.dots.insert((e.line, e.col), None);
                 self.dot_calls.insert((e.line, e.col));
                 if self.min_arity(&t) == 1 {

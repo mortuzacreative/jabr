@@ -367,6 +367,12 @@ impl Server {
         Project { files, open: self.open_texts() }
     }
 
+    /// A file's address, in the editor's own spelling if it has the file open.
+    fn uri_of(&self, p: &std::path::Path) -> String {
+        let key = overlay_key(p);
+        self.docs.keys().find(|u| overlay_key(std::path::Path::new(&uri_to_path(u))) == key).cloned().unwrap_or_else(|| path_to_uri(&p.to_string_lossy()))
+    }
+
     /// The texts the editor has open, saved or not, by overlay_key.
     fn open_texts(&self) -> HashMap<String, String> {
         self.docs.iter().map(|(u, t)| (overlay_key(std::path::Path::new(&uri_to_path(u))), t.clone())).collect()
@@ -473,11 +479,7 @@ impl Server {
                 let path = uri_to_path(&uri);
                 let path = std::path::Path::new(&path);
                 let project = self.project(path);
-                // keep the editor's own spelling of an open file's address
-                let uri_of = |p: &std::path::Path| {
-                    let key = overlay_key(p);
-                    self.docs.keys().find(|u| overlay_key(std::path::Path::new(&uri_to_path(u))) == key).cloned().unwrap_or_else(|| path_to_uri(&p.to_string_lossy()))
-                };
+                let uri_of = |p: &std::path::Path| self.uri_of(p);
                 let result = match method.as_str() {
                     "textDocument/rename" => {
                         let new = params.get("newName").str().unwrap_or("");
@@ -534,14 +536,24 @@ impl Server {
                         }
                         None => J::Null,
                     },
-                    ("textDocument/definition", Some(a)) => match fact_at(a, line, col).and_then(|f| f.def) {
+                    ("textDocument/definition", Some(a)) => match fact_at(a, line, col).filter(|f| !f.member).and_then(|f| f.def) {
                         Some((m, l, c)) => {
                             let file = a.files.get(m).cloned().unwrap_or_default();
                             let other = std::fs::read_to_string(&file).unwrap_or_default();
                             let src = if same_file(&file, &uri_to_path(&uri)) { &text } else { &other };
                             obj(vec![("uri", s(&path_to_uri(&file))), ("range", range(src, l, c))])
                         }
-                        None => J::Null,
+                        // the name after a dot, in a pattern, an import or a named argument
+                        None => {
+                            let path = uri_to_path(&uri);
+                            let path = std::path::Path::new(&path);
+                            match self.project(path).definition(path, line, col) {
+                                Some((file, src, l, c, len)) => {
+                                    obj(vec![("uri", s(&self.uri_of(&file))), ("range", range_len(&src, l, c, len))])
+                                }
+                                None => J::Null,
+                            }
+                        }
                     },
                     (_, Some(a)) => J::Arr(completions(a, &text, line, col)),
                 };
@@ -666,7 +678,7 @@ fn completions(a: &Analysis, text: &str, line: usize, col: usize) -> Vec<J> {
             }
         }
         chain.reverse();
-        let mut t = a.facts.iter().rev().find(|f| f.name == chain[0]).map(|f| f.ty.clone()).unwrap_or_default();
+        let mut t = a.facts.iter().rev().find(|f| !f.member && f.name == chain[0]).map(|f| f.ty.clone()).unwrap_or_default();
         for field in &chain[1..] {
             t = a.fields.get(&t).and_then(|fs| fs.iter().find(|(f, _)| f == field)).map(|(_, ft)| ft.clone()).unwrap_or_default();
         }

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `lsp`: go to definition and hover also work for the name after a dot (`shapes.area`, `user.name`), and go to definition for named arguments, patterns and imports.
+
 ## 0.1.0
 
 The first release. Jabr is a small language with short syntax and strict checks, made to be easy to write correctly for people and AI models alike. The [documentation](https://mortuzacreative.github.io/jabr/) covers all of it, and the [playground](https://mortuzacreative.github.io/jabr/playground/) runs it in your browser.

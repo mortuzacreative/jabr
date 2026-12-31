@@ -506,6 +506,16 @@ impl Project {
         self.open.get(&overlay_key(path)).cloned().or_else(|| std::fs::read_to_string(path).ok())
     }
 
+    /// The path with this overlay_key, in the spelling it has on disk.
+    fn spelled(&self, key: &str) -> PathBuf {
+        if let Some(f) = self.files.iter().find(|f| overlay_key(f) == key) {
+            return f.clone();
+        }
+        let real = std::fs::canonicalize(key).map(|p| PathBuf::from(p.to_string_lossy().trim_start_matches(r"\\?\")));
+        // (another path when a link led here: then keep the one we know)
+        real.ok().filter(|p| overlay_key(p) == key).unwrap_or_else(|| PathBuf::from(key))
+    }
+
     /// Err when the file doesn't parse (or a module it uses can't be loaded).
     fn names(&self, path: &Path) -> Result<Names, String> {
         let text = self.text(path).ok_or_else(|| format!("can't read {}", path.display()))?;
@@ -539,7 +549,7 @@ impl Project {
         // where it's defined, even if that's outside the open folder
         for s in syms {
             let (Sym::Local(f, ..) | Sym::Item(f, _) | Sym::Type(f, _) | Sym::Field(f, ..)) = s;
-            files.push(PathBuf::from(f));
+            files.push(self.spelled(f));
         }
         let mut seen = std::collections::HashSet::new();
         let (mut out, mut broken) = (vec![], vec![]);
@@ -553,6 +563,17 @@ impl Project {
             }
         }
         (out, broken)
+    }
+
+    /// Where the name at a position is defined: (file, its text, line, column, length).
+    pub fn definition(&self, path: &Path, line: usize, col: usize) -> Option<(PathBuf, String, usize, usize, usize)> {
+        let (_, syms) = self.at(path, line, col).ok()?;
+        syms.iter().find_map(|s| {
+            let (Sym::Local(f, ..) | Sym::Item(f, _) | Sym::Type(f, _) | Sym::Field(f, ..)) = s;
+            let names = self.names(&self.spelled(f)).ok()?;
+            let o = names.occs.iter().find(|o| o.def && o.sym == *s)?;
+            Some((names.path.clone(), names.text.clone(), o.line, o.col, o.name.chars().count()))
+        })
     }
 
     /// Everywhere the name at a position is used: (file, its text, line, column, length).

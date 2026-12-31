@@ -2,6 +2,7 @@
 
 Run: python tools/vscode.py            make it (run tools/release.py first: it holds that jabr.exe)
      python tools/vscode.py --test     then install it in VS Code, in a temporary profile, and test it
+     python tools/vscode.py --test jabrc/target/release/jabr.exe      the same, with this jabr
 
 A .vsix is a zip with two extra files, so this needs nothing but Python.
 """
@@ -92,7 +93,7 @@ def make():
     return out, p
 
 
-def test(vsix, p):
+def test(vsix, p, jabr=None):
     code = shutil.which("code")
     if not code:
         sys.exit("VS Code's `code` command isn't on the PATH")
@@ -114,7 +115,8 @@ def test(vsix, p):
         os.makedirs(os.path.dirname(settings), exist_ok=True)
         with open(settings, "w") as f:
             json.dump({"telemetry.telemetryLevel": "off", "update.mode": "none", "extensions.autoUpdate": False, "extensions.autoCheckUpdates": False,
-                       "workbench.enableExperiments": False, "workbench.startupEditor": "none", "chat.disableAIFeatures": True}, f)
+                       "workbench.enableExperiments": False, "workbench.startupEditor": "none", "chat.disableAIFeatures": True}
+                      | ({"jabr.path": os.path.abspath(jabr)} if jabr else {}), f)
         tests = os.path.join(SRC, "test")
         r = subprocess.run([app, project, *common, f"--extensionDevelopmentPath={tests}", f"--extensionTestsPath={os.path.join(tests, 'suite.js')}",
                             "--disable-workspace-trust", "--skip-welcome", "--skip-release-notes", "--disable-gpu"],
@@ -129,4 +131,4 @@ def test(vsix, p):
 if __name__ == "__main__":
     made = make()
     if "--test" in sys.argv:
-        sys.exit(test(*made))
+        sys.exit(test(*made, *sys.argv[sys.argv.index("--test") + 1:]))

@@ -105,6 +105,55 @@ class Lsp(unittest.TestCase):
         r = c.request("textDocument/definition", at(7, 23))  # `area` -> the other module
         self.assertTrue(r["result"]["uri"].endswith("mods/geometry.jabr"), r)
 
+        # names after a dot, in patterns, imports and named arguments
+        doc2 = ("use mods.geometry\n"
+                "use mods.geometry (Shape, Circle)\n"
+                "type User = {name: str, age: int}\n\n"
+                "fn older(u: User, by: int) -> int = u.age + by\n\n"
+                "let name = [1]\n"
+                "let ada = User(\"Ada\", age: 36)\n"
+                "print(\"é {ada.name}\", ada.older(by: 2), ada.name.upper(), geometry.area(Circle(geometry.Point(0, 0), 1.0)))\n")
+        lines = doc2.split("\n")
+        c.send("textDocument/didChange", {"textDocument": {"uri": uri2, "version": 2}, "contentChanges": [{"text": doc2}]}, request=False)
+        self.assertEqual(c.notification("textDocument/publishDiagnostics")["diagnostics"], [])
+        def spot(line, before):
+            return at(line, lines[line].index(before) + len(before))
+        def definition(line, before):
+            r = c.request("textDocument/definition", spot(line, before))["result"]
+            return r and (r["uri"].rsplit("/", 1)[1], r["range"]["start"]["line"], r["range"]["start"]["character"])
+        def hover(line, before):
+            return c.request("textDocument/hover", spot(line, before))["result"]["contents"]["value"].split("\n")[1]
+        with open(os.path.join(ROOT, "tests", "native", "mods", "geometry.jabr"), encoding="utf-8") as fh:
+            geometry = fh.read().split("\n")
+        area = next(i for i, l in enumerate(geometry) if "fn area" in l)
+        here = "scratch_lsp2.jabr"
+        self.assertEqual(definition(8, "{ada."), (here, 2, 13))             # a field, inside a string
+        self.assertEqual(definition(4, "= u."), (here, 2, 24))
+        self.assertEqual(definition(8, ", ada."), (here, 4, 3))             # a function called with a dot
+        self.assertEqual(definition(8, "older("), (here, 4, 18))            # a named argument
+        self.assertEqual(definition(7, '"Ada", '), (here, 2, 24))
+        self.assertEqual(definition(8, " geometry."), ("geometry.jabr", area, geometry[area].index("area")))
+        self.assertIsNone(definition(8, "ada.name."))                       # a builtin
+        self.assertEqual(hover(8, "{ada."), "name: str")
+        self.assertIn("(User, int) -> int", hover(8, ", ada."))
+        self.assertIn("(Shape) -> float", hover(8, " geometry."))
+
+        # after `|`; and a file's address keeps its capital letters
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "Shapes.jabr"), "w") as fh:
+                fh.write("pub fn area(r: int) -> int = r * r\n")
+            uri3 = "file:///" + os.path.join(d, "main.jabr").replace("\\", "/")
+            text = "use Shapes\n\nprint(1 | Shapes.area)\n"
+            c.send("textDocument/didOpen", {"textDocument": {"uri": uri3, "languageId": "jabr", "version": 1, "text": text}}, request=False)
+            self.assertEqual(c.notification("textDocument/publishDiagnostics")["diagnostics"], [])
+            for ch in (17, 21):
+                there = {"textDocument": {"uri": uri3}, "position": {"line": 2, "character": ch}}
+                r = c.request("textDocument/definition", there)["result"]
+                self.assertEqual((r["uri"].rsplit("/", 1)[1], r["range"]["start"]["character"]), ("Shapes.jabr", 7))
+                r = c.request("textDocument/hover", there)["result"]
+                self.assertIn("area: (int) -> int", r["contents"]["value"])
+                self.assertEqual(r["range"]["start"]["character"], 17)
+
         def labels(text, line, ch):
             c.send("textDocument/didChange", {"textDocument": {"uri": uri2, "version": 2}, "contentChanges": [{"text": text}]}, request=False)
             c.notification("textDocument/publishDiagnostics")
@@ -114,6 +163,8 @@ class Lsp(unittest.TestCase):
         self.assertIn("name", labels(base + "print(ada.)\n", 7, 10))   # fields after `.`
         self.assertIn("upper", labels(base + "print(ada.name.)\n", 7, 15))
         self.assertIn("map", labels(base + "print(xs | )\n", 7, 11))   # pipeline steps after `|`
+        # a field with the same name as a variable doesn't change what fits the variable
+        self.assertIn("map", labels(doc2 + "print(name.)\n", 9, 11))
         plain = labels(base + "print()\n", 7, 6)
         for name in ("greet", "ada", "xs", "area", "User", "len", "match"):
             self.assertIn(name, plain)
