@@ -1,0 +1,467 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- Made by `jabr build --form`. Don't edit it: change the Jabr file and build again. -->
+<title>%TITLE%</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --page: #eef1ef; --sheet: #ffffff; --ink: #18211d; --soft: #56635c; --line: #c9d2cd;
+  --accent: #0b6b4f; --accent-ink: #ffffff; --tint: #e3f0ea; --bad: #a3261b; --bad-tint: #fbe9e6;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page: #111614; --sheet: #1a211e; --ink: #e8eeea; --soft: #a1afa8; --line: #3a4741;
+    --accent: #6fcfac; --accent-ink: #0c1a14; --tint: #1f322a; --bad: #ff9c8f; --bad-tint: #3a211d;
+  }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--page); color: var(--ink); font: 1rem/1.5 system-ui, "Segoe UI", sans-serif; }
+main { max-width: 60rem; margin: 0 auto; padding: 2rem 1.25rem 3rem; }
+h1 { font-size: 1.05rem; font-weight: 600; margin: 0 0 1rem; color: var(--soft); }
+h2 { font-size: 1.75rem; line-height: 1.2; margin: 0 0 .4rem; text-wrap: balance; }
+h3 { font-size: 1rem; margin: 0 0 .5rem; }
+nav { display: flex; flex-wrap: wrap; gap: .4rem; margin-bottom: 1.25rem; }
+nav button[aria-current] { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.doc { margin: 0 0 1.5rem; color: var(--soft); max-width: 42rem; white-space: pre-line; }
+h2 + .sheet { margin-top: 1.1rem; }
+.sheet { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1.25rem; align-items: start; }
+@media (max-width: 44rem) { .sheet { grid-template-columns: minmax(0, 1fr); } }
+form, .result { background: var(--sheet); border: 1px solid var(--line); border-radius: 8px; padding: 1.25rem; }
+.result { position: sticky; top: 1rem; }
+.field { margin-bottom: 1.1rem; }
+.field > label { display: block; font-weight: 600; margin-bottom: .25rem; }
+.check { display: flex; gap: .6rem; align-items: center; }
+.check > label { margin: 0; }
+input[type="text"], select { width: 100%; font: inherit; color: inherit; background: var(--page); border: 1px solid var(--soft); border-radius: 5px; padding: .5rem .65rem; min-height: 2.6rem; }
+input[type="checkbox"] { width: 1.25rem; height: 1.25rem; accent-color: var(--accent); margin: 0; }
+input::placeholder { color: var(--soft); opacity: 1; }
+input[aria-invalid="true"], select[aria-invalid="true"] { border-color: var(--bad); outline: 1px solid var(--bad); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.hint { color: var(--soft); font-size: .875rem; margin: .25rem 0 0; }
+.wrong { color: var(--bad); font-size: .9rem; font-weight: 600; margin: .25rem 0 0; }
+fieldset { border: 1px solid var(--line); border-radius: 6px; margin: 0 0 1.1rem; padding: .9rem .9rem 0; min-width: 0; }
+legend { font-weight: 600; padding: 0 .35rem; }
+fieldset > button { margin-bottom: .9rem; }
+button { font: inherit; font-size: .9rem; color: inherit; background: var(--sheet); border: 1px solid var(--soft); border-radius: 5px; padding: .4rem .8rem; min-height: 2.25rem; cursor: pointer; }
+button:hover { border-color: var(--accent); }
+.item { margin-bottom: 1.1rem; }
+.item > button { margin-top: -.35rem; }
+.list { border: 0; padding: 0; }
+.list > legend { padding: 0 0 .5rem; }
+.list > button { margin-bottom: 0; }
+.answer { font-size: 2rem; line-height: 1.25; font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.answer .nested { font-size: 1rem; font-weight: 400; }
+.answer.text { font-size: 1.25rem; white-space: pre-wrap; }
+.waiting { color: var(--soft); margin: 0; }
+.stopped { background: var(--bad-tint); color: var(--bad); border-radius: 5px; padding: .7rem .85rem; margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+.printed { white-space: pre-wrap; overflow-wrap: anywhere; font: .9rem/1.45 ui-monospace, Consolas, monospace; margin: 0 0 .75rem; }
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; font-size: 1rem; font-weight: 400; width: 100%; }
+th, td { text-align: left; vertical-align: top; padding: .35rem .75rem .35rem 0; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+tr:last-child > * { border-bottom: 0; }
+th { font-weight: 600; }
+ol, ul { margin: 0; padding-left: 1.4rem; }
+.rules { border-top: 1px solid var(--line); margin-top: 1.25rem; padding-top: 1rem; font-size: .925rem; }
+.rules li { margin-bottom: .3rem; }
+code { font: .9em ui-monospace, Consolas, monospace; background: var(--tint); border-radius: 3px; padding: .1em .3em; overflow-wrap: anywhere; }
+</style>
+</head>
+<body>
+<main id="app"><noscript>This calculator needs JavaScript.</noscript></main>
+<script type="module">
+const code = "%CODE%";
+const about = %ABOUT%;
+
+// ---------- the page ----------
+
+const el = (tag, props = {}, ...kids) => {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+    else if (k.includes("-") || ["for", "role"].includes(k)) e.setAttribute(k, v);
+    else e[k] = v;
+  }
+  e.append(...kids.filter((x) => x !== null && x !== undefined));
+  return e;
+};
+let ids = 0;
+const inSentence = (label) => label.charAt(0).toLowerCase() + label.slice(1);
+
+/**
+ * What reading the form found: labels of boxes to fill in, whether something can't be read, and
+ * the boxes that were read, to show a broken rule at the right one.
+ */
+class Reading {
+  blank = [];
+  bad = false;
+  boxes = [];
+}
+
+/**
+ * A control for a value of the type t: {node, read(reading), mark(text)}. read gives the value,
+ * or notes in the reading why it can't. `what` has the label, and for a parameter its default;
+ * `name` is the field's or parameter's name; `redraw` runs after rows are added or removed.
+ */
+function control(t, what, name, redraw) {
+  const worked = what.default && what.default.value === null && what.default.text !== "none";
+  if (t.k === "opt" && !worked) return optional(t.of, what, name, redraw, null, "Leave empty for none");
+  if (worked) {
+    const text = `Leave empty for the usual value: ${what.default.text}`;
+    return optional(t.k === "opt" ? t.of : t, { ...what, default: null }, name, redraw, undefined, text);
+  }
+  return required(t, what, name, redraw);
+}
+
+const casesOf = (t) => (t.k === "named" ? about.types[t.i].cases : undefined);
+const isEnum = (t) => casesOf(t)?.every((c) => c.fields.length === 0) ?? false;
+
+/** A control that can be left empty, which reads as `empty`. */
+function optional(t, what, name, redraw, empty, hint) {
+  if (["int", "float", "str"].includes(t.k)) return box(t, what, name, { empty, hint });
+  if (t.k === "bool") return pick(["Yes", "No"], [true, false], t, what, name, { empty, hint });
+  if (isEnum(t)) return choice(t, what, name, { empty, hint });
+  // anything larger: a check box first
+  const inner = required(t, what, name, redraw);
+  inner.node.hidden = true;
+  const id = `f${++ids}`;
+  const tick = el("input", { type: "checkbox", id, onchange: () => (inner.node.hidden = !tick.checked) });
+  const node = el("div", {}, el("div", { className: "field check" }, tick, el("label", { for: id }, `Fill in ${inSentence(what.label)}`)), inner.node);
+  return { node, read: (r) => (tick.checked ? inner.read(r) : empty), mark: inner.mark };
+}
+
+function required(t, what, name, redraw) {
+  switch (t.k) {
+    case "int":
+    case "float":
+    case "str":
+      return box(t, what, name, {});
+    case "bool": {
+      const id = `f${++ids}`;
+      const tick = el("input", { type: "checkbox", id, checked: what.default?.value === true });
+      const c = field(t, what, name, tick, id, null, true);
+      return { ...c, read: (r) => c.note(r, tick.checked) };
+    }
+    case "list":
+      return rows(t, what, name, redraw, (own, again) => control(t.of, own, name, again), (xs) => xs);
+    case "map": {
+      const pair = (own, again) =>
+        group(own.label, [
+          ["key", control(t.key, { label: "Name" }, "key", again)],
+          ["value", control(t.val, { label: "Value" }, "value", again)],
+        ], (x) => [x.key, x.value]);
+      return rows(t, what, name, redraw, pair, (xs, r, wrong) => {
+        const m = new Map(xs);
+        if (m.size < xs.length) wrong(r, "Two of the names are the same");
+        return m;
+      });
+    }
+    case "tuple":
+      return group(what.label, t.of.map((x, i) => [i, control(x, { label: `Part ${i + 1}` }, String(i), redraw)]), (x) => t.of.map((_, i) => x[i]));
+    case "res": {
+      const of = [["value", "Worked", t.ok], ["error", "Failed", t.err]];
+      return cases(what, name, of.map(([f, label, ft]) => ({ label, make: () => control(ft, { label: f === "value" ? "Value" : "Error" }, f, redraw), of: (x) => ({ ok: f === "value", [f]: x }) })));
+    }
+    case "named": {
+      if (isEnum(t)) return choice(t, what, name, {});
+      const type = about.types[t.i];
+      const parts = (fields) => fields.map((f) => [f.name, control(f.type, f, f.name, redraw)]);
+      if (type.fields) return group(what.label, parts(type.fields), (x) => x);
+      return cases(what, name, type.cases.map((c) => ({
+        label: c.label,
+        make: () => (c.fields.length ? group(c.label, parts(c.fields), (x) => x) : null),
+        of: (x) => ({ type: c.name, ...x }),
+      })));
+    }
+    default: // none
+      return { node: el("div"), read: () => null, mark() {} };
+  }
+}
+
+/** A labelled control with its rule, and a place for what's wrong with it. */
+function field(t, what, name, input, id, hint, inline) {
+  const said = (t.rules ?? []).map((r) => r.plain).filter(Boolean).map((s) => s.charAt(0).toUpperCase() + s.slice(1));
+  const hints = [...said, hint].filter(Boolean).join(". ");
+  const wrong = el("p", { className: "wrong", id: `${id}w`, hidden: true });
+  input.setAttribute("aria-describedby", `${id}h ${id}w`);
+  const label = el("label", { for: id }, what.label);
+  const help = hints ? el("p", { className: "hint", id: `${id}h` }, hints) : null;
+  const node = el("div", { className: "field" }, ...(inline ? [el("div", { className: "field check" }, input, label)] : [label, input]),
+    help, wrong);
+  const mark = (text) => {
+    wrong.hidden = !text;
+    wrong.textContent = text ?? "";
+    if (help) help.hidden = Boolean(text);
+    input.setAttribute("aria-invalid", String(Boolean(text)));
+  };
+  const note = (r, value) => {
+    mark(null);
+    r.boxes.push({ name, value, rules: t.rules ?? [], mark, label: what.label });
+    return value;
+  };
+  return { node, mark, note };
+}
+
+/** A box to type in. `empty` (if it's there) is what an empty one means. */
+function box(t, what, name, how) {
+  const id = `f${++ids}`;
+  const def = what.default?.value;
+  const has = def !== undefined && def !== null;
+  const input = el("input", { type: "text", id, autocomplete: "off", value: has ? String(def) : "" });
+  if (t.k !== "str") input.setAttribute("inputmode", "decimal");
+  const c = field(t, what, name, input, id, how.hint ?? (has && t.k !== "str" ? `If empty: ${def}` : null));
+  const read = (r) => {
+    c.mark(null);
+    const text = t.k === "str" ? input.value : input.value.trim().replace("\u2212", "-");
+    if (text === "" && "empty" in how) return how.empty;
+    if (t.k === "str") return c.note(r, text);
+    if (text === "" && has) return undefined; // (the function's own default)
+    if (text === "" || text === "-") {
+      r.blank.push(what.label);
+      return undefined;
+    }
+    const ok = t.k === "int" ? /^[+-]?\d+$/ : /^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i;
+    if (!ok.test(text)) {
+      r.bad = true;
+      const comma = text.includes(",") ? ", without commas" : "";
+      c.mark(t.k === "int" ? `Type a whole number${comma}, like 1500` : `Type a number${comma}, like 12.5`);
+      return undefined;
+    }
+    const n = Number(text);
+    return c.note(r, t.k === "int" && !Number.isSafeInteger(n) ? BigInt(text) : n);
+  };
+  return { ...c, read };
+}
+
+/** A list to choose from. */
+function pick(labels, values, t, what, name, how) {
+  const id = `f${++ids}`;
+  const first = "empty" in how ? "(none)" : "Choose\u2026";
+  const input = el("select", { id }, el("option", { value: "" }, first), ...labels.map((l, i) => el("option", { value: String(i) }, l)));
+  input.value = "";
+  const c = field(t, what, name, input, id, how.hint);
+  const read = (r) => {
+    c.mark(null);
+    if (input.value !== "") return c.note(r, values[Number(input.value)]);
+    if ("empty" in how) return how.empty;
+    r.blank.push(what.label);
+    return undefined;
+  };
+  return { ...c, read };
+}
+const choice = (t, what, name, how) => pick(casesOf(t).map((c) => c.label), casesOf(t).map((c) => c.name), t, what, name, how);
+
+/** Several controls in a frame; `parts` are [name, control]. */
+function group(label, parts, make) {
+  const node = el("fieldset", {}, el("legend", {}, label), ...parts.map(([, c]) => c.node));
+  return { node, mark() {}, read: (r) => make(Object.fromEntries(parts.map(([n, c]) => [n, c.read(r)]))) };
+}
+
+/** A choice between cases that have their own controls. */
+function cases(what, name, list) {
+  const place = el("div");
+  let at = 0, inner;
+  const show = () => {
+    inner = list[at].make();
+    place.replaceChildren(...(inner ? [inner.node] : []));
+  };
+  const id = `f${++ids}`;
+  const input = el("select", { id, onchange: () => ((at = Number(input.value)), show()) }, ...list.map((c, i) => el("option", { value: String(i) }, c.label)));
+  input.value = "0";
+  show();
+  const node = el("div", {}, el("div", { className: "field" }, el("label", { for: id }, what.label), input), place);
+  return { node, mark() {}, read: (r) => list[at].of(inner?.read(r)) };
+}
+
+/** Any number of rows. */
+function rows(t, what, name, redraw, make, finish) {
+  const list = [];
+  const place = el("div");
+  const wrong = el("p", { className: "wrong", hidden: true, role: "alert" });
+  const draw = () => {
+    list.forEach((c, i) => {
+      c.own.label = `Item ${i + 1}`;
+      const label = c.node.querySelector("legend, label");
+      if (label) label.textContent = c.own.label;
+    });
+    place.replaceChildren(...list.map((c) => c.row));
+  };
+  const add = () => {
+    const own = { label: `Item ${list.length + 1}` };
+    const c = { ...make(own, redraw), own };
+    const remove = () => {
+      list.splice(list.indexOf(c), 1);
+      draw();
+      more.focus();
+      redraw();
+    };
+    c.row = el("div", { className: "item" }, c.node, el("button", { type: "button", onclick: remove }, "Remove"));
+    list.push(c);
+    draw();
+  };
+  const more = el("button", { type: "button", onclick: () => (add(), redraw()) }, "Add an item");
+  if (!what.default) add();
+  const mark = (text) => {
+    wrong.hidden = !text;
+    wrong.textContent = text ?? "";
+  };
+  const said = (t.rules ?? []).map((r) => r.plain).filter(Boolean).join(". ");
+  const node = el("fieldset", { className: "list" }, el("legend", {}, what.label), said ? el("p", { className: "hint" }, said) : null, place, wrong, more);
+  const read = (r) => {
+    mark(null);
+    r.boxes.push({ name, rules: t.rules ?? [], mark, label: what.label });
+    return finish(list.map((c) => c.read(r)), r, (reading, text) => ((reading.bad = true), mark(text)));
+  };
+  return { node, read, mark };
+}
+
+// ---------- results ----------
+
+/** A result, as part of the page. */
+function show(v, t) {
+  if (v === null || v === undefined) return el("span", {}, "None");
+  switch (t.k) {
+    case "opt":
+      return show(v, t.of);
+    case "bool":
+      return el("span", {}, v ? "Yes" : "No");
+    case "float":
+      // (0.1 + 0.2 as 0.3)
+      return el("span", {}, Number.isFinite(v) ? String(Number(v.toPrecision(15))) : Number.isNaN(v) ? "Not a number" : v > 0 ? "Infinity" : "-Infinity");
+    case "list": {
+      if (!v.length) return el("span", {}, "Nothing in the list");
+      const fields = t.of.k === "named" ? about.types[t.of.i].fields : undefined;
+      if (!fields) return el("ul", { className: "nested" }, ...v.map((x) => el("li", {}, show(x, t.of))));
+      const head = el("tr", {}, ...fields.map((f) => el("th", { scope: "col" }, f.label)));
+      return table(head, ...v.map((x) => el("tr", {}, ...fields.map((f) => el("td", {}, show(x[f.name], f.type))))));
+    }
+    case "tuple":
+      return el("ol", { className: "nested" }, ...v.map((x, i) => el("li", {}, show(x, t.of[i]))));
+    case "map":
+      if (!v.size) return el("span", {}, "Nothing in the list");
+      return table(...[...v].map(([k, x]) => el("tr", {}, el("th", { scope: "row" }, show(k, t.key)), el("td", {}, show(x, t.val)))));
+    case "res":
+      return show(v.ok ? v.value : v.error, v.ok ? t.ok : t.err);
+    case "named": {
+      const type = about.types[t.i];
+      const c = type.cases?.find((x) => x.name === (v.type ?? v));
+      const fields = type.fields ?? c.fields;
+      const all = fields.length ? table(...fields.map((f) => el("tr", {}, el("th", { scope: "row" }, f.label), el("td", {}, show(v[f.name], f.type))))) : null;
+      return c ? el("div", {}, c.label, all) : all;
+    }
+    default:
+      return el("span", {}, String(v));
+  }
+}
+const table = (...trs) => el("div", { className: "scroll nested" }, el("table", {}, ...trs));
+
+const capital = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+
+/** Say what's wrong: at the box it's about if that's known. Gives the text for the result. */
+function explain(e, fn, reading) {
+  const at = (b, text) => {
+    b.mark(text);
+    return `Change ${inSentence(b.label)} to see the result`;
+  };
+  if (e.code === "E0301") {
+    const rule = fn.requires.find((r) => e.message === `requires failed for fn ${fn.name}: ${r.text}`);
+    if (rule) {
+      const text = rule.plain ?? `This isn't allowed: the rule is ${rule.text}`;
+      const b = rule.on.map((n) => reading.top.get(n)).find(Boolean);
+      return b ? at(b, text) : text;
+    }
+  }
+  const type = e.code === "E0303" && /^(argument|field) '(.*?)' of .*?: (.*) is not a valid (\w+) \(needs `(.*)`\)$/s.exec(e.message);
+  if (type) {
+    const [, kind, name, value, alias, text] = type;
+    const fits = (b) => b.name === name && b.rules.some((r) => r.name === alias && r.text === text);
+    const same = (b) => (typeof b.value === "string" ? JSON.stringify(b.value) : String(b.value)) === value || Number(b.value) === Number(value);
+    const boxes = reading.boxes.filter(fits);
+    const b = boxes.find(same) ?? (boxes.length === 1 ? boxes[0] : undefined);
+    const rule = boxes[0]?.rules.find((r) => r.name === alias && r.text === text);
+    const words = rule?.plain ? capital(rule.plain) : `This isn't allowed: the rule is ${text}`;
+    if (b) return at(b, words);
+    if (rule) return `${capital(name.replaceAll("_", " "))}: ${value} isn't allowed. ${words}`;
+  }
+  if (e.code === "E0302") return `The calculation broke its own rule, so its result isn't shown: ${e.message}`;
+  if (e.code) return `This can't be calculated: ${e.message}`;
+  throw e;
+}
+
+// ---------- a function's form ----------
+
+const bytes = Uint8Array.from(atob(code), (c) => c.charCodeAt(0));
+let printed = "";
+const load = () => loadLibrary(bytes, { out: (text) => (printed += text) });
+let library;
+
+function sheet(fn) {
+  const answer = el("div", { "aria-live": "polite" });
+  const calculate = () => {
+    const reading = new Reading();
+    reading.top = new Map();
+    const args = controls.map((c, i) => {
+      const from = reading.boxes.length;
+      const x = c.read(reading);
+      const name = fn.params[i].name;
+      const own = reading.boxes.slice(from).find((b) => b.name === name);
+      if (own) reading.top.set(name, own);
+      return x;
+    });
+    if (reading.blank.length || reading.bad) {
+      const names = [...new Set(reading.blank)].map(inSentence);
+      const text = reading.bad ? "Correct the marked box to see the result" : `Fill in ${names.join(names.length === 2 ? " and " : ", ")} to see the result`;
+      answer.replaceChildren(el("p", { className: "waiting" }, text));
+      return;
+    }
+    printed = "";
+    const out = [];
+    try {
+      if (about.fresh || !library) library = load();
+      const v = library[fn.name](...args);
+      const failed = fn.ret.k === "res" && !v.ok;
+      if (failed) out.push(el("div", { className: "stopped" }, show(v, fn.ret)));
+      else if (fn.ret.k !== "none") out.push(el("div", { className: typeof v === "string" && fn.ret.k === "str" ? "answer text" : "answer" }, show(v, fn.ret)));
+      else if (!printed) out.push(el("p", { className: "waiting" }, "Done"));
+    } catch (e) {
+      out.push(el("p", { className: "stopped" }, explain(e, fn, reading)));
+    }
+    if (printed) out.unshift(el("pre", { className: "printed" }, printed.replace(/\n$/, "")));
+    answer.replaceChildren(...out);
+  };
+  const controls = fn.params.map((p) => control(p.type, p, p.name, calculate));
+  const rule = (r) => el("li", {}, r.plain ?? el("code", {}, r.text));
+  const rules = [...fn.requires, ...fn.ensures];
+  const form = el("form", { onsubmit: (e) => e.preventDefault(), oninput: calculate, onchange: calculate },
+    ...(controls.length ? controls.map((c) => c.node) : [el("p", { className: "waiting" }, "Nothing to fill in")]));
+  const result = el("section", { className: "result", "aria-label": "Result" }, el("h3", {}, "Result"), answer,
+    rules.length ? el("div", { className: "rules" }, el("h3", {}, "Checked every time"), el("ul", {}, ...rules.map(rule))) : null);
+  calculate();
+  return el("section", {}, el("h2", {}, fn.label), fn.doc ? el("p", { className: "doc" }, fn.doc) : null, el("div", { className: "sheet" }, form, result));
+}
+
+function start() {
+  const place = el("div");
+  const made = new Map(); // (what's typed stays when another function is shown)
+  const open = (fn) => {
+    if (!made.has(fn)) made.set(fn, sheet(fn));
+    place.replaceChildren(made.get(fn));
+    about.fns.forEach((f, i) => (f === fn ? tabs[i].setAttribute("aria-current", "true") : tabs[i].removeAttribute("aria-current")));
+  };
+  const tabs = about.fns.map((fn) => el("button", { type: "button", onclick: () => open(fn) }, fn.label));
+  const app = document.getElementById("app");
+  app.replaceChildren(el("h1", {}, about.title), ...(tabs.length > 1 ? [el("nav", { "aria-label": "Calculations" }, ...tabs)] : []), place);
+  open(about.fns[0]);
+}
+
+// ---------- what the compiled functions need (jabrc/wasm/host.mjs) ----------
+
+%HOST%
+
+start();
+</script>
+</body>
+</html>

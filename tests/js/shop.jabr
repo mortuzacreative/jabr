@@ -1,0 +1,27 @@
+type Percent = int where it >= 0 and it <= 100
+type Cents = int where it >= 0
+type Plan = Basic | Plus | FamilyPlan
+type Item = {name: str, price: Cents, quantity: int}
+type Line = {name: str, total: int}
+type Bill = {lines: [Line], total: int, paid: bool}
+
+# The commission on a sale, in whole cents.
+pub fn commission(sales: int, rate: Percent = 5) -> int
+  requires sales >= 0
+  ensures result >= 0 and result <= sales
+  div(sales * rate, 100)
+
+# What a customer pays for an order, with a discount on everything.
+pub fn bill(items: [Item], discount: Percent = 0, paid: bool = false) -> Bill
+  requires len(items) > 0
+  let lines = items | map (i -> Line(i.name, i.price * i.quantity))
+  let sum = lines | map .total | sum
+  Bill(lines, sum - div(sum * discount, 100), paid)
+
+pub fn monthly_price(plan: Plan, people: int = 1, coupon: str? = none) -> int ! str
+  requires people >= 1 and people <= 10
+  if coupon == "OLD" then return Err("This coupon has ended")
+  match plan
+    Basic -> Ok(500 * people)
+    Plus -> Ok(900 * people)
+    FamilyPlan -> Ok(2000)

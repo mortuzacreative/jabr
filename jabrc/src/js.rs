@@ -15,7 +15,7 @@ use crate::lower::fmt_type;
 use crate::program::{Program, TiKind, TypeInfo};
 use crate::wasm;
 
-const HOST: &str = include_str!("../wasm/host.mjs");
+pub const HOST: &str = include_str!("../wasm/host.mjs");
 
 /// Words that can't name a variable in JavaScript, but can name a Jabr function or parameter.
 const RESERVED: [&str; 44] = [
@@ -65,8 +65,9 @@ fn cant_cross(p: &Program, mid: usize, t: &TypeExpr, seen: &mut Vec<Rc<TypeInfo>
     }
 }
 
-/// Make the package for module `mid`; `name` is its npm name.
-pub fn package(p: &Program, mid: usize, name: &str) -> Result<Package, Vec<JabrError>> {
+/// The `pub` functions JavaScript can call (at least one), and the names of the others with why not.
+#[allow(clippy::type_complexity)]
+pub fn callable(p: &Program, mid: usize) -> Result<(Vec<Rc<FnDef>>, Vec<(String, String)>), Vec<JabrError>> {
     let (mut fns, mut left_out) = (vec![], vec![]);
     for item in &p.modules[mid].items {
         let Item::Fn(d) = item else { continue };
@@ -85,11 +86,22 @@ pub fn package(p: &Program, mid: usize, name: &str) -> Result<Package, Vec<JabrE
         e.file = Some(p.modules[mid].file.clone());
         return Err(vec![e]);
     }
-    let bytes = wasm::compile_library(p, mid, &fns)?;
+    Ok((fns, left_out))
+}
+
+/// These functions compiled to WebAssembly, in base64.
+pub fn code(p: &Program, mid: usize, fns: &[Rc<FnDef>]) -> Result<String, Vec<JabrError>> {
+    wasm::compile_library(p, mid, fns).map(|bytes| base64(&bytes))
+}
+
+/// Make the package for module `mid`; `name` is its npm name.
+pub fn package(p: &Program, mid: usize, name: &str) -> Result<Package, Vec<JabrError>> {
+    let (fns, left_out) = callable(p, mid)?;
+    let code = code(p, mid, &fns)?;
 
     let mut index = String::from("// Made by `jabr build --js`. Don't edit it: change the Jabr file and build again.\n");
     index += "import { JabrError, loadLibrary } from \"./host.mjs\";\n\n";
-    index += &format!("const $code = \"{}\";\n", base64(&bytes));
+    index += &format!("const $code = \"{}\";\n", code);
     index += "const $fns = loadLibrary(Uint8Array.from(atob($code), (c) => c.charCodeAt(0)));\n\n";
     index += "export { JabrError };\n";
     for d in &fns {
@@ -294,7 +306,7 @@ impl Types<'_> {
 }
 
 /// The `#` comment right above a line.
-fn comment_above(p: &Program, mid: usize, line: usize) -> Vec<String> {
+pub fn comment_above(p: &Program, mid: usize, line: usize) -> Vec<String> {
     let Some(src) = p.sources.get(&p.modules[mid].file) else { return vec![] };
     let lines: Vec<&str> = src.lines().collect();
     let above = lines[..(line - 1).min(lines.len())].iter().rev().map_while(|l| l.trim().strip_prefix('#'));
