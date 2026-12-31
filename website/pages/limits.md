@@ -28,7 +28,6 @@ The interpreter, native code and WebAssembly give the same output and errors, an
 | Nested calls before a stack overflow error | 3,000 | 100,000 |
 | An `int` in a list of floats prints as | `2` | `2.0` |
 | Parameters of type `any` | work | not supported |
-| `random()` | works | not supported |
 | `len` of a tuple | works | not supported |
 | Changing part of an item in place (`p.tags[0] = x`) | works | not supported |
 | A built-in function passed as a value to your own function | works | not supported; use a lambda such as `(a, b) -> max(a, b)` |

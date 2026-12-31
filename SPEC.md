@@ -72,6 +72,9 @@ Types are **inferred** inside functions; function signatures are **always writte
 - `+ - * %` on numbers; `+` also joins two strings or two lists.
 - `/` always gives a `float`. Use `div(a, b)` for whole-number division.
 - An `int` is accepted where a `float` is expected; nothing else converts implicitly.
+- An `if` without `else` gives none when the condition is false, so its type is `T?`.
+- A function without `->` returns none, as with `-> none`. Giving any other value is an error (E0401).
+- `pow` of two ints is an int, so a negative exponent is an error (E0420); with a float it gives a float.
 - `==` between different types (say `1 == "1"`) is an error, not `false`.
 - `if`, `while`, `and`, `or`, `not` need real `bool` values; there is no "truthiness".
 - `xs[i]` indexes lists and strings from 0; a negative index counts from the end (`xs[-1]` is the last item, `xs[-len(xs)]` the first). Anything outside `-len <= i < len` is an error (E0708); `get(xs, i)` gives none instead.

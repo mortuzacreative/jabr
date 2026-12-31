@@ -1272,6 +1272,19 @@ pub extern "C" fn jabr_now() -> f64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
 }
 
+/// A random float from 0 up to 1 (SplitMix64, started from the system's randomness).
+#[no_mangle]
+pub extern "C" fn jabr_random() -> f64 {
+    use std::hash::{BuildHasher, Hasher};
+    thread_local!(static STATE: std::cell::Cell<u64> =
+        std::cell::Cell::new(std::collections::hash_map::RandomState::new().build_hasher().finish()));
+    let s = STATE.get().wrapping_add(0x9e37_79b9_7f4a_7c15);
+    STATE.set(s);
+    let z = (s ^ (s >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    let z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    ((z ^ (z >> 31)) >> 11) as f64 / (1u64 << 53) as f64
+}
+
 /// round(x, digits) as Python does it: the exact value of x to that many decimal places (or, for
 /// negative digits, to tens, hundreds...), an exact half going to the even digit.
 #[no_mangle]
@@ -1376,6 +1389,7 @@ pub fn functions() -> Vec<(&'static str, *const u8, Vec<A>, Option<A>)> {
         f!(jabr_fail_val, [I, I, I], None),
         f!(jabr_fail_index, [I, I, I], None),
         f!(jabr_now, [], Some(F)),
+        f!(jabr_random, [], Some(F)),
         f!(jabr_fmod, [F, F], Some(F)),
         ("jabr_set_globals", crate::gc::jabr_set_globals as *const u8, vec![I, I], None),
         f!(jabr_round_to, [F, I], Some(F)),

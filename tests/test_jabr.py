@@ -192,6 +192,19 @@ class Errors(unittest.TestCase):
         self.assertEqual(e.extra["values"], {"n": "5", "have": "3"})
         self.assertEqual(e.line, 5)
 
+    def test_missing_result_type(self):
+        e = self.check("""
+        fn f() = 3
+        print(f())
+        """, "E0401", "`-> int`")
+        self.assertEqual(e.line, 2)
+
+    def test_if_without_else_is_optional(self):
+        self.check("""
+        let x = if 1 > 0 then 1
+        print(x + 1)
+        """, "E0403", "unwrap_or")
+
     def test_ensures(self):
         self.check("""
         fn inc(x: int) -> int

@@ -1167,6 +1167,12 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
         self.coerce(v, &vt, t, e)
     }
 
+    /// Run e for what it does; nothing uses its value.
+    fn gen_stmt(&mut self, e: &Expr) -> R<(Option<Value>, NT)> {
+        let unused = matches!(e.k, E::If(..) | E::Match(..) | E::Block(_));
+        self.gen(e, unused.then_some(&NT::None))
+    }
+
     fn gen_val(&mut self, e: &Expr, t: &NT) -> R<Value> {
         if *t == NT::Never {
             // a key looked up in a map that's always empty, say: its own bits will do
@@ -1348,7 +1354,7 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                 _ => return self.unsupported(e.line, e.col, "indexing this value"),
             },
             E::If(_, t, el) => match el {
-                None => NT::None,
+                None => join(&self.ty_of(t, extra)?, &NT::None),
                 Some(el) => {
                     let a = self.ty_of(t, extra)?;
                     let b = self.ty_of(el, extra)?;
@@ -1358,7 +1364,7 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
             E::Block(stmts) => {
                 extra.push(HashMap::new());
                 let mut t = NT::None;
-                for s in stmts {
+                for (i, s) in stmts.iter().enumerate() {
                     t = match &s.k {
                         E::Let(pat, _, ann, value) => {
                             let vt = match ann {
@@ -1371,6 +1377,7 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                             NT::None
                         }
                         E::Assign(..) | E::For(..) | E::While(..) => NT::None,
+                        _ if i + 1 < stmts.len() => NT::None,
                         _ => self.ty_of(s, extra)?,
                     };
                 }
@@ -1648,7 +1655,7 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
             ("min", 1) | ("max", 1) | ("sum", 1) => first.item(),
             ("div", _) | ("floor", _) | ("ceil", _) | ("int", _) | ("len", _) | ("count", 1) => NT::Int,
             ("round", 1) => NT::Int,
-            ("sqrt", _) | ("float", _) | ("now", _) => NT::Float,
+            ("sqrt", _) | ("float", _) | ("now" | "random", _) => NT::Float,
             ("str", _) | ("lower", _) | ("upper", _) | ("trim", _) | ("replace", _) | ("join", _) => NT::Str,
             ("reverse", 1) => first,
             ("contains", 2) | ("starts_with", 2) | ("ends_with", 2) | ("is_digits", 1) | ("is_letters", 1)
@@ -1920,7 +1927,6 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
             E::If(cond, then, else_) => {
                 let t = match want {
                     Some(t) => t.clone(),
-                    None if else_.is_none() => NT::None,
                     None => self.ty_of(e, &mut vec![])?,
                 };
                 let c = self.gen_val(cond, &NT::Bool)?;
@@ -1937,7 +1943,7 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                     let v = match branch {
                         Some(x) if has_value(&t) => self.gen_as(x, &t)?,
                         Some(x) => {
-                            self.gen(x, None)?;
+                            self.gen_stmt(x)?;
                             None
                         }
                         None => self.coerce(None, &NT::None, &t, e)?,
@@ -1955,7 +1961,7 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                 let mut last = (None, NT::None);
                 for (i, s) in stmts.iter().enumerate() {
                     let is_last = i + 1 == stmts.len();
-                    last = self.gen(s, if is_last { want } else { None })?;
+                    last = if is_last && want != Some(&NT::None) { self.gen(s, want)? } else { self.gen_stmt(s)? };
                 }
                 self.scopes.pop();
                 Ok(last)
@@ -2020,7 +2026,7 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                         }
                     }
                 } else if matches!(pat.k, P::Wild) {
-                    self.gen(value, None)?;
+                    self.gen_stmt(value)?;
                 } else {
                     return self.unsupported(pat.line, pat.col, "a variable holding none");
                 }
@@ -2040,7 +2046,7 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                 let c = self.gen_val(cond, &NT::Bool)?;
                 self.b.ins().brif(c, body_b, &[], exit, &[]);
                 self.b.switch_to_block(body_b);
-                self.gen(body, None)?;
+                self.gen_stmt(body)?;
                 self.b.ins().jump(head, &[]);
                 self.b.switch_to_block(exit);
                 self.unhoist(hoisted);
@@ -2059,7 +2065,7 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                         v
                     }
                     Some(x) => {
-                        self.gen(x, None)?;
+                        self.gen_stmt(x)?;
                         None
                     }
                     None => self.coerce(None, &NT::None, &ret, e)?,
@@ -2160,7 +2166,7 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
             let r = if has_value(&t) {
                 self.gen_as(body, &t)?
             } else {
-                self.gen(body, None)?;
+                self.gen_stmt(body)?;
                 None
             };
             self.scopes.pop();
@@ -3555,7 +3561,7 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
         let (lp, x) = self.loop_begin_poll(list, &item, poll);
         self.scopes.push(HashMap::new());
         self.bind_pat(pat, x, &item, false)?;
-        self.gen(body, None)?;
+        self.gen_stmt(body)?;
         self.scopes.pop();
         self.loop_end(&lp);
         self.unhoist(hoisted);
@@ -3588,7 +3594,7 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
             P::Wild => {}
             _ => return self.unsupported(pat.line, pat.col, "this loop pattern"),
         }
-        self.gen(body, None)?;
+        self.gen_stmt(body)?;
         self.scopes.pop();
         let cur = self.b.use_var(counter);
         let next = self.b.ins().iadd(cur, step);
@@ -3903,6 +3909,7 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                 return Ok((None, NT::Never));
             }
             ("now", 0) => return Ok((self.rt("jabr_now", &[]), NT::Float)),
+            ("random", 0) => return Ok((self.rt("jabr_random", &[]), NT::Float)),
             ("Ok" | "Err", 1) => {
                 let (v, t) = self.arg_any(srcs.into_iter().next().unwrap())?;
                 return Ok(if name == "Ok" {
@@ -4318,9 +4325,9 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                     let msg = self.cx.msg(
                         e.line,
                         e.col,
-                        "E0801",
-                        "the native backend doesn't support pow with a negative int exponent yet".into(),
-                        Some("write pow(float(b), e) to get a float result".into()),
+                        "E0420",
+                        "pow of whole numbers needs an exponent of 0 or more".into(),
+                        Some("use a float for a fraction: pow(float(b), e)".into()),
                     );
                     self.fail_if(neg, msg, None);
                     let msg = self.overflow_msg(e);
@@ -5101,7 +5108,7 @@ fn generate_with<M: Module>(p: &Program, mid: usize, mut module: M, test: Option
             g.cx.mid = *id;
             g.scopes.push(HashMap::new()); // each module's top-level names are its own
             for s in ss {
-                if g.gen(s, None).is_err() {
+                if g.gen_stmt(s).is_err() {
                     ok = false;
                 }
             }
@@ -5178,7 +5185,7 @@ fn generate_with<M: Module>(p: &Program, mid: usize, mut module: M, test: Option
                     g.emit_return(v)
                 })
             } else {
-                g.gen(&info.def.body, None).and_then(|_| g.emit_return(None))
+                g.gen_stmt(&info.def.body).and_then(|_| g.emit_return(None))
             };
             // the block after the final return is unreachable but still needs an ending
             if has_value(&info.ret) {
@@ -5346,7 +5353,7 @@ fn generate_with<M: Module>(p: &Program, mid: usize, mut module: M, test: Option
                             None => g.unsupported(body.line, body.col, "a lambda that gives none here"),
                         })
                     } else {
-                        g.gen(body, None).map(|_| {
+                        g.gen_stmt(body).map(|_| {
                             g.b.ins().return_(&[]);
                         })
                     }

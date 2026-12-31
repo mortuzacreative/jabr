@@ -25,7 +25,15 @@ else
   print("plenty")
 ```
 
-The condition must be a `bool`. Write `len(xs) > 0`, not `xs`. When the value is used, both branches need the same type, and there has to be an `else`.
+The condition must be a `bool`. Write `len(xs) > 0`, not `xs`. Both branches need the same type when the value is used.
+
+Without `else`, the value is `none` when the condition is false, so it's an [optional](errors.md#values-that-may-be-missing):
+
+```jabr
+let score = 95
+let medal = if score > 90 then "gold"
+print(unwrap_or(medal, "no medal"))
+```
 
 ## for
 

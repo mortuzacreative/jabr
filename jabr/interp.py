@@ -961,8 +961,7 @@ class Interp:
                     what, needs = ("an error", "`T ! E`") if is_result(p.value) else ("none", "an optional `T?`")
                     raise err_at(p.node, f"`?` passed {what} up, but fn {d.name} doesn't return {needs}", "E0702",
                                  fix="change the return type, or handle the value with `match`")
-            if d.ret is not None:
-                result = self.check_return(result, d, m)
+            result = self.check_return(result, d, m)
             if d.ensures and not getattr(d, "proven", False):  # proven contracts need no runtime check
                 rv = result
                 if is_result(result):
@@ -1000,7 +999,7 @@ class Interp:
         raise e
 
     def check_return(self, result, d, m):
-        T, ctx = d.ret, f"return value of fn {d.name}"
+        T, ctx = d.ret or TName("none"), f"return value of fn {d.name}"
         if isinstance(T, TResult):
             if is_result(result):
                 return self.check(result, T, m, ctx, d)

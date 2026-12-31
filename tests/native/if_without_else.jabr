@@ -1,0 +1,57 @@
+# an `if` without `else` gives none when it's false; random numbers; pow
+
+fn twice(n: int) -> int?
+  if n > 0
+    if n > 1
+      n * 2
+
+fn log(s: str) uses io
+  if s == ""
+    return
+  print("log {s}")
+
+fn roll() -> int uses io = floor(random() * 6) + 1
+
+fn same(n: int) -> int = n
+
+let on = 2 > 1
+let a = if on then 1
+let b = if not on then "x"
+print(a, b, b == none, unwrap_or(b, "z"), "{if on then 2.5}")
+print(twice(0), twice(1), twice(2))
+
+let xs = if on then [1, 2]
+
+match xs
+  none -> print("nothing")
+  ys -> print(ys | sum)
+
+let v = match 3
+  3 -> if on then "yes"
+  _ -> "no"
+
+print(v, if not on then if on then 5)
+
+let some: [int?] = [1, none, 3]
+print(some | map (x -> if x != none then x))
+
+# as statements, their values go nowhere
+var t = 0
+
+for i in range(5)
+  if i > 1
+    if i > 3 then same(i)
+  match i
+    2 -> if on then same(9)
+    _ -> same(1)
+  t += i
+
+print(t)
+
+log("")
+log("hello")
+
+print(range(2000) | map (i -> roll()) | unique | sort)
+print(range(100) | map (i -> random()) | all (x -> x >= 0.0 and x < 1.0))
+print(pow(0, 0), pow(-1, 101), pow(-2, 63), pow(2.0, -1.0))
+print(pow(0.0, -1.0), pow(-8.0, 0.5), pow(-10.0, 401.0), pow(1.0, 1e300 * 1e300))

@@ -317,6 +317,7 @@ const IMPORTS: &[(&str, &[u8], Option<u8>)] = &[
     // as Python: the result has the divisor's sign
     ("fmod", &[F64, F64], Some(F64)),
     ("now", &[], Some(F64)),
+    ("random", &[], Some(F64)),
     // (bytes, kind) -> a block when the module's own free list for the size is empty
     ("alloc_slow", &[I32, I32], Some(I32)),
     // (top of the shadow stack) -> how much to allocate before the next collection
@@ -1602,8 +1603,8 @@ impl<'a, 'p> Fb<'a, 'p> {
             E::Binary(op, l, r) => self.binary(e, op, l, r),
             E::If(c, t, f) => {
                 let result = match (f, want) {
-                    (None, _) => Ty::None,
                     (_, Some(w)) => w.clone(),
+                    (None, None) => join(&self.type_of(t)?, &Ty::None),
                     (Some(f), None) => {
                         let (a, b) = (self.type_of(t)?, self.type_of(f)?);
                         join(&a, &b)
@@ -1619,6 +1620,9 @@ impl<'a, 'p> Fb<'a, 'p> {
                     self.scopes.push(HashMap::new());
                     self.gen_as(f, &result)?;
                     self.scopes.pop();
+                } else if result.has_value() {
+                    self.else_();
+                    self.coerce(&Ty::None, &result, e)?;
                 }
                 self.end();
                 Ok(result)
@@ -4208,8 +4212,8 @@ impl<'a, 'p> Fb<'a, 'p> {
                 }
                 Ok(Ty::Str)
             }
-            ("now", 0) => {
-                self.host("now");
+            ("now" | "random", 0) => {
+                self.host(n);
                 Ok(Ty::Float)
             }
             ("sqrt", 1) => {
@@ -4247,6 +4251,14 @@ impl<'a, 'p> Fb<'a, 'p> {
                 if join(&types[0], &types[1]) == Ty::Int {
                     self.gen_as(args[0], &Ty::Int)?;
                     self.gen_as(args[1], &Ty::Int)?;
+                    let v = self.local(&Ty::Int);
+                    self.tee(v);
+                    self.i64c(0);
+                    self.op(0x53);
+                    let fix = Some("use a float for a fraction: pow(float(b), e)".into());
+                    let msg = self.cx.msg(e.line, e.col, "E0420", "pow of whole numbers needs an exponent of 0 or more", fix);
+                    self.fail_if(msg);
+                    self.get(v);
                     let msg = self.overflow_msg(e);
                     self.i64c(msg);
                     self.host("pow_int");

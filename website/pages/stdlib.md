@@ -477,10 +477,10 @@ print(sqrt(16), sqrt(2.0))
 
 ### `pow`
 
-The first number to the power of the second.
+The first number to the power of the second. Whole numbers give a whole number, so the exponent can't be negative then. For a fraction, use a float.
 
 ```jabr
-print(pow(2, 10), pow(2.0, 0.5))
+print(pow(2, 10), pow(2.0, 0.5), pow(2.0, -1))
 ```
 
 ## Converting
@@ -629,9 +629,9 @@ print(now() - start < 5.0)
 
 ### `random`
 
-A random float from 0 up to, but not including, 1. For now, only the interpreter has it.
+A random float from 0 up to, but not including, 1. The numbers differ each time, and aren't meant for passwords or keys.
 
-```jabr check
+```jabr
 let dice = floor(random() * 6) + 1
 print(dice >= 1 and dice <= 6)
 ```

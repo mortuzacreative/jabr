@@ -206,6 +206,34 @@ class Packages(unittest.TestCase):
             self.assertIn(" 0 failed", r.stdout, r.stdout + r.stderr)
             self.assertEqual(sh([NATIVE, "fmt", "--check", lib], ROOT).returncode, 0, f"{name} isn't formatted")
 
+    def test_search_after_the_registry_changed(self):
+        # only the newest commit is kept, also when the registry's history was rewritten
+        with tempfile.TemporaryDirectory() as d:
+            reg, home = os.path.join(d, "reg"), os.path.join(d, "home")
+            os.makedirs(home)
+            env = dict(os.environ, USERPROFILE=home, HOME=home, JABR_REGISTRY="file:///" + reg.replace("\\", "/").lstrip("/"))
+            git = ["git", "-C", reg, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]
+
+            def commit(name, *args):
+                write(os.path.join(reg, "index.toml"), f'[packages]\n{name} = {{ git = "u", description = "d" }}\n')
+                subprocess.run([*git, "add", "."], check=True, capture_output=True)
+                subprocess.run([*git, "commit", "-m", name, *args], check=True, capture_output=True)
+
+            def search():
+                r = subprocess.run([NATIVE, "search"], cwd=d, capture_output=True, text=True, env=env)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                return r.stdout.split()[0]
+
+            os.makedirs(reg)
+            subprocess.run(["git", "init", "-q", reg], check=True, capture_output=True)
+            commit("one")
+            self.assertEqual(search(), "one")
+            commit("two")
+            commit("three")
+            self.assertEqual(search(), "three")
+            commit("four", "--amend")
+            self.assertEqual(search(), "four")
+
     def test_new_project(self):
         with tempfile.TemporaryDirectory() as d:
             r = sh([NATIVE, "new", "demo"], d)

@@ -719,9 +719,22 @@ def _sqrt(I, a, n):
 @builtin("pow", 2)
 def _pow(I, a, n):
     b, e = need_num(a[0], "pow", n), need_num(a[1], "pow", n)
-    if type(b) is int and type(e) is int and e >= 0:
+    if type(b) is int and type(e) is int:
+        if e < 0:
+            raise fail(n, "pow of whole numbers needs an exponent of 0 or more", "E0420",
+                       fix="use a float for a fraction: pow(float(b), e)")
+        if abs(b) > 1 and e > 64:
+            raise fail(n, "integer overflow (result doesn't fit in 64 bits)", "E0703")
         return I.ck_int(b ** e, n)
-    return float(b) ** float(e)
+    b, e = float(b), float(e)
+    try:
+        return math.pow(b, e)
+    except OverflowError:
+        return -math.inf if b < 0 and e % 2 == 1 else math.inf
+    except ValueError:  # as every other language: 0 to a negative power is infinite, a root of a negative isn't a number
+        if b != 0:
+            return math.nan
+        return -math.inf if math.copysign(1, b) < 0 and e % 2 == 1 else math.inf
 
 
 @builtin("div", 2)

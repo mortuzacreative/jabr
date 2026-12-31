@@ -717,11 +717,6 @@ export async function runModule(bytes, out, err, { stress = false } = {}) {
       return x < 0 || Object.is(x, -0) ? -r : r;
     },
     pow_int: (b, e, msg) => {
-      if (e < 0n) {
-        if (b === 1n || b === 0n) return b;
-        if (b === -1n) return e % 2n === 0n ? 1n : -1n;
-        return failWith(msg, []);
-      }
       if (e > 64n && b !== 0n && b !== 1n && b !== -1n) return failWith(msg, []);
       const r = b ** e;
       if (r < I64_MIN || r > I64_MAX) return failWith(msg, []);
@@ -732,7 +727,9 @@ export async function runModule(bytes, out, err, { stress = false } = {}) {
       if (r === 0) return b < 0 ? -0 : 0;
       return r < 0 !== b < 0 ? r + b : r;
     },
-    pow_float: (a, b) => Math.pow(a, b),
+    // (1 to any power is 1, as everywhere but in JavaScript)
+    pow_float: (a, b) => (a === 1 || (a === -1 && Math.abs(b) === Infinity) ? 1 : Math.pow(a, b)),
+    random: () => Math.random(),
     // seconds since 1970, as a float (as the native runtime)
     now: () => (performance.timeOrigin + performance.now()) / 1000,
     alloc_slow: (n, kind) => {

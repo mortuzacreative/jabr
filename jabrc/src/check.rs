@@ -293,6 +293,8 @@ struct Checker<'p> {
     errors: Vec<JabrError>,
     ret: Option<Ty>,
     fn_name: Option<String>,
+    /// "return value of fn f" while checking a fn without a result type
+    no_ret: Option<String>,
     fn_cache: HashMap<*const FnDef, Rc<FnTy>>,
     sig_cache: HashMap<String, Vec<(String, TypeExpr)>>,
     mod_scope: Option<Rc<Scope>>,
@@ -314,6 +316,7 @@ impl<'p> Checker<'p> {
             errors: vec![],
             ret: None,
             fn_name: None,
+            no_ret: None,
             fn_cache: HashMap::new(),
             sig_cache: HashMap::new(),
             mod_scope: None,
@@ -335,6 +338,8 @@ impl<'p> Checker<'p> {
     fn mismatch(&mut self, line: usize, col: usize, ctx: &str, expected: &Ty, actual: &Ty, code: &str) -> Ty {
         let fix = if matches!(self.prune(actual), Ty::Opt(_)) && !matches!(self.prune(expected), Ty::Opt(_)) {
             Some(OPT_FIX.to_string())
+        } else if self.no_ret.as_deref() == Some(ctx) {
+            Some(format!("say what it returns: `-> {}` after the parameters", self.fmt(actual)))
         } else {
             None
         };
@@ -602,7 +607,7 @@ impl<'p> Checker<'p> {
         let params = d.params.iter().map(|p| self.ty(&p.ty, Some(module))).collect();
         let ret = match &d.ret {
             Some(r) => self.ty(r, Some(module)),
-            None => Ty::Any,
+            None => Ty::NoneT, // a fn that doesn't say what it returns gives none
         };
         let f = Rc::new(FnTy {
             params,
@@ -820,11 +825,10 @@ impl<'p> Checker<'p> {
                 self.check_bool(e, &rsc, "ensures", "E0304");
             }
         }
-        if d.ret.is_none() {
-            self.infer(&d.body, &sc);
-        } else {
-            self.check(&d.body, &ft.ret, &sc, &format!("return value of fn {}", d.name), true);
-        }
+        let ctx = format!("return value of fn {}", d.name);
+        self.no_ret = d.ret.is_none().then(|| ctx.clone());
+        self.check(&d.body, &ft.ret, &sc, &ctx, true);
+        self.no_ret = None;
         self.ret = None;
         self.fn_name = None;
     }
@@ -1066,7 +1070,10 @@ impl<'p> Checker<'p> {
                 self.check_bool(cond, sc, "an if condition", "E0407");
                 let t = self.infer(then, sc);
                 match else_ {
-                    None => Ty::NoneT,
+                    None => match self.prune(&t) {
+                        t @ (Ty::Opt(_) | Ty::NoneT | Ty::Any) => t,
+                        t => Ty::Opt(Box::new(t)),
+                    },
                     Some(el) => {
                         let u = self.infer(el, sc);
                         self.join(&[t, u])

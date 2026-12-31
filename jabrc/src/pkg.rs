@@ -362,7 +362,9 @@ pub fn registry_index(manifest: Option<&Manifest>, refresh: bool) -> Result<(Str
             std::fs::create_dir_all(cache.parent().unwrap()).map_err(|e| e.to_string())?;
             git(&["clone", "--quiet", "--depth", "1", &place, &cache.to_string_lossy()], None)?;
         } else if refresh {
-            git(&["pull", "--quiet", "--depth", "1"], Some(&cache))?;
+            // (not `git pull`: with only the newest commit here, git may see no history in common)
+            git(&["fetch", "--quiet", "--depth", "1", "origin", "HEAD"], Some(&cache))?;
+            git(&["reset", "--quiet", "--hard", "FETCH_HEAD"], Some(&cache))?;
         }
         cache
     };

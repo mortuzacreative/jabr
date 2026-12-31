@@ -20,7 +20,7 @@ print(square(7), grade(95), grade(70), grade(10))
 - **Several steps:** leave out the `=` and indent the body. The last line is the result.
 - `return` leaves early. You don't need it on the last line.
 
-Every parameter and result has a type. That's the part a reader (or an AI) relies on, so it's always written. A function that gives nothing back returns `none`:
+Every parameter and result has a type. That's the part a reader (or an AI) relies on, so it's always written. A function that gives nothing back returns `none`. You may leave out `-> none`; leaving out any other result type is an error.
 
 ```jabr
 fn greet(name: str) -> none uses io =

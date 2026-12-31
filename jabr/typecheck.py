@@ -230,6 +230,7 @@ class Checker:
         self.subst = {}
         self.errors = []
         self.next_id = 0
+        self.no_ret = None  # "return value of fn f" while checking a fn without a result type
         self.ret = None  # expected return type of the current fn; None at top level
         self.fn_name = None
         self._fn_cache = {}
@@ -243,6 +244,8 @@ class Checker:
 
     def mismatch(self, node, ctx, expected, actual, code="E0401"):
         fix = OPT_FIX if type(self.prune(actual)) is OptT and type(self.prune(expected)) is not OptT else None
+        if ctx == self.no_ret:
+            fix = f"say what it returns: `-> {self.fmt(actual)}` after the parameters"
         return self.err(node, f"{ctx}: expected {self.fmt(expected)}, got {self.fmt(actual)}", code, fix)
 
     def suggest(self, name, options):
@@ -442,7 +445,7 @@ class Checker:
         key = id(d)
         if key not in self._fn_cache:
             self._fn_cache[key] = FnT([self.to_type(p.type, module) for p in d.params],
-                                      self.to_type(d.ret, module) if d.ret is not None else ANY,
+                                      self.to_type(d.ret, module) if d.ret is not None else NONE,
                                       [p.name for p in d.params], f"fn {d.name}")
         return self._fn_cache[key]
 
@@ -564,11 +567,10 @@ class Checker:
             rsc.vars["result"] = (r.ok if type(r) is ResT else r, False)
             for expr, _ in d.ensures:
                 self.check_bool(expr, rsc, "ensures", "E0304")
-        if d.ret is None:
-            self.infer(d.body, sc)
-        else:
-            self.check(d.body, ft.ret, sc, f"return value of fn {d.name}", ret=True)
-        self.ret, self.fn_name = None, None
+        # (a fn that doesn't say what it returns gives none)
+        self.no_ret = f"return value of fn {d.name}" if d.ret is None else None
+        self.check(d.body, ft.ret, sc, f"return value of fn {d.name}", ret=True)
+        self.ret, self.fn_name, self.no_ret = None, None, None
 
     def check_bool(self, expr, sc, ctx, code):
         t = self.infer(expr, sc)
@@ -1079,7 +1081,8 @@ class Checker:
         self.check_bool(e.cond, sc, "an if condition", "E0407")
         t = self.infer(e.then, sc)
         if e.else_ is None:
-            return NONE
+            t = self.prune(t)
+            return t if type(t) is OptT or t in (NONE, ANY) else OptT(t)
         return self.join([t, self.infer(e.else_, sc)])
 
     def i_Match(self, e, sc):
