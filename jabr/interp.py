@@ -59,6 +59,14 @@ HINTS = {
 }
 
 
+class BreakSig(Exception):
+    pass
+
+
+class ContinueSig(Exception):
+    pass
+
+
 class ReturnSig(Exception):
     def __init__(self, value):
         self.value = value
@@ -884,7 +892,12 @@ class Interp:
         for x in seq:
             e2 = Env(env)
             self.bind_pattern(n.pattern, x, e2, False, n)
-            self.eval(n.body, e2)
+            try:
+                self.eval(n.body, e2)
+            except ContinueSig:
+                pass
+            except BreakSig:
+                break
         return None
 
     def ev_While(self, n, env):
@@ -896,7 +909,15 @@ class Interp:
                 return None
             if self.deadline is not None and time.monotonic() > self.deadline:
                 raise TimeoutSig()
-            self.eval(n.body, env)
+            try:
+                self.eval(n.body, env)
+            except ContinueSig:
+                pass
+            except BreakSig:
+                return None
+
+    def ev_Jump(self, n, env):
+        raise BreakSig() if n.word == "break" else ContinueSig()
 
     def ev_Return(self, n, env):
         raise ReturnSig(None if n.value is None else self.eval(n.value, env))

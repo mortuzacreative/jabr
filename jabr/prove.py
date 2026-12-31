@@ -22,7 +22,7 @@ match arms and lambdas a counterexample might be impossible in reality, so those
 from .checker import walk
 from .errors import JabrError
 from .nodes import (
-    Assign, Attr, Binary, Block, Call, For, If, Let, Lit, Match, Name, PBind, Pipe, Return,
+    Assign, Attr, Binary, Block, Call, For, If, Jump, Let, Lit, Match, Name, PBind, Pipe, Return,
     TName, TResult, Unary, While, With,
 )
 from .values import Builtin, Ctor, UserFn, show
@@ -327,6 +327,8 @@ class Prover:
                 else:
                     last = self.tr(s, env2, st)
             return last
+        if c is Jump:
+            return OPAQUE
         if c is Return:
             self.saw_return = True
             if e.value is not None:

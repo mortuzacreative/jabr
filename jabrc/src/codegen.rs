@@ -591,6 +591,8 @@ struct Gen<'a, 'p, M: Module> {
     /// The code of the function (or top level) being compiled: to see where its `var`s change
     /// (see var_copy_ok).
     root: Rc<Vec<Expr>>,
+    /// the loops around the code being compiled: where `break` and `continue` go
+    loops: Vec<(cranelift_codegen::ir::Block, cranelift_codegen::ir::Block)>,
 }
 
 impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
@@ -1384,7 +1386,7 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                 extra.pop();
                 t
             }
-            E::Return(_) => NT::Never,
+            E::Return(_) | E::Break | E::Continue => NT::Never,
             E::Call(f, args, _) => match &f.k {
                 E::Name(n) => {
                     let srcs: Vec<&Expr> = args.iter().collect();
@@ -2046,13 +2048,22 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
                 let c = self.gen_val(cond, &NT::Bool)?;
                 self.b.ins().brif(c, body_b, &[], exit, &[]);
                 self.b.switch_to_block(body_b);
+                self.loops.push((exit, head));
                 self.gen_stmt(body)?;
+                self.loops.pop();
                 self.b.ins().jump(head, &[]);
                 self.b.switch_to_block(exit);
                 self.unhoist(hoisted);
                 Ok((None, NT::None))
             }
             E::For(pat, iter, body) => self.gen_for(pat, iter, body),
+            E::Break | E::Continue => {
+                let Some(&(exit, next)) = self.loops.last() else { return self.unsupported(e.line, e.col, "`break` or `continue` here") };
+                self.b.ins().jump(if matches!(e.k, E::Break) { exit } else { next }, &[]);
+                let dead = self.b.create_block();
+                self.b.switch_to_block(dead);
+                Ok((None, NT::Never))
+            }
             E::Return(value) => {
                 let ret = self.info.as_ref().map(|i| i.ret.clone());
                 let Some(ret) = ret else { return self.unsupported(e.line, e.col, "`return` outside a function") };
@@ -3574,11 +3585,22 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
         let (lp, x) = self.loop_begin_poll(list, &item, poll);
         self.scopes.push(HashMap::new());
         self.bind_pat(pat, x, &item, false)?;
-        self.gen_stmt(body)?;
+        self.for_body(body, lp.exit)?;
         self.scopes.pop();
         self.loop_end(&lp);
         self.unhoist(hoisted);
         Ok((None, NT::None))
+    }
+
+    /// The body of a `for`; the code after it moves on to the next item, also for `continue`.
+    fn for_body(&mut self, body: &Expr, exit: cranelift_codegen::ir::Block) -> R<()> {
+        let next = self.b.create_block();
+        self.loops.push((exit, next));
+        self.gen_stmt(body)?;
+        self.loops.pop();
+        self.b.ins().jump(next, &[]);
+        self.b.switch_to_block(next);
+        Ok(())
     }
 
     fn gen_for_range(&mut self, pat: &Pat, iter: &Expr, args: &[Expr], body: &Expr) -> R<(Option<Value>, NT)> {
@@ -3607,7 +3629,7 @@ impl<'a, 'p, M: Module> Gen<'a, 'p, M> {
             P::Wild => {}
             _ => return self.unsupported(pat.line, pat.col, "this loop pattern"),
         }
-        self.gen_stmt(body)?;
+        self.for_body(body, exit)?;
         self.scopes.pop();
         let cur = self.b.use_var(counter);
         let next = self.b.ins().iadd(cur, step);
@@ -5115,7 +5137,7 @@ fn generate_with<M: Module>(p: &Program, mid: usize, mut module: M, test: Option
         let mut b = FunctionBuilder::new(&mut ctx.func, &mut fctx);
         let entry = b.create_block();
         b.switch_to_block(entry);
-        let mut g = Gen { cx: &mut cx, b, scopes: vec![HashMap::new()], info: None, frefs: HashMap::new(), toplevel_names: HashSet::new(), hoisted: HashMap::new(), globals: HashMap::new(), cells: HashMap::new(), cell_names: None, top: false, root: Rc::new(vec![]) };
+        let mut g = Gen { cx: &mut cx, b, scopes: vec![HashMap::new()], info: None, frefs: HashMap::new(), toplevel_names: HashSet::new(), hoisted: HashMap::new(), globals: HashMap::new(), cells: HashMap::new(), cell_names: None, top: false, root: Rc::new(vec![]), loops: vec![] };
         g.root = Rc::new(stmts.iter().flat_map(|(_, ss)| ss.iter().cloned()).collect());
         let mut ok = true;
         g.top = true;
@@ -5192,6 +5214,7 @@ fn generate_with<M: Module>(p: &Program, mid: usize, mut module: M, test: Option
                 cell_names: None,
                 top: false,
                 root: Rc::new(vec![info.def.body.clone()]),
+                loops: vec![],
             };
             let contracts = info.def.ensures.iter().map(|(e, _)| e);
             g.bind_globals(std::iter::once(&info.def.body).chain(contracts));
@@ -5249,7 +5272,7 @@ fn generate_with<M: Module>(p: &Program, mid: usize, mut module: M, test: Option
                 b.append_block_params_for_function_params(entry);
                 b.switch_to_block(entry);
                 let args = b.block_params(entry)[0];
-                let mut g = Gen { cx: &mut cx, b, scopes: vec![HashMap::new()], info: None, frefs: HashMap::new(), toplevel_names: HashSet::new(), hoisted: HashMap::new(), globals: HashMap::new(), cells: HashMap::new(), cell_names: None, top: false, root: Rc::new(vec![]) };
+                let mut g = Gen { cx: &mut cx, b, scopes: vec![HashMap::new()], info: None, frefs: HashMap::new(), toplevel_names: HashSet::new(), hoisted: HashMap::new(), globals: HashMap::new(), cells: HashMap::new(), cell_names: None, top: false, root: Rc::new(vec![]), loops: vec![] };
                 let srcs: Vec<Src> = info.params.iter().enumerate().map(|(k, t)| Src::V(g.obj_get(args, k, t), t.clone())).collect();
                 let at = Expr::new(E::Lit(Lit::None), info.def.line, info.def.col);
                 let res = g.call_user(&info, srcs, &[], &at);
@@ -5281,7 +5304,7 @@ fn generate_with<M: Module>(p: &Program, mid: usize, mut module: M, test: Option
                 b.append_block_params_for_function_params(entry);
                 b.switch_to_block(entry);
                 let bits = b.block_params(entry)[0];
-                let mut g = Gen { cx: &mut cx, b, scopes: vec![HashMap::new()], info: None, frefs: HashMap::new(), toplevel_names: HashSet::new(), hoisted: HashMap::new(), globals: HashMap::new(), cells: HashMap::new(), cell_names: None, top: false, root: Rc::new(vec![]) };
+                let mut g = Gen { cx: &mut cx, b, scopes: vec![HashMap::new()], info: None, frefs: HashMap::new(), toplevel_names: HashSet::new(), hoisted: HashMap::new(), globals: HashMap::new(), cells: HashMap::new(), cell_names: None, top: false, root: Rc::new(vec![]), loops: vec![] };
                 let mut all = g.b.ins().iconst(types::I8, 1);
                 let mut res = Ok(());
                 if let Some((nt, refines)) = &resolved {
@@ -5334,7 +5357,7 @@ fn generate_with<M: Module>(p: &Program, mid: usize, mut module: M, test: Option
                 Ok(b) => vec![b.clone()],
                 Err(_) => vec![],
             });
-            let mut g = Gen { cx: &mut cx, b, scopes: vec![HashMap::new()], info: None, frefs: HashMap::new(), toplevel_names: HashSet::new(), hoisted: HashMap::new(), globals: HashMap::new(), cells: HashMap::new(), cell_names: None, top: false, root };
+            let mut g = Gen { cx: &mut cx, b, scopes: vec![HashMap::new()], info: None, frefs: HashMap::new(), toplevel_names: HashSet::new(), hoisted: HashMap::new(), globals: HashMap::new(), cells: HashMap::new(), cell_names: None, top: false, root, loops: vec![] };
             let res = match &pd.body {
                 Err(info) => {
                     // a user function used as a value: call it, with its contract checked and

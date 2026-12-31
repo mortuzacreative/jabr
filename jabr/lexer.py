@@ -7,7 +7,7 @@ from .errors import JabrError
 KEYWORDS = {
     "fn", "let", "var", "if", "then", "else", "match", "for", "in", "while",
     "return", "type", "use", "pub", "requires", "ensures", "where", "test",
-    "uses", "with", "true", "false", "none", "and", "or", "not",
+    "uses", "with", "break", "continue", "true", "false", "none", "and", "or", "not",
 }
 TWO_CHAR_OPS = ("->", "==", "!=", "<=", ">=", "+=", "-=", "*=", "/=")
 ONE_CHAR_OPS = set("+-*/%<>=|.,:()[]{}?!")

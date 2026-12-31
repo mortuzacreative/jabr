@@ -87,7 +87,7 @@ def run_example(job):
 
 # ---------- colouring code ----------
 
-KEYWORDS = "fn let var if then else match for in while return type use pub requires ensures where test uses with and or not".split()
+KEYWORDS = "fn let var if then else match for in while break continue return type use pub requires ensures where test uses with and or not".split()
 JABR = re.compile(
     r'(?P<com>#[^\n]*)|(?P<str>"""[\s\S]*?"""|r?"(?:\\.|[^"\\\n])*")|(?P<num>\b(?:0x[0-9a-fA-F_]+|\d[\d_]*(?:\.\d+)?(?:e-?\d+)?)\b)'
     r"|(?P<lit>\b(?:true|false|none)\b)|(?P<kw>\b(?:" + "|".join(KEYWORDS) + r")\b)"

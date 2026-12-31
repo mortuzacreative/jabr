@@ -61,7 +61,31 @@ while n != 1
 print(steps)
 ```
 
-There's no `break` or `continue`. Use the condition, or put the loop in a function and `return` from it:
+## break and continue
+
+`break` leaves the loop, and `continue` goes on with the next round:
+
+```jabr
+for line in ["# scores", "Ada 7", "", "Bob 9", "end", "Cy 3"]
+  if line == "end" then break
+  if line == "" or line.starts_with("#") then continue
+  print(line)
+```
+
+- In a loop inside a loop, they act on the inner one. To leave both, put them in a function and `return`.
+- They can stand where a value is expected, when there's no value to give:
+
+```jabr
+var total = 0
+for text in ["4", "x", "5"]
+  let n = if text.is_digits then int(text) else continue
+  total += n
+print(total)
+```
+
+- A lambda is a function of its own, so it can't leave the loop around it ([E0714](error-codes.md#e0714-break-or-continue-outside-a-loop)).
+
+`return` leaves the function, and every loop in it:
 
 ```jabr
 fn first_square_over(limit: int) -> int

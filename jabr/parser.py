@@ -15,7 +15,7 @@ Expression precedence, lowest to highest:
 from .errors import JabrError
 from .lexer import Lexer, describe
 from .nodes import (
-    Assign, Attr, Binary, Block, Call, FnDef, For, If, Index, Lambda, Let, ListLit,
+    Assign, Attr, Binary, Block, Call, FnDef, For, If, Index, Jump, Lambda, Let, ListLit,
     Lit, MapLit, Match, Module, Name, Param, PBind, PCtor, PGuard, Pipe, PList, PLit, PTuple, PWild,
     Return, Str, TestDef, TFn, TList, TMap, TName, TOpt, TResult, Try, TTuple,
     TupleLit, TypeDef, Unary, Use, While, With,
@@ -278,6 +278,9 @@ class Parser:
     def parse_expr_or_block(self):
         if self.at_block_start():
             return self.parse_block()
+        if self.at_kw("return") or self.at_kw("break") or self.at_kw("continue"):
+            s = self.parse_stmt()  # `if done then break`, `_ -> return 0`
+            return Block([s], s.line, s.col)
         return self.parse_expr()
 
     def parse_stmt(self):
@@ -300,10 +303,12 @@ class Parser:
             self.advance()
             cond = self.parse_expr()
             return While(cond, self.parse_block(), tok.line, tok.col)
+        if self.at_kw("break") or self.at_kw("continue"):
+            return Jump(self.advance().value, tok.line, tok.col)
         if self.at_kw("return"):
             self.advance()
             value = None
-            if not (self.at("NEWLINE") or self.at("DEDENT") or self.at("EOF")):
+            if not (self.at("NEWLINE") or self.at("DEDENT") or self.at("EOF") or self.at_kw("else")):
                 value = self.parse_expr()
             return Return(value, tok.line, tok.col)
         e = self.parse_expr()

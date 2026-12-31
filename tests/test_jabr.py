@@ -230,6 +230,12 @@ class Errors(unittest.TestCase):
         self.check("fn f(n: Intt) -> int = 1", "E0404")
         self.check("fn f(n: int) -> int\n  let x: Intt = n\n  1", "E0404")
 
+    def test_break_outside_a_loop(self):
+        self.check("break", "E0714")
+        self.check("fn f(x: int) -> int\n  continue\n  x", "E0714")
+        self.check("for x in [1]\n  let f = y -> if y == x then break else y", "E0714", "a lambda is a function")
+        self.check("while (if true then break else true)\n  print(1)", "E0714")
+
     def test_type_letters(self):
         self.check("fn f(x: int) -> a = panic(1)", "E0404")
         self.check("fn f(x: a) -> a\n  let y: b = x\n  x", "E0404")

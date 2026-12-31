@@ -56,6 +56,8 @@ pub enum E {
     For(Pat, Box<Expr>, Box<Expr>),
     While(Box<Expr>, Box<Expr>),
     Return(Option<Box<Expr>>),
+    Break,
+    Continue,
 }
 
 impl Expr {
@@ -69,7 +71,7 @@ impl Expr {
     /// Direct children in the same order as the Python dataclass fields (used for walks).
     pub fn children(&self) -> Vec<&Expr> {
         match &self.k {
-            E::Lit(_) | E::Name(_) => vec![],
+            E::Lit(_) | E::Name(_) | E::Break | E::Continue => vec![],
             E::Str(parts) => parts.iter().filter_map(|p| if let StrPart::Code(e) = p { Some(e) } else { None }).collect(),
             E::List(items) | E::Tuple(items) | E::Block(items) => items.iter().collect(),
             E::Map(pairs) => pairs.iter().flat_map(|(k, v)| [k, v]).collect(),
@@ -123,7 +125,7 @@ impl Expr {
     /// The same children as `children`, to change in place.
     pub fn children_mut(&mut self) -> Vec<&mut Expr> {
         match &mut self.k {
-            E::Lit(_) | E::Name(_) => vec![],
+            E::Lit(_) | E::Name(_) | E::Break | E::Continue => vec![],
             E::Str(parts) => parts.iter_mut().filter_map(|p| if let StrPart::Code(e) = p { Some(e) } else { None }).collect(),
             E::List(items) | E::Tuple(items) | E::Block(items) => items.iter_mut().collect(),
             E::Map(pairs) => pairs.iter_mut().flat_map(|(k, v)| [k, v]).collect(),

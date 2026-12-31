@@ -25,7 +25,8 @@ match x                                    arms: `Circle(r) -> ...`, `[a, ..rest
 if a then b else c                         expression; blocks leave out `then`
 T? is a T or none; T ! E is Ok(T) or Err(E); x? passes none/errors up; unwrap_or(x, default)
 xs | where (x -> x > 1) | map .name | sort     pipelines: x | f a means f(x, a)
-x.f calls f(x); "text {expr}"; / gives a float, div(a, b) an int; no break or continue
+x.f calls f(x); "text {expr}"; / gives a float, div(a, b) an int
+for x in xs / while c, then a block        `break` and `continue` work: if x < 0 then continue
 requires/ensures go under the signature, before `=` or the body
 test "name" + indented block whose last line is a bool
 ```

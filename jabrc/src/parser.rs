@@ -425,6 +425,11 @@ impl Parser {
         if self.at_block_start() {
             return self.parse_block();
         }
+        if self.at_kw("return") || self.at_kw("break") || self.at_kw("continue") {
+            let s = self.parse_stmt()?; // `if done then break`, `_ -> return 0`
+            let (line, col) = (s.line, s.col);
+            return Ok(Expr::new(E::Block(vec![s]), line, col));
+        }
         self.parse_expr()
     }
 
@@ -455,10 +460,14 @@ impl Parser {
             let body = self.parse_block()?;
             return Ok(Expr::new(E::While(Box::new(cond), Box::new(body)), tok.line, tok.col));
         }
+        if self.at_kw("break") || self.at_kw("continue") {
+            let k = if self.advance().is_kw("break") { E::Break } else { E::Continue };
+            return Ok(Expr::new(k, tok.line, tok.col));
+        }
         if self.at_kw("return") {
             self.advance();
             let mut value = None;
-            if !(self.at_nl() || self.at_dedent() || self.at_eof()) {
+            if !(self.at_nl() || self.at_dedent() || self.at_eof() || self.at_kw("else")) {
                 value = Some(Box::new(self.parse_expr()?));
             }
             return Ok(Expr::new(E::Return(value), tok.line, tok.col));

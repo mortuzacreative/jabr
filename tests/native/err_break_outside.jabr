@@ -1,0 +1,15 @@
+# `break` and `continue` only work in a loop, and a lambda isn't part of the loop around it.
+if true then break
+
+fn f(x: int) -> int
+  continue
+  x
+
+for x in [1, 2]
+  print([1, 2] | map (y -> if y == x then break else y))
+  let g = z ->
+    if z == 1 then continue
+    z
+
+while (if true then break else true)
+  print(1)

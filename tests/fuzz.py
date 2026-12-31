@@ -804,6 +804,7 @@ class Gen:
         if depth > 0:
             kinds += ["if"] * 2 + ["for"] * 3 + ["while", "match", "match", "destructure"]
             kinds += [] if self.in_block_lambda else ["return"]
+            kinds += ["jump"] * 4 if self.in_loop else []
             kinds += ["none"] if self.can_io else []
         for _ in range(6):
             s = getattr(self, "s_" + self.pick(kinds))(depth)
@@ -829,6 +830,7 @@ class Gen:
         n = self.fresh()
         names, can_io = [], self.can_io
         self.can_io, self.in_block_lambda = False, True
+        in_loop, self.in_loop = self.in_loop, False
         self.lambda_depth += 1
         self.scopes.append([])
         for p in t[1]:
@@ -841,12 +843,13 @@ class Gen:
         self.scopes.pop()
         self.scopes.pop()
         self.lambda_depth -= 1
-        self.can_io, self.in_block_lambda = can_io, False
+        self.can_io, self.in_block_lambda, self.in_loop = can_io, False, in_loop
         self.scopes[-1].append(Var(n, t, False, top=len(self.scopes) == 1))
         head = names[0] if len(names) == 1 else "(" + ", ".join(names) + ")"
         return Stmt([f"let {n}: {type_text(t)} = {head} ->"], [("", body)])
 
     in_block_lambda = False
+    in_loop = False
 
     def s_none(self, depth):
         """Values that are always none, and items of lists that are always empty."""
@@ -995,15 +998,44 @@ class Gen:
                 return None
             head, vs = [f"for ({n}, {m}) in ", e], [Var(n, k), Var(m, t)]
         self.scopes.append(vs)
-        body = self.block(self.r.randrange(1, 4), depth - 1)
+        body = self.loop_body(self.r.randrange(1, 4), depth)
         self.scopes.pop()
         return Stmt(head, [("", body)])
+
+    def loop_body(self, n, depth):
+        saved, self.in_loop = self.in_loop, True
+        body = self.block(n, depth - 1)
+        if self.chance(0.3):
+            self.scopes.append([])
+            body.insert(self.r.randrange(len(body) + 1), self.s_jump(depth))
+            self.scopes.pop()
+        self.in_loop = saved
+        return body
+
+    def s_jump(self, depth):
+        """`break` or `continue`, in the ways one can be written."""
+        word = self.pick(["break", "continue"])
+        r = self.r.random()
+        if r < 0.4:
+            return Stmt(["if ", self.expr("bool", 1), f" then {word}"])
+        if r < 0.7:
+            return Stmt(["if ", self.expr("bool", 1)], [("", [self.s_assign(1) or self.s_let(1), Stmt([word])])])
+        if r < 0.75:
+            return Stmt([word])
+        t = self.type(1)
+        e = self.expr(t, 1)
+        n, v = self.declare(t, False)
+        s = Stmt([f"let {n}: {type_text(t)} = if ", self.expr("bool", 1), " then ", e, f" else {word}"])
+        self.scopes[-1].append(v)
+        return s
 
     def s_while(self, depth):
         n = f"i{self.n}"
         self.n += 1
-        body = self.block(self.r.randrange(1, 3), depth - 1)
-        loop = Stmt([f"while {n} < {self.r.randrange(1, 5)}"], [("", body + [Stmt([f"{n} += 1"])])])
+        body = self.loop_body(self.r.randrange(1, 3), depth)
+        up = Stmt([f"{n} += 1"])
+        first = any("continue" in l for s in body for l in s.lines())
+        loop = Stmt([f"while {n} < {self.r.randrange(1, 5)}"], [("", [up] + body if first else body + [up])])
         return Stmt(["if true"], [("", [Stmt([f"var {n} = 0"]), loop])])
 
     def pattern(self, t, depth):
@@ -1078,6 +1110,9 @@ class Gen:
             # as a value: `let x = match e`, one line per arm
             u = self.type(1)
             arms = self.arms(t, lambda: self.expr(u, 1))
+            if self.in_loop and len(arms) > 1 and self.chance(0.4):
+                i = self.r.randrange(len(arms))
+                arms[i] = (arms[i][0], Node(u, [self.pick(["break", "continue"])], None))
             if any(needs_type(u, b.text()) for _, b in arms):
                 ann = f": {type_text(u)}"
             else:

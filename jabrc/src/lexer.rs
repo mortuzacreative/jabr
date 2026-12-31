@@ -2,9 +2,9 @@
 
 use crate::error::JabrError;
 
-const KEYWORDS: [&str; 26] = [
+const KEYWORDS: [&str; 28] = [
     "fn", "let", "var", "if", "then", "else", "match", "for", "in", "while", "return", "type", "use", "pub",
-    "requires", "ensures", "where", "test", "uses", "with", "true", "false", "none", "and", "or", "not",
+    "requires", "ensures", "where", "test", "uses", "with", "break", "continue", "true", "false", "none", "and", "or", "not",
 ];
 const TWO_CHAR_OPS: [&str; 9] = ["->", "==", "!=", "<=", ">=", "+=", "-=", "*=", "/="];
 const ONE_CHAR_OPS: &str = "+-*/%<>=|.,:()[]{}?!";

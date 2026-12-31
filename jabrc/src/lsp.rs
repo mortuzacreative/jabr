@@ -634,9 +634,9 @@ fn fact_at(a: &Analysis, line: usize, col: usize) -> Option<&Fact> {
     a.facts.iter().filter(|f| f.line == line && f.col <= col && col <= f.col + f.len).last()
 }
 
-const KEYWORDS: [&str; 26] = [
+const KEYWORDS: [&str; 28] = [
     "fn", "let", "var", "if", "then", "else", "match", "for", "in", "while", "return", "type", "use", "pub",
-    "requires", "ensures", "where", "test", "uses", "with", "true", "false", "none", "and", "or", "not",
+    "requires", "ensures", "where", "test", "uses", "with", "break", "continue", "true", "false", "none", "and", "or", "not",
 ];
 
 /// Completion at (line, col): after `.` the fields and functions that fit the value before

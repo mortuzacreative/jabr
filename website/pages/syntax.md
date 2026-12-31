@@ -74,6 +74,7 @@ fn main() -> none uses io
 | `match e` with an indented arm for each case | chooses by shape |
 | `for x in e`, `for (a, b) in e` with a block | repeats for each item |
 | `while c` with a block | repeats while true |
+| `break`, `continue` | leaves the loop, or goes on with its next round |
 | `return e`, `return` | leaves the function |
 
 ## Types
@@ -82,7 +83,7 @@ fn main() -> none uses io
 
 ## Keywords
 
-`fn let var if then else match for in while return type use pub requires ensures where test uses with and or not true false none`
+`fn let var if then else match for in while break continue return type use pub requires ensures where test uses with and or not true false none`
 
 These can't be used as names. `where` is also the name of a pipeline step.
 

@@ -24,11 +24,11 @@ Non-goals: full formal proofs (see Anthropic's Rattle for that), metaprogramming
 - Numbers: `42`, `3.14`, `1_000_000`, `0xff`.
 - A line that starts with `|` continues the line before it (for long pipelines). Inside `( )`, `[ ]` and `{ }`, line breaks are ignored.
 
-### Keywords (20 total)
+### Keywords (22 total)
 
 ```
 fn  let  var  if  then  else  match  for  in  while
-return  type  use  pub  requires  ensures  where  test  uses  with
+break  continue  return  type  use  pub  requires  ensures  where  test  uses  with
 ```
 
 Literals: `true false none`. Operators: `and or not` (words, not `&& || !`).
@@ -158,6 +158,8 @@ var i = 0
 while i < 10
   i += 1
 ```
+
+`break` leaves the innermost loop and `continue` starts its next round. Like `return`, they can follow `then`, `else` or an arm's `->` on the same line (`if x < 0 then continue`), and give no value, so `let n = if ok then 1 else break` has type `int`. A lambda can't leave a loop around it (E0714).
 
 `match` must be exhaustive: every variant of a sum type, `Ok` and `Err` of a result, `true` and `false`, or a `_` arm. The checker reports missing cases before running, including nested ones like `Err(Bad)`. Patterns: literals, `_`, names, `Variant(a, b)`, `(a, b)` tuples, and `Ok(x)` / `Err(e)`.
 

@@ -1,0 +1,151 @@
+# `break` and `continue`, in every kind of loop and place.
+for x in [1, 2, 3, 4, 5]
+  if x == 2
+    continue
+  if x == 4 then break
+  print(x)
+
+for i in range(10, 0, -3)
+  if i == 7 then continue
+  print("i {i}")
+
+for c in "héllo"
+  if c == "l" then break else print(c)
+
+for (k, v) in {"a": 1, "b": 2, "c": 3}
+  if k == "b" then continue
+  print(k, v)
+
+# the innermost loop only
+for i in range(3)
+  for j in range(5)
+    if j > i then break
+    if (i + j) % 2 == 1 then continue
+    print(i, j)
+  if i == 1 then continue
+  print("after {i}")
+
+var n = 0
+var seen: [str] = []
+
+while true
+  n += 1
+  if n % 2 == 0 then continue
+  let word = "w{n}"
+  if n > 9
+    print("leaving at {word}")
+    break
+  seen += [word]
+
+print(n, seen)
+
+# in a match, as an arm or a part of a value
+type Cmd = Say(text: str) | Skip | Stop
+
+for c in [Say("a"), Skip, Say("b"), Stop, Say("never")]
+  let text = match c
+    Say(t) -> t.upper
+    Skip -> continue
+    Stop -> break
+  print(text)
+
+for s in ["4", "x", "5"]
+  let v = if s.is_digits then int(s) else continue
+  print(v * 2)
+
+# with `return` in the same places
+fn sign(x: int) -> str uses io
+  if x < 0 then return "minus"
+  if x == 0 then return "zero" else print("not zero")
+  "plus"
+
+print(sign(-1), sign(0), sign(3))
+
+fn show(xs: [int?]) -> none uses io
+  for x in xs
+    match x
+      none -> return
+      v if v > 5 -> continue
+      v -> print("v {v}")
+    print("next")
+  print("end")
+
+show([some_int(1), some_int(9), none, some_int(2)])
+show([some_int(1)])
+
+fn some_int(x: int) -> int? = x
+
+fn find_pair(xs: [int], want: int) -> (int, int)?
+  var found: (int, int)? = none
+  for (i, a) in xs | enumerate
+    for (j, b) in xs | enumerate
+      if j <= i or a + b != want then continue
+      found = (a, b)
+      break
+    if found != none then break
+  found
+
+print(find_pair([1, 5, 7, 3], 10), find_pair([1], 2))
+
+# a loop inside a lambda has its own `break`
+let upto: int -> int = m ->
+  var t = 0
+  for i in range(100)
+    if i == m then break
+    t += i
+  t
+
+for m in [3, 5]
+  if m == 5 then continue
+  print(upto(m))
+
+# changes made before leaving stay, also for lists a loop only indexes
+var grid = [1, 2, 3, 4]
+
+for i in range(2)
+  for j in range(2)
+    if grid[2 * i + j] == 3 then break
+    grid[2 * i + j] = 0
+
+print(grid)
+
+var xs = [5, 6, 7]
+
+for i in range(3)
+  xs[i] += 1
+  if xs[i] == 7
+    xs[2] = 100
+    break
+
+print(xs)
+
+# the condition isn't inside its own loop: this leaves the outer one
+for i in range(3)
+  var k = 0
+  while (if i == 1 then break else k < 2)
+    k += 1
+  print("i {i} k {k}")
+
+# code after a jump never runs
+for i in range(2)
+  print("before")
+  continue
+  print("never")
+
+# closures made before leaving keep working
+var fs: [() -> int] = []
+
+for i in range(5)
+  if i == 2 then break
+  var m = i * 10
+  fs += [() -> m]
+  m += 1
+
+print(fs | map (f -> f()))
+
+test "break"
+  var last = 0
+  for i in range(10)
+    if i == 3 then break
+    last = i
+  last == 2

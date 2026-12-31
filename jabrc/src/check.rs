@@ -109,6 +109,8 @@ pub fn builtin_names() -> Vec<&'static str> {
     v
 }
 
+const LAMBDA_LOOP_FIX: &str = "a lambda is a function of its own, so it can't leave the loop around it: use a `for` loop instead of the lambda";
+
 /// What to do instead when an operator can't work on a type letter.
 fn letter_fix(types: &[&Ty]) -> Option<String> {
     types.iter().find_map(|t| match t {
@@ -317,6 +319,8 @@ struct Checker<'p> {
     numeric: Vec<bool>,
     errors: Vec<JabrError>,
     ret: Option<Ty>,
+    /// 2 in a loop, 1 in a lambda in a loop, else 0
+    in_loop: u8,
     fn_name: Option<String>,
     /// "return value of fn f" while checking a fn without a result type
     no_ret: Option<String>,
@@ -344,6 +348,7 @@ impl<'p> Checker<'p> {
             numeric: vec![],
             errors: vec![],
             ret: None,
+            in_loop: 0,
             fn_name: None,
             no_ret: None,
             fn_cache: HashMap::new(),
@@ -946,6 +951,12 @@ impl<'p> Checker<'p> {
         self.letters = vec![];
     }
 
+    fn loop_body(&mut self, body: &Expr, sc: &Rc<Scope>) {
+        let saved = std::mem::replace(&mut self.in_loop, 2);
+        self.infer(body, sc);
+        self.in_loop = saved;
+    }
+
     fn check_bool(&mut self, e: &Expr, sc: &Rc<Scope>, ctx: &str, code: &str) {
         let t = self.infer(e, sc);
         if !self.accepts(&Ty::Bool, &t, false) {
@@ -1061,7 +1072,7 @@ impl<'p> Checker<'p> {
                         );
                         self.err(last.line, last.col, msg, "E0401", None);
                     }
-                } else if matches!(last.k, E::Return(_)) {
+                } else if matches!(last.k, E::Return(_) | E::Break | E::Continue) {
                     self.infer(last, &bsc);
                 } else {
                     self.check(last, expected, &bsc, ctx, ret);
@@ -1086,10 +1097,11 @@ impl<'p> Checker<'p> {
                         for (name, pt) in params.iter().zip(f.params.iter()) {
                             lsc.set(name, pt.clone(), false);
                         }
-                        let saved = self.ret.take();
+                        let saved = (self.ret.take(), self.in_loop);
+                        self.in_loop = self.in_loop.min(1);
                         self.ret = Some(f.ret.clone());
                         self.check(body, &f.ret, &lsc, "the lambda's result", true);
-                        self.ret = saved;
+                        (self.ret, self.in_loop) = saved;
                         return;
                     }
                 }
@@ -1154,10 +1166,11 @@ impl<'p> Checker<'p> {
                     lsc.set_at(name, v.clone(), false, e.line, e.col);
                     ps.push(v);
                 }
-                let saved = self.ret.take();
+                let saved = (self.ret.take(), self.in_loop);
+                self.in_loop = self.in_loop.min(1);
                 self.ret = Some(self.fresh(false));
                 let b = self.infer(body, &lsc);
-                self.ret = saved;
+                (self.ret, self.in_loop) = saved;
                 Ty::Fn(Rc::new(FnTy { params: ps, ret: b, names: None, label: "this function".into(), letters: vec![] }))
             }
             E::Call(f, args, kwargs) => self.i_call(e, f, args, kwargs, sc),
@@ -1261,13 +1274,21 @@ impl<'p> Checker<'p> {
                 };
                 let fsc = Scope::new(Some(sc));
                 self.bind_pattern(pat, &elem, &fsc, false);
-                self.infer(body, &fsc);
+                self.loop_body(body, &fsc);
                 Ty::NoneT
             }
             E::While(cond, body) => {
                 self.check_bool(cond, sc, "a while condition", "E0407");
-                self.infer(body, sc);
+                self.loop_body(body, sc);
                 Ty::NoneT
+            }
+            E::Break | E::Continue => {
+                if self.in_loop != 2 {
+                    let word = if matches!(e.k, E::Break) { "break" } else { "continue" };
+                    let fix = (self.in_loop == 1).then(|| LAMBDA_LOOP_FIX.to_string());
+                    self.err(e.line, e.col, format!("`{}` used outside a loop", word), "E0714", fix);
+                }
+                Ty::Any
             }
             E::Return(value) => {
                 let Some(r) = self.ret.clone() else {

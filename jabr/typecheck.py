@@ -16,7 +16,7 @@ Error codes match the runtime ones, so the same fix advice applies.
 from .errors import JabrError
 from .lexer import Lexer
 from .nodes import (
-    Assign, Attr, Binary, Block, Call, FnDef, For, If, Index, Lambda, Let, ListLit, Lit,
+    Assign, Attr, Binary, Block, Call, FnDef, For, If, Index, Jump, Lambda, Let, ListLit, Lit,
     MapLit, Match, Name, Pipe, PBind, PCtor, PGuard, PList, PLit, PTuple, PWild, Return, Str, TFn, TList,
     TKnown, TMap, TName, TOpt, TResult, Try, TTuple, TupleLit, TypeDef, Unary, While, With,
     fn_letters, is_letter,
@@ -226,6 +226,8 @@ class Scope:
         return out
 
 
+LAMBDA_LOOP_FIX = ("a lambda is a function of its own, so it can't leave the loop around it: "
+                   "use a `for` loop instead of the lambda")
 STATEMENTS = (Let, Assign, For, While)
 
 
@@ -244,6 +246,7 @@ class Checker:
         self.errors = []
         self.next_id = 0
         self.no_ret = None  # "return value of fn f" while checking a fn without a result type
+        self.loop = None  # "loop" in a loop, "lambda" in a lambda in a loop
         self.ret = None  # expected return type of the current fn; None at top level
         self.fn_name = None
         self._fn_cache = {}
@@ -706,7 +709,7 @@ class Checker:
                 if not self.accepts(expected, NONE):
                     self.err(last, f"{ctx}: the block ends with a statement, so it gives none; "
                                    f"expected {self.fmt(expected)}", "E0401")
-            elif isinstance(last, Return):
+            elif isinstance(last, (Return, Jump)):
                 self.infer(last, bsc)
             else:
                 self.check(last, expected, bsc, ctx, ret)
@@ -723,10 +726,10 @@ class Checker:
                 lsc = Scope(sc)
                 for name, pt in zip(e.params, exp.params):
                     lsc.vars[name] = (pt, False)
-                saved = self.ret
-                self.ret = exp.ret
+                saved = self.ret, self.loop
+                self.ret, self.loop = exp.ret, self.loop and "lambda"
                 self.check(e.body, exp.ret, lsc, "the lambda's result", ret=True)
-                self.ret = saved
+                self.ret, self.loop = saved
                 return
         if c is ListLit and type(self.prune(expected)) is ListT:
             elem = self.prune(expected).elem
@@ -805,10 +808,10 @@ class Checker:
             v = self.fresh()
             lsc.vars[name] = (v, False)
             params.append(v)
-        saved = self.ret
-        self.ret = self.fresh()
+        saved = self.ret, self.loop
+        self.ret, self.loop = self.fresh(), self.loop and "lambda"
         body = self.infer(e.body, lsc)
-        self.ret = saved
+        self.ret, self.loop = saved
         return FnT(params, body)
 
     # ----- calls -----
@@ -1297,13 +1300,23 @@ class Checker:
             elem = ANY
         fsc = Scope(sc)
         self.bind_pattern(e.pattern, elem, fsc)
-        self.infer(e.body, fsc)
+        self.loop_body(e.body, fsc)
         return NONE
+
+    def loop_body(self, body, sc):
+        saved, self.loop = self.loop, "loop"
+        self.infer(body, sc)
+        self.loop = saved
 
     def i_While(self, e, sc):
         self.check_bool(e.cond, sc, "a while condition", "E0407")
-        self.infer(e.body, sc)
+        self.loop_body(e.body, sc)
         return NONE
+
+    def i_Jump(self, e, sc):
+        if self.loop != "loop":
+            self.err(e, f"`{e.word}` used outside a loop", "E0714", fix=LAMBDA_LOOP_FIX if self.loop else None)
+        return ANY
 
     def i_Return(self, e, sc):
         if self.ret is None:

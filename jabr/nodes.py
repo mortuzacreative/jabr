@@ -198,6 +198,14 @@ class While(Node):
 
 
 @node
+class Jump(Node):
+    """`break` or `continue`."""
+    word: str
+    line: int = 0
+    col: int = 0
+
+
+@node
 class Return(Node):
     value: Any
     line: int = 0

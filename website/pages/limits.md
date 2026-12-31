@@ -6,7 +6,6 @@ What Jabr 0.1 doesn't do yet, and where the versions differ.
 
 | Missing | Instead |
 |---|---|
-| `break` and `continue` | The loop's condition, or `return` from a function |
 | Records and sum types with type letters (`Pair(a, b)`) | A tuple, or a type for each use; [functions can have them](functions.md#functions-for-any-type) |
 | Functions inside functions | A lambda, or another function in the file |
 | Default values for parameters | A second function |

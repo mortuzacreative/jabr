@@ -726,6 +726,8 @@ struct Fb<'a, 'p> {
     depth: u32,
     /// for `return`: the depth of the function's own block, the result local and type
     ret: Option<(u32, Option<u32>, Ty)>,
+    /// the loops around the code: the depths `break` and `continue` leave
+    loops: Vec<(u32, u32)>,
     /// inside an inlined lambda (types of its expressions depend on where it's used)
     in_lambda: u32,
     memo: HashMap<usize, Ty>,
@@ -765,6 +767,7 @@ impl<'a, 'p> Fb<'a, 'p> {
             nparams: params.len() as u32,
             scopes: vec![HashMap::new()],
             depth: 0,
+            loops: vec![],
             ret: None,
             in_lambda: 0,
             memo: HashMap::new(),
@@ -1210,7 +1213,7 @@ impl<'a, 'p> Fb<'a, 'p> {
         let code = std::mem::take(&mut self.code);
         let (locals, slots, errors) = (self.locals.len(), self.slots, self.cx.errors.len());
         let (scopes, depth, allocs, hoisted) = (self.scopes.clone(), self.depth, self.allocs, self.hoisted.clone());
-        let mirror = self.mirror.clone();
+        let (mirror, loops) = (self.mirror.clone(), self.loops.clone());
         self.scratch += 1;
         let r = f(self);
         self.scratch -= 1;
@@ -1223,6 +1226,7 @@ impl<'a, 'p> Fb<'a, 'p> {
         }
         self.scopes = scopes;
         self.mirror = mirror;
+        self.loops = loops;
         self.depth = depth;
         self.allocs = allocs;
         self.hoisted = hoisted;
@@ -1715,7 +1719,7 @@ impl<'a, 'p> Fb<'a, 'p> {
                 self.op(0x45);
                 self.br_if(1);
                 self.scopes.push(HashMap::new());
-                self.gen_as(body, &Ty::None)?;
+                self.loop_body(body, self.depth - 2)?;
                 self.scopes.pop();
                 self.loop_end(before);
                 self.br(0);
@@ -1725,6 +1729,12 @@ impl<'a, 'p> Fb<'a, 'p> {
                 Ok(Ty::None)
             }
             E::For(pat, iter, body) => self.gen_for(pat, iter, body),
+            E::Break | E::Continue => {
+                let Some(&(exit, next)) = self.loops.last() else { return self.cx.unsupported(e.line, e.col, "`break` or `continue` here") };
+                let to = if matches!(e.k, E::Break) { exit } else { next };
+                self.br(self.depth - to - 1);
+                Ok(Ty::Never)
+            }
             E::Return(v) => {
                 let Some((depth, result, t)) = self.ret.clone() else { return self.cx.unsupported(e.line, e.col, "`return` here") };
                 match (v, result) {
@@ -2845,12 +2855,24 @@ impl<'a, 'p> Fb<'a, 'p> {
         self.each(list, &item, &mut |fb, x, _| {
             fb.scopes.push(HashMap::new());
             fb.bind_pat(pat, x, &item, false)?;
-            fb.gen_as(body, &Ty::None)?;
+            fb.loop_body(body, fb.depth - 2)?;
             fb.scopes.pop();
             Ok(())
         })?;
         self.unhoist(hoisted);
         Ok(Ty::None)
+    }
+
+    /// A loop's body, in a block of its own that `continue` leaves. `exit` is the depth of the
+    /// block around the loop, for `break`.
+    fn loop_body(&mut self, body: &Expr, exit: u32) -> R<()> {
+        let next = self.depth;
+        self.begin(0x02, &Ty::None);
+        self.loops.push((exit, next));
+        self.gen_as(body, &Ty::None)?;
+        self.loops.pop();
+        self.end();
+        Ok(())
     }
 
     fn for_range(&mut self, pat: &Pat, iter: &Expr, args: &[&Expr], body: &Expr) -> R<Ty> {
@@ -2874,7 +2896,7 @@ impl<'a, 'p> Fb<'a, 'p> {
         self.get(i);
         self.set(x);
         self.bind_pat(pat, x, &Ty::Int, false)?;
-        self.gen_as(body, &Ty::None)?;
+        self.loop_body(body, self.depth - 2)?;
         self.scopes.pop();
         self.get(i);
         self.get(step);
@@ -5046,10 +5068,10 @@ fn arm_type(st: &Ty, arms: &[(Pat, Expr)], i: usize) -> Ty {
     st.clone()
 }
 
-/// Whether control can't reach the end of e (it ends in `return` on every path).
+/// Whether control can't reach the end of e (it ends in `return`, `break` or `continue` on every path).
 fn always_returns(e: &Expr) -> bool {
     match &e.k {
-        E::Return(_) => true,
+        E::Return(_) | E::Break | E::Continue => true,
         E::Block(items) => items.last().is_some_and(always_returns),
         E::If(_, t, Some(f)) => always_returns(t) && always_returns(f),
         _ => false,

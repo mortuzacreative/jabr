@@ -353,7 +353,7 @@ use main
 
 ## While running (E07)
 
-These are found when the program runs, except for E0702, E0704, E0705 and E0713, which the checker finds first.
+These are found when the program runs, except for E0702, E0704, E0705, E0713 and E0714, which the checker finds first.
 
 ### E0702: ? where it can't pass anything up
 
@@ -451,6 +451,15 @@ main.jabr:1:24: error[E0711]: stack overflow: more than 100000 nested calls (in 
 
 ```jabr error E0713
 return 5
+```
+
+### E0714: break or continue outside a loop
+
+`break` and `continue` only work inside a `for` or `while`. A lambda is a function of its own, so it can't leave the loop around it: use a `for` loop instead of the lambda.
+
+```jabr error E0714
+for limit in [2, 3]
+  print([1, 2, 3] | map (x -> if x == limit then break else x))
 ```
 
 ## Compiling (E08)
