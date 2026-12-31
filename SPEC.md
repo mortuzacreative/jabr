@@ -128,7 +128,7 @@ Pipelines bind tighter than comparisons, so `xs | count > 0` means `(xs | count)
 
 Arguments after a pipe function are separated by spaces, so a call inside them needs its `(` touching the name: `xs | reduce 0 ((acc, x) -> acc + x)` passes `0` and the lambda.
 
-Standard pipeline functions: `map where sort sort_by sort_desc sort_desc_by group_by count_by take skip first last sum count any all find reduce zip enumerate flat unique reverse join min max somes`. `somes` keeps the values of a list of optionals and drops the `none`s: `[1, none, 3] | somes` is `[1, 3]`.
+Standard pipeline functions: `map where sort sort_by sort_desc sort_desc_by group_by count_by take skip first last sum count any all find reduce zip enumerate flat unique reverse join min max somes`. `somes` keeps the values of a list of optionals and drops the `none`s: with `let xs: [int?] = [1, none, 3]`, `xs | somes` is `[1, 3]`.
 
 ---
 

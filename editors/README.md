@@ -63,6 +63,5 @@ point it at the command `JABR lsp` for files ending in `.jabr`.
 
 ## What it doesn't do yet
 
-Rename, find references and signature help aren't implemented; the server answers those
-requests with a "not supported" error, which editors ignore. Hover shows a field access
-(`u.name`) only for the name before the dot.
+There's no signature help; the server answers that request with a "not supported" error, which
+editors ignore. Hover shows a field access (`u.name`) only for the name before the dot.

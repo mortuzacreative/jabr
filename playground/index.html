@@ -18,6 +18,8 @@ h1{margin:0;font-size:clamp(28px,4vw,40px);line-height:1.05;font-weight:800;lett
 header p{margin:0;flex:1 1 260px;font-size:15px;max-width:52ch}
 .bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 button,select{font:600 16px "Schibsted Grotesk",system-ui,sans-serif;min-height:44px;padding:0 16px;border:2px solid #0b0b0b;border-radius:0;background:#fff;color:#0b0b0b;cursor:pointer}
+#docs{color:#04140d;font-weight:600;padding:10px 4px}
+#docs[hidden]{display:none}
 button.go{background:#0b0b0b;color:#fff}
 button:disabled{opacity:.45;cursor:default}
 button:focus-visible,select:focus-visible,textarea:focus-visible,.err:focus-visible{outline:3px solid #ffd6e0;outline-offset:2px}
@@ -46,6 +48,7 @@ textarea{flex:1;width:100%;resize:none;border:0;padding:14px 16px;background:var
   <h1>Jabr playground</h1>
   <p>Errors appear as you type. Run compiles your program to WebAssembly and runs it right here; nothing is sent anywhere.</p>
   <div class="bar">
+    <a id="docs" href="../index.html" hidden>Documentation</a>
     <select id="example" aria-label="Example program"></select>
     <button id="fmt" type="button" disabled>Format</button>
     <button id="stop" type="button" disabled>Stop</button>
@@ -181,7 +184,11 @@ $("example").innerHTML = EXAMPLES.map(([n], i) => `<option value="${i}">${n}</op
 
 let saved = null;
 try { saved = localStorage.getItem("jabr-playground"); } catch {}
+// a link from the documentation brings its program along: #code=...
+const linked = location.hash.startsWith("#code=");
+try { if (linked) saved = decodeURIComponent(location.hash.slice(6)); } catch {}
 src.value = saved ?? EXAMPLES[0][1];
+$("docs").hidden = !linked;
 
 let jabr = null, worker = null, timer = 0;
 

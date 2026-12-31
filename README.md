@@ -2,7 +2,7 @@
 
 A compact, AI-first programming language: Python-like brevity, strong types, contracts, and effects in every function signature. See [SPEC.md](SPEC.md) for the language design.
 
-**New here? Start with [GUIDE.md](GUIDE.md)**, a twenty-minute tour where every example runs.
+**New here? Start with [GUIDE.md](GUIDE.md)**, a twenty-minute tour where every example runs. The full documentation is in [website/pages](website/pages/index.md); see [Documentation](#documentation) for the website.
 
 This folder holds two implementations that behave the same, checked against each other on every test program:
 - **`jabr/`**: the reference interpreter, in Python. It's slow, but it fixes the language's behaviour precisely.
@@ -228,6 +228,18 @@ demo.jabr:11:47: error[E0403]: can't use `*` on int? and int
 demo.jabr:13:36: error[E0401]: return value of fn labels: expected [str], got [int]
 ```
 
+## Documentation
+
+`website/pages/` holds the documentation: the language chapter by chapter, the tools, every built-in function and every error code. This makes the website from it, in `website/out/`:
+
+```powershell
+python website\build.py
+```
+
+It runs every example with the interpreter and natively, and stops if one fails, if the two disagree, if a link goes nowhere, or if a built-in function or error code isn't documented. `--quick` reruns only the examples that changed. To read the result, run `python -m http.server -d website/out 8000` and open http://localhost:8000.
+
+`python website\deploy.py` builds the site and shows what would be published; with `--push` it publishes to the `gh-pages` branch.
+
 ## Layout
 
 | Path | Contents |
@@ -250,6 +262,7 @@ demo.jabr:13:36: error[E0401]: return value of fn labels: expected [str], got [i
 | `tests/fuzz.py` | Random programs, compared across the interpreter, native code and WebAssembly |
 | `tests/compare_wasm.py`, `tests/wasm/`, `jabrc/wasm/` | The WebAssembly target: checks it against native code; the host functions (`host.mjs`) and the Node runner |
 | `jabrc/web/`, `playground/`, `tests/test_web.mjs` | The front end for the browser, the playground page, and its test |
+| `website/` | The documentation site: pages, generator (`build.py`) and publishing (`deploy.py`) |
 | `registry/index.toml` | The package registry: names and git URLs |
 | `packages/` | The packages kept in this repository: `text`, `csv`, `dates` |
 | `bench/` | Speed benchmarks of other languages |
