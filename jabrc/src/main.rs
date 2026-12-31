@@ -1,6 +1,5 @@
 //! Native Jabr toolchain. `jabr check FILE` type-checks; `jabr run FILE` compiles to machine code (Cranelift) and runs;
 //! `jabr build FILE` writes a self-contained executable.
-//! Tests and contract proofs still use the Python version for now.
 
 // Some syntax-tree fields (contract texts, positions) are only used by later phases.
 #![allow(dead_code)]
@@ -38,8 +37,8 @@ fn usage() -> String {
          jabr run FILE [ARGS...] [-- ARGS...]   compile to machine code and run; args() gives\n                     \
          ARGS (after `--`, even ones like --json)\n  \
          jabr build FILE [-o OUT.exe] [--embed]   write a self-contained executable\n  \
-         jabr build FILE --wasm [-o OUT.wasm]   write WebAssembly (run: node jabrc/wasm/run.mjs OUT.wasm)\n  \
-         jabr test FILE     run the file's `test` blocks\n  \
+         jabr build FILE --wasm [-o OUT.wasm]   write WebAssembly (needs Node.js or a browser to run)\n  \
+         jabr test FILE     run the file's `test` blocks, then its contracts with random inputs\n  \
          jabr prove FILE    which contracts hold for every input (needs the Z3 library)\n  \
          jabr lsp           a language server for editors (errors as you type, formatting)\n  \
          jabr new NAME      start a package (jabr.toml, main.jabr)\n  \
@@ -52,7 +51,7 @@ fn usage() -> String {
          --json             print errors as JSON (for tools and AI agents)\n  \
          --embed            build: embed the program and compile it when it starts,\n                     \
          instead of compiling it now (needs no linker)\n\n\
-         Contract tests with random inputs: python -m jabr test FILE\n",
+         Documentation: https://mortuzacreative.github.io/jabr/\n",
         VERSION
     )
 }
@@ -71,9 +70,15 @@ fn report(errors: &[JabrError], p: &Program, json: bool) {
 
 fn main() {
     // an executable made by `jabr build` runs its embedded program
-    if let Some((name, src)) = embed::embedded() {
+    if let Some(bundle) = embed::embedded() {
         let _ = rt::PROGRAM_ARGS.set(std::env::args().skip(1).collect());
-        std::process::exit(run_source(&src, &name, false));
+        std::process::exit(match load_bundle(bundle).and_then(|(p, mid)| compile(&p, mid, false)) {
+            Ok(native) => {
+                native.run();
+                0
+            }
+            Err(code) => code,
+        });
     }
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     // everything after `--` goes to the program (args()) as it is: `jabr run app.jabr -- --json`
@@ -191,7 +196,10 @@ fn read(path: &str) -> Result<String, i32> {
 
 /// Load and type-check a program. Reports errors itself.
 fn load(src: &str, path: &str, json: bool) -> Result<(Program, usize), i32> {
-    let mut p = Program::new();
+    load_into(Program::new(), src, path, json)
+}
+
+fn load_into(mut p: Program, src: &str, path: &str, json: bool) -> Result<(Program, usize), i32> {
     let mid = match p.load_main(src, path) {
         Err(e) => {
             report(&[e], &p, json);
@@ -207,17 +215,23 @@ fn load(src: &str, path: &str, json: bool) -> Result<(Program, usize), i32> {
     Ok((p, mid))
 }
 
-/// Type-check and compile to machine code with Cranelift. Reports errors itself.
-fn compile(src: &str, path: &str, json: bool) -> Result<codegen::Native, i32> {
-    let (p, mid) = load(src, path, json)?;
-    codegen::compile(&p, mid).map_err(|errors| {
-        report(&errors, &p, json);
+fn load_bundle(b: embed::Bundle) -> Result<(Program, usize), i32> {
+    let (name, src) = b.main();
+    let mut p = Program::new();
+    p.bundled = b.modules();
+    load_into(p, &src, &name, false)
+}
+
+/// Compile to machine code with Cranelift. Reports errors itself.
+fn compile(p: &Program, mid: usize, json: bool) -> Result<codegen::Native, i32> {
+    codegen::compile(p, mid).map_err(|errors| {
+        report(&errors, p, json);
         1
     })
 }
 
 fn run_source(src: &str, path: &str, json: bool) -> i32 {
-    match compile(src, path, json) {
+    match load(src, path, json).and_then(|(p, mid)| compile(&p, mid, json)) {
         Ok(native) => {
             native.run();
             0
@@ -235,7 +249,8 @@ fn run(path: &str, json: bool) -> i32 {
 }
 
 /// Check and compile now (so every error shows up at build time), then write the executable:
-/// machine code linked with the runtime, or (with --embed) the toolchain with the source inside.
+/// machine code linked with the runtime, or (with --embed, or where there's no linker) the
+/// toolchain with the source inside.
 fn build(path: &str, out: Option<&str>, embed_mode: bool, json: bool) -> i32 {
     let src = match read(path) {
         Ok(s) => s,
@@ -245,18 +260,22 @@ fn build(path: &str, out: Option<&str>, embed_mode: bool, json: bool) -> i32 {
         Some(o) => std::path::PathBuf::from(o),
         None => std::path::Path::new(path).with_extension(std::env::consts::EXE_EXTENSION),
     };
-    let written = if embed_mode {
-        if let Err(code) = compile(&src, path, json) {
+    let (p, mid) = match load(&src, path, json) {
+        Ok(x) => x,
+        Err(code) => return code,
+    };
+    let no_linker = !embed_mode && !link::available();
+    let bundle = embed::Bundle::of(&p, path, &src);
+    let written = if embed_mode || no_linker {
+        if let Err(code) = compile(&p, mid, json) {
             return code;
         }
-        let name = std::path::Path::new(path).file_name().map_or(path.to_string(), |n| n.to_string_lossy().into_owned());
-        embed::write(&out, &name, &src).map_err(|e| format!("can't write {}: {}", out.display(), e))
+        embed::write(&out, &bundle).map_err(|e| format!("can't write {}: {}", out.display(), e))
     } else {
-        let (p, mid) = match load(&src, path, json) {
-            Ok(x) => x,
-            Err(code) => return code,
-        };
-        let obj = match codegen::compile_object(&p, mid) {
+        // error messages in the program name its files: by their short names, not with this
+        // computer's folders. (Errors reported now do have the full names.)
+        let obj = load_bundle(bundle).ok().and_then(|(p, mid)| codegen::compile_object(&p, mid).ok());
+        let obj = match obj.map_or_else(|| codegen::compile_object(&p, mid), Ok) {
             Ok(o) => o,
             Err(errors) => {
                 report(&errors, &p, json);
@@ -271,6 +290,9 @@ fn build(path: &str, out: Option<&str>, embed_mode: bool, json: bool) -> i32 {
                 println!("{{\"ok\": true, \"errors\": [], \"output\": {}}}", error::json_str(&out.to_string_lossy()));
             } else {
                 println!("built {}", out.display());
+                if no_linker {
+                    println!("(it holds the compiler too, because no linker was found; with Rust's GNU toolchain installed it's about 1 MB)");
+                }
             }
             0
         }
@@ -544,7 +566,11 @@ fn build_wasm(path: &str, out: Option<&str>, json: bool) -> i32 {
     if json {
         println!("{{\"ok\": true, \"errors\": [], \"output\": {}}}", error::json_str(&out.to_string_lossy()));
     } else {
-        println!("built {} (run it with: node jabrc/wasm/run.mjs {})", out.display(), out.display());
+        // the runner is in wasm/ next to jabr.exe in a release, or in jabrc/wasm/ in the repository
+        let exe = std::env::current_exe().unwrap_or_default();
+        let runner = [exe.parent(), exe.ancestors().nth(3)].into_iter().flatten().map(|d| d.join("wasm").join("run.mjs")).find(|p| p.exists());
+        let runner = runner.map_or("jabrc/wasm/run.mjs".to_string(), |p| p.to_string_lossy().into_owned());
+        println!("built {} (run it with: node \"{}\" {})", out.display(), runner, out.display());
     }
     0
 }

@@ -33,7 +33,7 @@ The interpreter, native code and WebAssembly give the same output and errors, an
 | A built-in function passed as a value to your own function | works | not supported; use a lambda such as `(a, b) -> max(a, b)` |
 | A function that might use a top-level variable before it's set | an error if it happens | refused; move the variable up |
 
-"Not supported" always means a clear error ([E0801](error-codes.md#e0801-not-supported-when-compiling)) when compiling. WebAssembly also has no files, JSON, HTTP or environment variables.
+"Not supported" always means a clear error ([E0801](error-codes.md#e0801-not-supported-when-compiling)) when compiling. WebAssembly also has no files, JSON, HTTP, keyboard input, arguments or environment variables.
 
 ## Contracts
 

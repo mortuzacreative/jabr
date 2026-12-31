@@ -65,7 +65,7 @@ jabr build app.jabr -o app.exe
 |---|---|
 | (none) | A standalone `.exe` of about 1 MB |
 | `--wasm` | A [WebAssembly](building.md#webassembly) module |
-| `--embed` | A 10 MB `.exe` that compiles the program when it starts; building it needs no linker |
+| `--embed` | A 9 MB `.exe` that compiles the program when it starts; made automatically when there's [no linker](building.md#with-and-without-a-linker) |
 | `-o NAME` | Where to write it |
 
 ## jabr fmt

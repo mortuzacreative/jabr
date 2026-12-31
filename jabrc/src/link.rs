@@ -13,6 +13,9 @@ const SYSTEM_LIBS: &[&str] = &[
     "-lmingwex", "-luser32", "-lkernel32",
 ];
 
+/// The linker, in the Rust GNU toolchain's folder.
+const GCC: &str = "lib/rustlib/x86_64-pc-windows-gnu/bin/self-contained/x86_64-w64-mingw32-gcc.exe";
+
 /// The runtime library: $JABR_RT_LIB, or libjabr_rt.a next to this executable.
 fn runtime_lib() -> Result<PathBuf, String> {
     if let Ok(p) = std::env::var("JABR_RT_LIB") {
@@ -41,7 +44,11 @@ fn sysroot() -> Option<PathBuf> {
             if out.status.success() {
                 let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
                 if !s.is_empty() {
-                    return Some(PathBuf::from(s));
+                    // another toolchain may be the default: the GNU one is next to it
+                    let root = PathBuf::from(s);
+                    let gnu = root.with_file_name("stable-x86_64-pc-windows-gnu");
+                    let has_linker = |r: &Path| r.join(GCC).exists();
+                    return Some(if !has_linker(&root) && has_linker(&gnu) { gnu } else { root });
                 }
             }
         }
@@ -65,7 +72,7 @@ fn linker() -> Result<(PathBuf, Vec<PathBuf>), String> {
     }
     match &root {
         Some(r) => {
-            let gcc = r.join("lib/rustlib/x86_64-pc-windows-gnu/bin/self-contained/x86_64-w64-mingw32-gcc.exe");
+            let gcc = r.join(GCC);
             if gcc.exists() {
                 Ok((gcc, dirs))
             } else {
@@ -74,6 +81,11 @@ fn linker() -> Result<(PathBuf, Vec<PathBuf>), String> {
         }
         None => Err("no Rust toolchain found (rustc), which provides the linker; install Rust, or use `jabr build --embed`".into()),
     }
+}
+
+/// Can `link` work here? (Without the Rust toolchain it can't.)
+pub fn available() -> bool {
+    runtime_lib().is_ok() && linker().is_ok_and(|(_, dirs)| dirs.iter().any(|d| d.join("crt2.o").exists()))
 }
 
 /// Link the object file `obj` with the runtime into the executable `out`.

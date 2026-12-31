@@ -99,6 +99,10 @@ pub struct Program {
     pub dots: HashMap<(usize, usize, usize), Option<(usize, String)>>,
     /// Texts to use instead of files (unsaved ones in an editor), by `overlay_key`.
     pub overlay: HashMap<String, String>,
+    /// Each `use` so far: (the file it's in, the module's dotted name, the file it loaded).
+    pub uses: Vec<(String, String, String)>,
+    /// In an executable that holds its program: (file, dotted name) to the module's file and text.
+    pub bundled: HashMap<(String, String), (String, String)>,
     loaded: HashMap<PathBuf, usize>,
     loading: HashSet<PathBuf>,
 }
@@ -134,6 +138,8 @@ impl Program {
             facts: HashMap::new(),
             dots: HashMap::new(),
             overlay: HashMap::new(),
+            uses: vec![],
+            bundled: HashMap::new(),
             loaded: HashMap::new(),
             loading: HashSet::new(),
         };
@@ -286,7 +292,12 @@ impl Program {
         };
         // `use pkg` / `use pkg.mod`: a dependency in the nearest jabr.toml; otherwise a file
         // next to this one
-        let path = match crate::pkg::resolve(&base, &u.path) {
+        let inside = self.bundled.get(&(file.clone(), dotted.clone())).cloned();
+        let found = match &inside {
+            Some((f, _)) => Some(Ok(PathBuf::from(f))),
+            None => crate::pkg::resolve(&base, &u.path),
+        };
+        let path = match found {
             Some(Ok(p)) => p,
             Some(Err(msg)) => return Err(at(u.line, u.col, msg, "E0607")),
             None => {
@@ -298,6 +309,7 @@ impl Program {
                 path
             }
         };
+        self.uses.push((file, dotted.clone(), path.to_string_lossy().into_owned()));
         let key = std::path::absolute(&path).unwrap_or(path.clone());
         if self.loading.contains(&key) {
             return Err(at(u.line, u.col, format!("circular import of module '{}'", dotted), "E0609"));
@@ -305,7 +317,7 @@ impl Program {
         let sub = match self.loaded.get(&key) {
             Some(s) => *s,
             None => {
-                let open = self.overlay.get(&overlay_key(&path)).cloned();
+                let open = inside.map(|f| f.1).or_else(|| self.overlay.get(&overlay_key(&path)).cloned());
                 let src = open.map_or_else(|| std::fs::read_to_string(&path), Ok).map_err(|_| {
                     at(u.line, u.col, format!("can't find module '{}' (looked for {})", dotted, path.display()), "E0607")
                 })?;

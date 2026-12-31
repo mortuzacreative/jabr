@@ -2,13 +2,17 @@
 
 A compact, AI-first programming language: Python-like brevity, strong types, contracts, and effects in every function signature. See [SPEC.md](SPEC.md) for the language design.
 
-**New here? Start with [GUIDE.md](GUIDE.md)**, a twenty-minute tour where every example runs. The full documentation is in [website/pages](website/pages/index.md); see [Documentation](#documentation) for the website.
+**New here? Start with [GUIDE.md](GUIDE.md)**, a twenty-minute tour where every example runs. The full documentation is at **https://mortuzacreative.github.io/jabr/**.
 
 This folder holds two implementations that behave the same, checked against each other on every test program:
 - **`jabr/`**: the reference interpreter, in Python. It's slow, but it fixes the language's behaviour precisely.
 - **`jabrc/`**: the native toolchain, in Rust. It compiles to machine code and adds `jabr build`, `fmt`, `lsp`, `new` and `deps`.
 
-## Quick start
+## Install
+
+**Windows:** download [jabr-0.1.0-windows-x64.zip](https://github.com/mortuzacreative/jabr/releases/download/v0.1.0/jabr-0.1.0-windows-x64.zip), unpack it, and run `.\jabr run examples\hello.jabr` in its folder. The [install page](https://mortuzacreative.github.io/jabr/install.html) has the details. Nothing to install: try the [playground](https://mortuzacreative.github.io/jabr/playground/).
+
+## Quick start with the interpreter
 
 Needs Python 3.10 or later. Contract proofs also need `z3-solver` (optional).
 
@@ -82,7 +86,7 @@ Functions can read and change top-level variables, natively and in WebAssembly t
 
 **Fuzzing:** `python tests/fuzz.py` writes random valid programs, runs each one with the interpreter, as native code and as WebAssembly, and reports any program where the output, the error or the exit code isn't the same in all three. It makes a failing program smaller before showing it. `--seed` and `--n` pick the programs, and `--gc-stress` collects garbage at every safe point. The differences it found are fixed and kept as tests (`tests/native/fuzz_found.jabr`, `optional_items.jabr`, `after_block.jabr`). It allows one known difference: an int among floats prints as `2` in the interpreter and `2.0` elsewhere.
 
-**WebAssembly:** `jabr build app.jabr --wasm` writes `app.wasm`, a dependency-free WebAssembly module; `node jabrc/wasm/run.mjs app.wasm` runs it. It covers the whole language except files, JSON, HTTP and the environment: maps, function values and closures, modules and packages, and everything in the paragraphs above. Every check is kept, with the same error messages, `values:` lines and `in fn` traces as native code. Memory is reclaimed by a mark-and-sweep collector in the host code (`jabrc/wasm/host.mjs`), which finds what's in use from a shadow stack the program keeps. In Node, the recursive fib and the sieve run as fast as native code (39 and 91 ms); in a browser, a function that is one long loop runs a few times slower, because the engine's quick first compiler runs it to the end. `python tests/compare_wasm.py` checks every program it can build against native code (93 now, all identical), and `--gc-stress` does it with a collection at every safe point.
+**WebAssembly:** `jabr build app.jabr --wasm` writes `app.wasm`, a dependency-free WebAssembly module; `node jabrc/wasm/run.mjs app.wasm` runs it. It covers the whole language except files, JSON, HTTP, `read_line`, `args` and `env`: maps, function values and closures, modules and packages, and everything in the paragraphs above. Every check is kept, with the same error messages, `values:` lines and `in fn` traces as native code. Memory is reclaimed by a mark-and-sweep collector in the host code (`jabrc/wasm/host.mjs`), which finds what's in use from a shadow stack the program keeps. In Node, the recursive fib and the sieve run as fast as native code (39 and 91 ms); in a browser, a function that is one long loop runs a few times slower, because the engine's quick first compiler runs it to the end. `python tests/compare_wasm.py` checks every program it can build against native code (93 now, all identical), and `--gc-stress` does it with a collection at every safe point.
 
 **Playground:** `playground/` is a web page where you type Jabr and get errors as you type, formatting, and a Run button. The whole front end (lexer, parser, type checker, formatter and the WebAssembly backend) is compiled to WebAssembly too (`jabrc/web`), so programs are checked, compiled and run in the browser, and nothing is sent anywhere. Build it with `python playground/build.py` (it needs `rustup target add wasm32-unknown-unknown`), then serve the folder: `python -m http.server -d playground`. `node tests/test_web.mjs` checks that the browser front end gives the same errors as `jabr check`.
 
@@ -240,6 +244,10 @@ It runs every example with the interpreter and natively, and stops if one fails,
 
 `python website\deploy.py` builds the site and shows what would be published; with `--push` it publishes to the `gh-pages` branch.
 
+## Releases
+
+`python tools\release.py` builds the Windows download in `dist/` and tests it in an empty folder, with nothing but Windows on the `PATH`. [CHANGELOG.md](CHANGELOG.md) lists what each release brings.
+
 ## Layout
 
 | Path | Contents |
@@ -263,6 +271,7 @@ It runs every example with the interpreter and natively, and stops if one fails,
 | `tests/compare_wasm.py`, `tests/wasm/`, `jabrc/wasm/` | The WebAssembly target: checks it against native code; the host functions (`host.mjs`) and the Node runner |
 | `jabrc/web/`, `playground/`, `tests/test_web.mjs` | The front end for the browser, the playground page, and its test |
 | `website/` | The documentation site: pages, generator (`build.py`) and publishing (`deploy.py`) |
+| `tools/release.py` | Makes and tests the Windows download |
 | `registry/index.toml` | The package registry: names and git URLs |
 | `packages/` | The packages kept in this repository: `text`, `csv`, `dates` |
 | `bench/` | Speed benchmarks of other languages |

@@ -8,13 +8,21 @@ Turn a program into an `.exe` that runs on its own, or into WebAssembly for the 
 jabr build app.jabr
 ```
 
-This writes `app.exe`, about 1 MB. It runs on any 64-bit Windows computer with nothing else installed, and includes all the program's modules and packages. It starts in about 17 ms.
+This writes `app.exe`, about 1 MB [with a linker](#with-and-without-a-linker). It runs on any 64-bit Windows computer with nothing else installed, and includes all the program's modules and packages. It starts in about 17 ms.
 
 - All errors the checker can find are reported when you build.
 - Every safety check stays in: contracts, overflow, list positions, division by zero.
-- Your source isn't in the file, except for the lines quoted in error messages.
+- Your source isn't in the small file, except for the lines quoted in error messages.
 
-Building needs the linker from Rust's GNU toolchain. Without it, `jabr build app.jabr --embed` makes a larger file (10 MB) that compiles the program when it starts.
+### With and without a linker
+
+The small file needs a linker, which Jabr takes from Rust's GNU toolchain if you have it. Install [Rust](https://rustup.rs), then:
+
+```powershell
+rustup toolchain install stable-x86_64-pc-windows-gnu
+```
+
+Without a linker, `jabr build` makes a file of about 9 MB that holds the compiler too, and compiles the program each time it starts. It needs nothing else either, and it does contain your source. `--embed` asks for this kind of file.
 
 ## WebAssembly
 
@@ -25,8 +33,10 @@ jabr build app.jabr --wasm
 This writes `app.wasm`. Run it with [Node.js](https://nodejs.org):
 
 ```powershell
-node jabrc/wasm/run.mjs app.wasm
+node C:\jabr\wasm\run.mjs app.wasm
 ```
+
+`run.mjs` is in the `wasm` folder of the download, or `jabrc/wasm` in the repository. `jabr build` prints the full command.
 
 In a web page, use `runModule` from [jabrc/wasm/host.mjs](https://github.com/mortuzacreative/jabr/blob/main/jabrc/wasm/host.mjs), which supplies printing, text and memory management:
 
@@ -41,7 +51,7 @@ const code = await runModule(
 );
 ```
 
-The whole language works, with the same output and error messages, except what a web page can't do: files, JSON, HTTP and environment variables. Run long programs in a [Web Worker](https://developer.mozilla.org/en-US/docs/Web/API/Web_Workers_API), so that the page stays responsive. The [playground](playground/index.html) works this way.
+The whole language works, with the same output and error messages, except what a web page can't do: files, JSON, the network, keyboard input, arguments and environment variables. Run long programs in a [Web Worker](https://developer.mozilla.org/en-US/docs/Web/API/Web_Workers_API), so that the page stays responsive. The [playground](playground/index.html) works this way.
 
 ## How it works
 

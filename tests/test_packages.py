@@ -234,6 +234,29 @@ class Packages(unittest.TestCase):
             commit("four", "--amend")
             self.assertEqual(search(), "four")
 
+    def test_built_programs_hold_all_their_files(self):
+        with tempfile.TemporaryDirectory() as d:
+            app = os.path.join(d, "app")
+            write(os.path.join(app, "jabr.toml"), '[package]\nname = "app"\n\n[dependencies]\nutil = { path = "../util" }\n')
+            write(os.path.join(d, "util", "lib.jabr"), "use more\n\npub fn f(n: int) -> int = more.g(n)\n")
+            write(os.path.join(d, "util", "more.jabr"), "pub fn g(n: int) -> int = div(10, n)\n")
+            write(os.path.join(app, "lib.jabr"), "pub fn f(n: int) -> int = n * 2\n")
+            write(os.path.join(app, "main.jabr"), "use util\nuse lib\n\nprint(util.f(5), lib.f(5))\nprint(util.f(0))\n")
+            away = os.path.join(d, "away")
+            os.makedirs(away)
+            for name, options in (("small.exe", []), ("big.exe", ["--embed"])):
+                r = sh([NATIVE, "build", "main.jabr", "-o", os.path.join(away, name), *options], app)
+                self.assertEqual(r.returncode, 0, r.stderr)
+            shutil.rmtree(app)
+            shutil.rmtree(os.path.join(d, "util"))
+            for name in ("small.exe", "big.exe"):
+                r = sh([os.path.join(away, name)], away)
+                self.assertEqual(r.stdout, "2 10\n", r.stderr)
+                self.assertIn("E0707", r.stderr)
+                self.assertNotIn(os.path.basename(d), r.stderr)  # short file names only
+                with open(os.path.join(away, name), "rb") as fh:
+                    self.assertNotIn(os.path.basename(d).encode(), fh.read())
+
     def test_new_project(self):
         with tempfile.TemporaryDirectory() as d:
             r = sh([NATIVE, "new", "demo"], d)
