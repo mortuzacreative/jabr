@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Contracts - Jabr</title>
+<meta name="description" content="State what a function needs and what it promises. Jabr proves it, tests it, or checks it while running.">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;600;800&amp;family=JetBrains+Mono:wght@400;600&amp;display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="doc">
+<a class="skip" href="#main">Skip to the text</a>
+<header class="bar">
+<button id="menu" type="button" aria-expanded="false" aria-controls="nav">Menu</button>
+<a class="brand" href="index.html">Jabr</a>
+<div class="find"><input id="q" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off"><div id="hits" hidden></div></div>
+<a class="top" href="playground/index.html">Playground</a><a class="top" href="https://github.com/mortuzacreative/jabr">GitHub</a>
+</header>
+<div class="cols">
+<nav id="nav" aria-label="Pages"><h2>Start here</h2><ul><li><a href="index.html">Overview</a></li><li><a href="install.html">Install Jabr</a></li><li><a href="tour.html">A tour of Jabr</a></li></ul><h2>The language</h2><ul><li><a href="values.html">Values and variables</a></li><li><a href="functions.html">Functions</a></li><li><a href="types.html">Types</a></li><li><a href="collections.html">Lists, maps and tuples</a></li><li><a href="pipelines.html">Pipelines</a></li><li><a href="control-flow.html">Conditions and loops</a></li><li><a href="matching.html">Pattern matching</a></li><li><a href="errors.html">Missing values and errors</a></li></ul><h2>Safe by design</h2><ul><li><a href="effects.html">Effects</a></li><li><a href="contracts.html" aria-current=page>Contracts</a></li><li><a href="testing.html">Testing</a></li></ul><h2>Projects and tools</h2><ul><li><a href="modules.html">Modules</a></li><li><a href="packages.html">Packages</a></li><li><a href="cli.html">Command line</a></li><li><a href="building.html">Building programs</a></li><li><a href="editors.html">Editors</a></li><li><a href="ai.html">Jabr with AI agents</a></li></ul><h2>Reference</h2><ul><li><a href="stdlib.html">Standard library</a></li><li><a href="error-codes.html">Error codes</a></li><li><a href="syntax.html">Syntax summary</a></li><li><a href="examples.html">Example programs</a></li><li><a href="performance.html">Performance</a></li><li><a href="limits.html">Limits</a></li></ul></nav>
+<main id="main"><h1>Contracts</h1><p class=lead>State what a function needs and what it promises. Jabr proves it, tests it, or checks it while running.</p>
+<h2 id="requires-and-ensures"><a class="hash" href="#requires-and-ensures" aria-label="Link to this section">#</a>requires and ensures</h2>
+<div class="ex"><pre><code class="jabr"><i class=kw>fn</i> split_bill(total: <i class=typ>int</i>, people: <i class=typ>int</i>) <i class=pun>-&gt;</i> <i class=typ>int</i>
+  <i class=kw>requires</i> people &gt; <i class=num>0</i>
+  <i class=kw>requires</i> total &gt;= <i class=num>0</i>
+  <i class=kw>ensures</i> result * people &gt;= total
+  = div(total + people - <i class=num>1</i>, people)
+
+print(split_bill(<i class=num>100</i>, <i class=num>3</i>))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>34</pre></div></div>
+<ul><li><code>requires</code> is a condition on the arguments. The caller must make it true.</li><li><code>ensures</code> is a condition on the result, which is called <code>result</code>. The function must make it true.</li></ul>
+<p>Both go in the indented block under the signature, before the body. Several conditions can go on one line, separated by commas. After them, write <code>=</code> and an expression, or a block of steps.</p>
+<p>A broken contract names the side that's at fault, with the values involved:</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>fn</i> split_bill(total: <i class=typ>int</i>, people: <i class=typ>int</i>) <i class=pun>-&gt;</i> <i class=typ>int</i>
+  <i class=kw>requires</i> people &gt; <i class=num>0</i>
+  = div(total, people)
+
+<i class=kw>fn</i> per_guest(total: <i class=typ>int</i>, guests: [<i class=typ>str</i>]) <i class=pun>-&gt;</i> <i class=typ>int</i> = split_bill(total, len(guests))
+
+print(per_guest(<i class=num>100</i>, []))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res bad"><b>Error</b><pre>main.jabr:5:60: error[E0301]: requires failed for fn split_bill: people &gt; 0
+  5 | fn per_guest(total: int, guests: [str]) -&gt; int = split_bill(total, len(guests))
+    |                                                            ^
+  values: total = 100, people = 0
+  fix: the caller must pass values where `people &gt; 0` is true
+  in fn split_bill
+  in fn per_guest</pre></div></div>
+<p>For a rule about a single value that comes up often, use a <a href="types.html#types-with-a-rule">type with a rule</a>: <code>type Pos = int where it &gt; 0</code>.</p>
+<h2 id="three-levels-of-checking"><a class="hash" href="#three-levels-of-checking" aria-label="Link to this section">#</a>Three levels of checking</h2>
+<div class="tw"><table class="wide"><thead><tr><th>Level</th><th>When</th><th>What it covers</th></tr></thead><tbody><tr><td data-l="Level">Proof</td><td data-l="When"><code>jabr prove</code>, and before running if Z3 is installed (interpreter)</td><td data-l="What it covers">Every possible input</td></tr><tr><td data-l="Level">Random tests</td><td data-l="When"><code>jabr test</code></td><td data-l="What it covers">100 inputs for each function the prover couldn't settle</td></tr><tr><td data-l="Level">Runtime check</td><td data-l="When">Every call</td><td data-l="What it covers">The values you really have</td></tr></tbody></table></div>
+<p>You write the contract once. The strongest level that can handle it is used, and a proven <code>ensures</code> isn't checked again while running.</p>
+<h2 id="proofs"><a class="hash" href="#proofs" aria-label="Link to this section">#</a>Proofs</h2>
+<p><code>jabr prove FILE</code> shows what holds for every input. It uses the <a href="https://github.com/Z3Prover/z3">Z3</a> solver, which is a separate install: <code>python -m pip install z3-solver</code>.</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>type</i> <i class=typ>Pos</i> = <i class=typ>int</i> <i class=kw>where</i> it &gt; <i class=num>0</i>
+<i class=kw>type</i> <i class=typ>Account</i> = {owner: <i class=typ>str</i>, balance: <i class=typ>int</i>}
+
+<i class=kw>fn</i> deposit(acct: <i class=typ>Account</i>, amt: <i class=typ>Pos</i>) <i class=pun>-&gt;</i> <i class=typ>Account</i>
+  <i class=kw>ensures</i> result.balance == acct.balance + amt
+  = acct <i class=kw>with</i> balance: acct.balance + amt
+
+<i class=kw>fn</i> withdraw(acct: <i class=typ>Account</i>, amt: <i class=typ>Pos</i>) <i class=pun>-&gt;</i> <i class=typ>Account</i>
+  <i class=kw>requires</i> amt &lt;= acct.balance
+  <i class=kw>ensures</i> result.balance == acct.balance - amt
+  = acct <i class=kw>with</i> balance: acct.balance - amt
+
+<i class=kw>fn</i> refund(acct: <i class=typ>Account</i>, paid: <i class=typ>Pos</i>) <i class=pun>-&gt;</i> <i class=typ>Account</i>
+  <i class=kw>requires</i> acct.balance &gt;= <i class=num>0</i>
+  <i class=kw>ensures</i> result.balance == acct.balance
+  = acct <i class=pun>|</i> deposit paid <i class=pun>|</i> withdraw paid</code></pre><div class="acts"><button type="button" class="copy">Copy</button></div><div class="res"><b>jabr prove</b><pre>PROVEN   main.jabr:5  fn deposit: ensures result.balance == acct.balance + amt
+PROVEN   main.jabr:10  fn withdraw: ensures result.balance == acct.balance - amt
+PROVEN   main.jabr:15  fn refund: ensures result.balance == acct.balance
+PROVEN   main.jabr:16  argument 'amt' of deposit: Pos needs it &gt; 0
+PROVEN   main.jabr:16  argument 'amt' of withdraw: Pos needs it &gt; 0
+PROVEN   main.jabr:16  call to withdraw: requires amt &lt;= acct.balance
+
+6 proven, 0 failing, 0 left to runtime checks</pre></div></div>
+<p>Leave out <code>requires acct.balance &gt;= 0</code> and the last proof fails: with a balance of -1, there isn't enough to withdraw. That's easy to overlook, and a proof doesn't.</p>
+<p>When a contract can be broken, you get an example that breaks it:</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>fn</i> smaller(a: <i class=typ>int</i>, b: <i class=typ>int</i>) <i class=pun>-&gt;</i> <i class=typ>int</i>
+  <i class=kw>ensures</i> result &lt;= a <i class=kw>and</i> result &lt;= b
+  = <i class=kw>if</i> a &lt; b <i class=kw>then</i> b <i class=kw>else</i> a</code></pre><div class="acts"><button type="button" class="copy">Copy</button></div><div class="res"><b>jabr prove</b><pre>FAILS    main.jabr:2  fn smaller: ensures result &lt;= a and result &lt;= b
+
+
+0 proven, 1 failing, 0 left to runtime checks</pre></div><div class="res bad"><b>Error</b><pre>main.jabr:2:23: error[E0302]: fn smaller can break its contract: ensures result &lt;= a and result &lt;= b
+  2 |   ensures result &lt;= a and result &lt;= b
+    |                       ^
+  values: a = 1, b = 0, result = 1
+  found_by: proof (Z3), before running
+  fix: for the values shown, the body returns a result that breaks the contract; fix the body or the contract</pre></div></div>
+<h3 id="what-the-prover-understands"><a class="hash" href="#what-the-prover-understands" aria-label="Link to this section">#</a>What the prover understands</h3>
+<p>Whole numbers and booleans, records of them, arithmetic, comparisons, <code>and</code>, <code>or</code>, <code>not</code>, <code>if</code>, <code>with</code>, <code>let</code>, early <code>return</code>, and <code>abs</code>, <code>min</code> and <code>max</code>. When a function calls another, the prover relies on the other's <code>ensures</code>, so proofs work one function at a time.</p>
+<p>Text, lists, floats and loops are left to the other two levels. Those contracts are reported as <code>RUNTIME</code>.</p>
+<h3 id="fixing-a-failed-proof"><a class="hash" href="#fixing-a-failed-proof" aria-label="Link to this section">#</a>Fixing a failed proof</h3>
+<ul><li>If the counterexample can really happen, the code or the contract is wrong. Handle the case.</li><li>If it can't, the prover is missing a fact the caller knows. State it: add a <code>requires</code>, use a type with a rule, or give the function you call an <code>ensures</code>.</li></ul>
+<div class="ex"><pre><code class="jabr"><i class=kw>type</i> <i class=typ>Pos</i> = <i class=typ>int</i> <i class=kw>where</i> it &gt; <i class=num>0</i>
+<i class=kw>type</i> <i class=typ>Account</i> = {owner: <i class=typ>str</i>, balance: <i class=typ>int</i>}
+
+<i class=kw>fn</i> withdraw(acct: <i class=typ>Account</i>, amt: <i class=typ>Pos</i>) <i class=pun>-&gt;</i> <i class=typ>Account</i>
+  <i class=kw>requires</i> amt &lt;= acct.balance
+  = acct <i class=kw>with</i> balance: acct.balance - amt
+
+<i class=kw>fn</i> pay(acct: <i class=typ>Account</i>, bill: <i class=typ>Pos</i>) <i class=pun>-&gt;</i> <i class=typ>Account</i> =
+  <i class=kw>if</i> bill &lt;= acct.balance <i class=kw>then</i> withdraw(acct, bill) <i class=kw>else</i> acct</code></pre><div class="acts"><button type="button" class="copy">Copy</button></div><div class="res"><b>jabr prove</b><pre>PROVEN   main.jabr:9  argument 'amt' of withdraw: Pos needs it &gt; 0
+PROVEN   main.jabr:9  call to withdraw: requires amt &lt;= acct.balance
+
+2 proven, 0 failing, 0 left to runtime checks</pre></div></div>
+<h2 id="random-tests"><a class="hash" href="#random-tests" aria-label="Link to this section">#</a>Random tests</h2>
+<p>For the contracts the prover leaves open, <code>jabr test</code> makes inputs that fit the parameter types and looks for one that breaks the promise. See <a href="testing.html#random-inputs">Testing</a>.</p>
+<h2 id="what-to-put-in-a-contract"><a class="hash" href="#what-to-put-in-a-contract" aria-label="Link to this section">#</a>What to put in a contract</h2>
+<ul><li><b>Limits on inputs</b> the types can't express: not empty, in range, sorted.</li><li><b>How the result relates to the input:</b> same length, never negative, nothing lost.</li><li><b>Not</b> a copy of the body. <code>ensures result == a + b</code> on <code>a + b</code> says nothing new.</li></ul>
+<p>A condition is ordinary Jabr, so it can call your own pure functions.</p>
+<p>Use a contract for a mistake in the program. For something that can happen in normal use, such as bad input from a person, return an <a href="errors.html">error</a> instead.</p>
+<div class="move"><a class="prev" href="effects.html"><span>Previous</span>Effects</a><a class="next" href="testing.html"><span>Next</span>Testing</a></div><p class="edit"><a href="https://github.com/mortuzacreative/jabr/blob/main/website/pages/contracts.md">Suggest a change to this page</a></p></main>
+<aside class="toc" aria-label="On this page"><h2>On this page</h2><ul><li class="l2"><a href="#requires-and-ensures">requires and ensures</a></li><li class="l2"><a href="#three-levels-of-checking">Three levels of checking</a></li><li class="l2"><a href="#proofs">Proofs</a></li><li class="l3"><a href="#what-the-prover-understands">What the prover understands</a></li><li class="l3"><a href="#fixing-a-failed-proof">Fixing a failed proof</a></li><li class="l2"><a href="#random-tests">Random tests</a></li><li class="l2"><a href="#what-to-put-in-a-contract">What to put in a contract</a></li></ul></aside>
+</div>
+<script src="site.js"></script>
+</body>
+</html>

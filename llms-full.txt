@@ -1,0 +1,3758 @@
+# Jabr
+
+A compact, statically typed language with contracts and effects in every function signature. Made to be written by AI and read by people.
+
+## A mistake, caught before running
+
+`pay` can overdraw the account. Nobody wrote a test for that. Jabr's prover found an input that breaks the rule, without running the program:
+
+```jabr prove error E0301
+type Pos = int where it > 0
+type Account = {owner: str, balance: int}
+
+fn withdraw(acct: Account, amt: Pos) -> Account
+  requires amt <= acct.balance
+  ensures result.balance == acct.balance - amt
+  = acct with balance: acct.balance - amt
+
+fn pay(acct: Account, bill: Pos) -> Account = withdraw(acct, bill)
+```
+
+## What you get
+
+- **Short code.** Types are inferred inside functions, data work reads left to right in [pipelines](pipelines.md), and there are no classes, semicolons or braces.
+- **Honest signatures.** A function that reads files or uses the network [says so in its first line](effects.md). Everything else is pure.
+- **No null, no exceptions.** A value that may be missing is `T?`, and an operation that may fail returns `T ! E`. The checker makes you [handle both](errors.md).
+- **Contracts.** `requires`, `ensures` and types like `int where it > 0` are [proven, tested or checked while running](contracts.md).
+- **Native speed.** Programs compile to machine code, a standalone `.exe`, or [WebAssembly](building.md).
+- **Errors that tools can read.** Every error has a stable code, usually a suggested fix, and a [JSON form](ai.md) for editors and AI agents.
+
+## A first look
+
+```jabr
+type User = {name: str, email: str, active: bool}
+
+fn active_emails(users: [User]) -> [str] =
+  users | where .active | map .email.lower | sort
+
+let users = [
+  User("Cy", "Cy@Example.com", true),
+  User("Bob", "bob@example.com", false),
+  User("Ada", "ADA@Example.com", true),
+]
+print(active_emails(users))
+```
+
+Every example in these pages is run by the interpreter and by the native compiler each time the site is built. The output you see is what they printed, and the build fails if the two differ.
+
+## Where to go next
+
+| If you want to | Read |
+|---|---|
+| See the whole language in twenty minutes | [A tour of Jabr](tour.md) |
+| Set it up on your computer | [Install Jabr](install.md) |
+| Look up a function | [Standard library](stdlib.md) |
+| Understand an error message | [Error codes](error-codes.md) |
+| Have an AI write Jabr for you | [Jabr with AI agents](ai.md) |
+
+> Jabr is young: this is version 0.1. The language works and is heavily tested, but details may still change. [Limits](limits.md) lists what's missing.
+
+## The name
+
+Jabr is named after *al-jabr*, from the title of the book by Muhammad ibn Musa al-Khwarizmi (about 820 CE) that gave us the word "algebra". It means "restoring" or "completing".
+
+
+# Install Jabr
+
+Try Jabr in the browser with nothing installed, or set up one of its two toolchains.
+
+## In the browser
+
+The [playground](playground/index.html) checks, formats and runs programs in the page. Nothing is sent anywhere. It has the whole language except files, JSON, the network and environment variables.
+
+## Which toolchain?
+
+| | Interpreter | Native toolchain |
+|---|---|---|
+| Needs | Python 3.10 or later | Rust, to build it once |
+| Speed | Slow, fine for learning | Compiled to machine code |
+| Commands | `run`, `test`, `check`, `prove` | Those, plus `build`, `fmt`, `lsp`, `new`, `add`, `deps`, `search` |
+| Systems | Anywhere Python runs | Windows |
+
+Both behave the same: they are compared on every test program, and on thousands of randomly written ones.
+
+## The interpreter
+
+Get the source:
+
+```powershell
+git clone https://github.com/mortuzacreative/jabr
+```
+
+Then, from the `jabr` folder:
+
+```powershell
+python -m jabr run examples/hello.jabr
+```
+
+On Windows, `.\jabr.cmd run examples\hello.jabr` does the same. There's nothing else to install, except Z3 if you want [contracts proven](contracts.md#proofs):
+
+```powershell
+python -m pip install z3-solver
+```
+
+## The native toolchain
+
+You need [Rust](https://rustup.rs) with its GNU toolchain. From the `jabr` folder:
+
+```powershell
+rustup toolchain install stable-x86_64-pc-windows-gnu
+```
+
+```powershell
+cd jabrc
+```
+
+```powershell
+cargo +stable-x86_64-pc-windows-gnu build --release
+```
+
+The result is `jabrc\target\release\jabr.exe`. Add that folder to your `PATH`, and the command is just `jabr`:
+
+```powershell
+jabr run examples\hello.jabr
+```
+
+The rest of this documentation writes `jabr`. If you use the interpreter, read it as `python -m jabr`.
+
+## Your first program
+
+Save this as `hello.jabr`:
+
+```jabr
+let name = "world"
+print("Hello, {name}!")
+```
+
+Run it with `jabr run hello.jabr`. Then [take the tour](tour.md), or [set up your editor](editors.md) to see errors as you type.
+
+
+# A tour of Jabr
+
+The whole language in about twenty minutes. Each section links to the page with the details.
+
+## Values and names
+
+```jabr
+let name = "Ada"
+var count = 0
+count += 1
+print("hello {name}, count is {count}")
+print(7 / 2, div(7, 2), 2 + 3 * 4, "ab" + "cd", [1, 2] + [3])
+```
+
+- `let` names can't change. `var` names can.
+- Anything in `{...}` inside a string is evaluated.
+- `/` always gives a float. `div` divides whole numbers.
+- Blocks are indented with two spaces.
+
+More: [Values and variables](values.md).
+
+## Functions and types
+
+```jabr
+type User = {name: str, age: int}
+type Shape = Circle(r: float) | Rect(w: float, h: float)
+
+fn area(s: Shape) -> float =
+  match s
+    Circle(r) -> 3.14159 * r * r
+    Rect(w, h) -> w * h
+
+fn birthday(u: User) -> User = u with age: u.age + 1
+
+let ada = User("Ada", 36)
+print(birthday(ada), area(Rect(2.0, 3.0)), ada.name)
+```
+
+- A function that is one expression uses `=`. A longer body is an indented block without `=`, and its last line is the result.
+- `User` is a record. `Shape` is a sum type: a value is one of its variants.
+- `with` makes a changed copy.
+- Parameters and results always have written types. Inside functions, types are inferred.
+
+More: [Functions](functions.md), [Types](types.md).
+
+## Lists and pipelines
+
+```jabr
+let scores = [70, 95, 82, 60, 88]
+print(scores | where (s -> s >= 80) | map (s -> s + 5) | sort)
+print(scores | sum, scores | max, len(scores), scores[0], scores[-1])
+
+let words = "the cat and the hat"
+print(words.split | count_by, words.split | sort | unique)
+```
+
+- `xs | f a` means `f(xs, a)`, so steps read from left to right.
+- `xs.f` also calls `f(xs)`, so `words.split` is `split(words)`.
+- `.name` alone is short for `x -> x.name`.
+
+More: [Lists, maps and tuples](collections.md), [Pipelines](pipelines.md).
+
+## Pattern matching
+
+```jabr
+fn describe(xs: [int]) -> str =
+  match xs
+    [] -> "empty"
+    [x] -> "just {x}"
+    [a, b] if a > b -> "two, going down"
+    [first, ..rest] -> "{first} and {len(rest)} more"
+
+for xs in [[], [5], [3, 1], [1, 2, 3]]
+  print(describe(xs))
+```
+
+A `match` must handle every case. If one is missing, you're told which, before the program runs:
+
+```jabr error E0705
+type Light = Red | Yellow | Green
+
+fn next(l: Light) -> Light =
+  match l
+    Red -> Green
+    Green -> Yellow
+```
+
+More: [Pattern matching](matching.md).
+
+## Missing values and errors
+
+There's no null and there are no exceptions. A value that may be missing has type `T?`. An operation that may fail returns `T ! E`.
+
+```jabr
+type ParseErr = Empty | NotANumber(text: str)
+
+fn parse_age(text: str) -> int ! ParseErr =
+  if text == "" then Empty
+  else if text.is_digits then int(text)
+  else NotANumber(text)
+
+fn total_age(a: str, b: str) -> int ! ParseErr =
+  parse_age(a)? + parse_age(b)?
+
+for (a, b) in [("30", "12"), ("30", ""), ("x", "1")]
+  match total_age(a, b)
+    Ok(n) -> print("total {n}")
+    Err(Empty) -> print("an age is missing")
+    Err(NotANumber(t)) -> print("not a number: {t}")
+
+print(get({"a": 1}, "b"), unwrap_or(get({"a": 1}, "b"), 0))
+```
+
+- Returning a `ParseErr` from this function makes an error. Anything else is a success.
+- `?` passes an error up to the caller.
+
+More: [Missing values and errors](errors.md).
+
+## Contracts
+
+```jabr
+type Pos = int where it > 0
+type Account = {owner: str, balance: int}
+
+fn withdraw(acct: Account, amt: Pos) -> Account
+  requires amt <= acct.balance
+  ensures result.balance == acct.balance - amt
+  = acct with balance: acct.balance - amt
+
+print(withdraw(Account("ada", 100), 30))
+```
+
+`requires` is what the caller must provide, `ensures` is what the function promises, and `Pos` is a type with a rule. Jabr proves these where it can and checks the rest while the program runs. More: [Contracts](contracts.md).
+
+## Tests
+
+```jabr test
+fn slug(title: str) -> str = title.lower.split | join "-"
+
+test "spaces become dashes"
+  slug("Hello big World") == "hello-big-world"
+
+test "no words, no dashes"
+  slug("  ") == ""
+```
+
+Tests sit beside the code. A test passes when its last line is `true`. More: [Testing](testing.md).
+
+## Effects
+
+```jabr
+fn report(path: str) -> none uses fs, io =
+  match read_file(path)
+    Ok(text) -> print("{len(text.lines)} lines")
+    Err(e) -> print("can't read {path}: {e}")
+
+report("does_not_exist.txt")
+```
+
+`uses fs, io` says this function touches files and prints. Leaving it out is an error, so you can trust a signature that doesn't have it. More: [Effects](effects.md).
+
+## A small program
+
+Files, JSON and arguments, together:
+
+```jabr
+type Task = {text: str, done: bool}
+
+fn to_task(j: Json) -> Task? =
+  match (json_get(j, "text"), json_get(j, "done"))
+    (JStr(t), JBool(d)) -> Task(t, d)
+    _ -> none
+
+fn main() -> none uses io
+  let text = r"""[{"text": "write docs", "done": true}, {"text": "ship", "done": false}]"""
+  match parse_json(text)
+    Ok(JList(items)) ->
+      for t in items | map to_task | somes
+        print("[{if t.done then "x" else " "}] {t.text}")
+    _ -> print("not the JSON I expected")
+```
+
+`main` runs after the file's top-level code. There are complete programs on the [Example programs](examples.md) page.
+
+
+# Values and variables
+
+Numbers, text, booleans, the operators on them, and names that hold them.
+
+## Names
+
+```jabr
+let limit = 10
+var total = 0
+total += limit
+total *= 2
+print(limit, total)
+```
+
+`let` makes a name that can't change, and `var` one that can. Use `let` unless you need to change it. The assignment operators are `=`, `+=`, `-=`, `*=` and `/=`.
+
+```jabr error E0604
+let limit = 10
+limit = 20
+```
+
+A name can't be defined twice in the same block. An inner block can use the same name again for a new variable:
+
+```jabr
+let x = 1
+if true
+  let x = 2
+  print("inside", x)
+print("outside", x)
+```
+
+A type can be written after the name. You rarely need to, except to ask for a [type with a rule](types.md#types-with-a-rule) or to give an empty list its item type:
+
+```jabr
+let names: [str] = []
+let ratio: float = 2
+print(names, ratio)
+```
+
+### Naming rules
+
+Names of values and functions start with a lowercase letter, and names of types and variants with a capital. The usual style is `snake_case` and `PascalCase`.
+
+## Values are independent
+
+`let b = a` behaves like a copy, for every type. Changing one never changes the other, so a function can't change a list you passed to it.
+
+```jabr
+var xs = [1, 2]
+let before = xs
+xs[0] = 9
+xs += [3]
+print(xs, before)
+```
+
+This doesn't cost a copy each time: the data is shared until someone changes it.
+
+## Numbers
+
+| Type | What it holds | Written |
+|---|---|---|
+| `int` | whole numbers, 64 bits | `42`, `-7`, `1_000_000`, `0xff` |
+| `float` | decimal numbers, 64 bits | `3.14`, `2.0`, `1e-7` |
+
+```jabr
+print(7 + 2, 7 - 2, 7 * 2, 7 / 2, 7 % 2)
+print(div(7, 2), div(-7, 2), -7 % 2)
+print(1 + 2.5, 0.1 + 0.2, 1e20)
+```
+
+- `/` always gives a `float`, even when both sides are whole. Use `div(a, b)` for whole numbers.
+- `div` rounds down, and `%` has the sign of the right side, as in Python.
+- An `int` is accepted where a `float` is expected. No other type converts by itself.
+- To get an `int` from a `float`, choose how: `int` cuts off the fraction, and `round`, `floor` and `ceil` do what they say.
+
+A result that doesn't fit in 64 bits stops the program instead of giving a wrong number:
+
+```jabr error E0703
+let big = 9223372036854775807
+print(big + 1)
+```
+
+## Text
+
+```jabr
+let who = "Ada"
+print("Hello {who}, that's {len(who)} letters and {1 + 1} is two")
+print("a quote \" a brace \{ a tab\tend")
+print(r"raw: \n and {who} stay as they are")
+print("""several
+lines""")
+```
+
+| Written | Means |
+|---|---|
+| `"..."` | text; `{expression}` is replaced by its value |
+| `r"..."` | raw text: no escapes and no `{...}` |
+| `"""..."""` | text over several lines |
+| `\n`, `\t`, `\r`, `\0` | new line, tab, carriage return, zero character |
+| `\"`, `\\`, `\{`, `\}` | the character itself |
+
+Text is Unicode. Its length and positions count characters, not bytes:
+
+```jabr
+let s = "héllo 😀"
+print(len(s), s[1], s[-1], s.upper, s | reverse)
+```
+
+`+` joins two strings, but doesn't convert: `"n: " + 3` is an error. Write `"n: {3}"`. The [string functions](stdlib.md#text) include `split`, `join`, `trim`, `replace` and more.
+
+## Booleans
+
+`true` and `false`, combined with the words `and`, `or` and `not`. `and` and `or` skip the right side when the left side decides.
+
+```jabr
+let age = 30
+print(age > 18 and age < 65, not true or false)
+```
+
+Conditions must be real booleans. There's no "truthiness", so an empty list or `0` isn't false:
+
+```jabr error E0407
+let xs = [1, 2]
+if xs
+  print("not empty")
+```
+
+## Comparing
+
+`==` and `!=` compare by content, for every type: lists, records and maps too. `<`, `<=`, `>` and `>=` work on numbers, on text, and on tuples item by item.
+
+```jabr
+print([1, 2] == [1, 2], (2, "a") < (2, "b"), "apple" < "pear")
+```
+
+Comparing different types is a mistake, not `false`, and comparisons can't be chained:
+
+```jabr error E0402
+print(1 == "1")
+```
+
+```jabr error E0201
+print(1 < 2 < 3)
+```
+
+`x in xs` checks a list, a map's keys, or part of a string:
+
+```jabr
+print(2 in [1, 2], "a" in {"a": 1}, "ell" in "hello")
+```
+
+## Comments
+
+A comment starts with `#` and goes to the end of the line.
+
+## Order of operations
+
+From tightest to loosest:
+
+| Operators | |
+|---|---|
+| `f(x)`, `xs[i]`, `x.name`, `x?` | calls, items, fields, passing errors up |
+| `-x` | minus sign |
+| `*`, `/`, `%` | |
+| `+`, `-` | |
+| `\|` | pipeline steps |
+| `==`, `!=`, `<`, `<=`, `>`, `>=`, `in` | comparisons |
+| `not` | |
+| `and` | |
+| `or` | |
+
+Everything is evaluated in the order it's written, from left to right.
+
+
+# Functions
+
+Short functions, longer ones, functions as values, and the two ways to call them.
+
+## Defining one
+
+```jabr
+fn square(x: int) -> int = x * x
+
+fn grade(score: int) -> str
+  if score >= 90
+    return "A"
+  let passed = score >= 60
+  if passed then "B" else "C"
+
+print(square(7), grade(95), grade(70), grade(10))
+```
+
+- **One expression:** write `=` and the expression. It can start on the next line, indented.
+- **Several steps:** leave out the `=` and indent the body. The last line is the result.
+- `return` leaves early. You don't need it on the last line.
+
+Every parameter and result has a type. That's the part a reader (or an AI) relies on, so it's always written. A function that gives nothing back returns `none`:
+
+```jabr
+fn greet(name: str) -> none uses io =
+  print("hi {name}")
+
+greet("Ada")
+```
+
+`uses io` is there because it prints. See [Effects](effects.md).
+
+The order of functions in a file doesn't matter, and they can call each other and themselves.
+
+## Calling
+
+```jabr
+type User = {name: str, email: str, active: bool}
+
+fn area(width: float, height: float) -> float = width * height
+
+print(area(2.0, 3.0), area(height: 3.0, width: 2.0))
+print(User(name: "Ada", email: "a@x.com", active: true))
+```
+
+Arguments go by position or by name. Names help when several arguments have the same type.
+
+## Calling with a dot
+
+`x.f` calls any function `f` with `x` as its first argument, unless `x` is a record with a field `f`.
+
+```jabr
+fn shout(s: str) -> str = s.upper + "!"
+
+print("hello".shout, shout("hello"))
+print("a,b,c".split(","), " x ".trim.upper)
+```
+
+There are no methods and no classes. This one rule replaces them, and works for your own functions as well as the built-in ones.
+
+## Lambdas
+
+A lambda is a function without a name.
+
+```jabr
+print([1, 2, 3] | map (x -> x * 10))
+print([1, 2, 3] | reduce 0 ((sum, x) -> sum + x))
+let now_or_later = () -> "later"
+print(now_or_later())
+```
+
+| Written | Means |
+|---|---|
+| `x -> x * 2` | one parameter |
+| `(a, b) -> a + b` | several parameters |
+| `() -> 5` | none |
+| `.email` | `x -> x.email` |
+| `.email.lower` | `x -> x.email.lower` |
+| `.1` | `x -> x.1`, the second item of a tuple |
+
+When a function that takes one argument is expected, a lambda with several parameters takes a tuple apart:
+
+```jabr
+let ages = {"Ada": 36, "Bob": 41}
+print(ages.items | map ((name, age) -> "{name} is {age}"))
+```
+
+## Functions as values
+
+Functions can be passed, returned, and kept in lists and records. `A -> B` is the type of a function; with several parameters it's `(A, B) -> C`.
+
+```jabr
+fn adder(n: int) -> (int -> int) = x -> x + n
+
+fn twice(f: int -> int, x: int) -> int = f(f(x))
+
+let steps = [adder(1), adder(10), x -> x * x]
+print(steps | map (f -> f(5)), twice(adder(3), 10))
+```
+
+A lambda shares the variables around it. It sees later changes to a `var`, and can change it:
+
+```jabr
+var count = 0
+let tick: int -> int = by -> count + by
+count = 40
+print(tick(2))
+```
+
+## Recursion
+
+```jabr
+fn gcd(a: int, b: int) -> int = if b == 0 then a else gcd(b, a % b)
+
+print(gcd(1071, 462))
+```
+
+Recursion that never ends stops with an error ([E0711](error-codes.md#e0711-stack-overflow)) instead of crashing. The limit is 3,000 nested calls in the interpreter and 100,000 in native code.
+
+## What runs first
+
+`jabr run` runs the file's top-level code from top to bottom, and then `main()`, if there is one. A small script needs no `main`. In a larger program, put the work in `main` and keep the top level for constants.
+
+```jabr
+let greeting = "Hello"
+
+fn main() -> none uses io
+  print("{greeting} from main")
+
+print("top-level code comes first")
+```
+
+
+# Types
+
+Records, sum types, types with a rule, and how inference works.
+
+## All the types
+
+| Type | Meaning |
+|---|---|
+| `int`, `float`, `bool`, `str` | [simple values](values.md) |
+| `[T]` | [list](collections.md) of `T` |
+| `{K: V}` | [map](collections.md#maps) from `K` to `V` |
+| `(A, B)` | [tuple](collections.md#tuples) |
+| `T?` | [a `T`, or `none`](errors.md#values-that-may-be-missing) |
+| `T ! E` | [a `T`, or an error `E`](errors.md#operations-that-may-fail) |
+| `A -> B` | [function](functions.md#functions-as-values) |
+| `none` | nothing; what a function returns when it has no result |
+| `User`, `Shape`... | records and sum types you define |
+
+`bytes` is reserved for later. `any` turns checks off for a value; native code can't compile it, so avoid it.
+
+## Records
+
+A record groups named values.
+
+```jabr
+type User = {name: str, email: str, active: bool}
+
+let ada = User("Ada", "ada@x.com", true)
+let bob = User(name: "Bob", email: "bob@x.com", active: false)
+print(ada.name, bob.active)
+print(ada with active: false, email: "new@x.com")
+print(ada)
+```
+
+`with` makes a copy with some fields changed; the original stays as it was. If the record is in a `var`, you can also set a field directly:
+
+```jabr
+type Point = {x: int, y: int}
+
+var p = Point(1, 2)
+p.x = 5
+print(p, p == Point(5, 2))
+```
+
+Two records are equal when all their fields are.
+
+## Sum types
+
+A value of a sum type is exactly one of its variants. Each variant can carry its own fields.
+
+```jabr
+type Shape =
+  Circle(r: float)
+  Rect(w: float, h: float)
+
+type Level = Low | Medium | High
+
+fn area(s: Shape) -> float =
+  match s
+    Circle(r) -> 3.14159 * r * r
+    Rect(w, h) -> w * h
+
+print([Circle(1.0), Rect(2.0, 3.0)] | map area, High)
+```
+
+Write the variants on one line with `|`, or one to a line. Use a sum type wherever you'd otherwise have a string with a few allowed values, or a record where some fields only sometimes make sense. [`match`](matching.md) then makes sure you handle each one.
+
+A type can contain itself:
+
+```jabr
+type Tree = Leaf | Node(left: Tree, value: int, right: Tree)
+
+fn insert(t: Tree, v: int) -> Tree =
+  match t
+    Leaf -> Node(Leaf, v, Leaf)
+    Node(l, x, r) if v < x -> Node(insert(l, v), x, r)
+    Node(l, x, r) -> Node(l, x, insert(r, v))
+
+fn to_list(t: Tree) -> [int] =
+  match t
+    Leaf -> []
+    Node(l, x, r) -> to_list(l) + [x] + to_list(r)
+
+print([5, 2, 8, 1] | reduce Leaf insert | to_list)
+```
+
+## Types with a rule
+
+`where` adds a rule to a type. `it` is the value.
+
+```jabr
+type Percent = float where 0.0 <= it and it <= 100.0
+type Email = str where it.contains("@")
+
+fn discount(price: float, off: Percent) -> float = price * (1.0 - off / 100.0)
+
+let to: Email = "ada@x.com"
+print(discount(80.0, 25.0), to)
+```
+
+The rule is checked wherever a value gets that type: an argument, a result, a field, or a `let` with the type written out.
+
+```jabr error E0303
+type Percent = float where 0.0 <= it and it <= 100.0
+
+fn discount(price: float, off: Percent) -> float = price * (1.0 - off / 100.0)
+
+print(discount(80.0, 250.0))
+```
+
+These are the smallest kind of [contract](contracts.md). Putting the rule in the type means every function that takes a `Percent` is covered.
+
+Without `where`, `type Name = str` just gives a type a second name.
+
+## Inference
+
+Inside functions, Jabr works types out. You write them for parameters, results and fields, where people read them.
+
+```jabr error E0401
+fn labels(ages: {str: int}) -> [str] =
+  ages.items | map ((name, age) -> age + 1)
+```
+
+The checker finds this before anything runs. All of a list's items must have one type; for a mix, use a tuple or a sum type.
+
+## Converting
+
+Nothing converts by itself, except an `int` where a `float` is expected. These functions convert:
+
+```jabr
+print(str(42), int("42") + 1, float("2.5"), int(2.9), float(3))
+```
+
+`int` and `float` stop the program on text that isn't a number. To handle that case, check first with `is_digits`, or see [parsing input](errors.md#operations-that-may-fail).
+
+`type_of(x)` gives the name of a value's type as text.
+
+
+# Lists, maps and tuples
+
+The three ways to hold several values, and how to read and change them.
+
+## Lists
+
+```jabr
+let xs = [10, 20, 30, 40]
+print(xs[0], xs[-1], len(xs), xs + [50], 20 in xs)
+print(xs | take 2, xs | skip 2, xs | reverse)
+```
+
+Positions start at 0. A negative one counts from the end, so `xs[-1]` is the last item. A position outside the list is an error:
+
+```jabr error E0708
+let xs = [10, 20, 30]
+print(xs[3])
+```
+
+If it may be missing, ask with `get`, which gives an [optional](errors.md#values-that-may-be-missing):
+
+```jabr
+let xs = [10, 20, 30]
+print(get(xs, 1), get(xs, 9), unwrap_or(get(xs, 9), 0), first(xs))
+```
+
+### Changing a list
+
+Lists in a `var` can be changed in place:
+
+```jabr
+var xs = [1, 2, 3]
+xs[0] = 100
+xs[1] += 5
+xs += [4]
+print(xs)
+```
+
+To change part of an item (a field of a record in the list, or a list in a list), build the new item and put that in: `xs[0] = xs[0] with done: true`. Often a [pipeline](pipelines.md) that makes a new list is clearer.
+
+### Ranges
+
+`range(n)` counts from 0 up to, but not including, `n`:
+
+```jabr
+print(range(5), range(2, 5), range(10, 0, -3))
+```
+
+## Maps
+
+A map goes from keys to values. It keeps the order in which keys were first added.
+
+```jabr
+let ages = {"Ada": 36, "Bob": 41}
+print(ages["Ada"], len(ages), "Cy" in ages)
+print(ages.keys, ages.values, ages.items)
+print(get(ages, "Cy"), unwrap_or(get(ages, "Cy"), 0))
+```
+
+`ages["Cy"]` would stop the program, because the key isn't there. `get` gives `none` instead.
+
+```jabr
+var stock = {"pen": 3}
+stock["ink"] = 5
+stock["pen"] += 1
+print(stock)
+print(put(stock, "pad", 9), remove(stock, "pen"), stock)
+```
+
+`put` and `remove` return a changed copy, so they also work on a `let`. An empty map is `{}`.
+
+Go through a map as pairs:
+
+```jabr
+for (name, age) in {"Ada": 36, "Bob": 41}
+  print("{name} is {age}")
+
+let pairs = [("a", 1), ("b", 2)]
+print(to_map(pairs), {"a": 1, "b": 2}.items | sort_desc_by .1 | to_map)
+```
+
+### What can be a key
+
+Numbers, text, booleans, records, sum types, and tuples of those. A list or a map can't be a key, or be inside a tuple that is one:
+
+```jabr error E0412
+let seen = {[1, 2]: true}
+```
+
+Use a tuple instead: `{(1, 2): true}`.
+
+## Tuples
+
+A tuple is a fixed number of values that can have different types.
+
+```jabr
+let point = (3, "three", true)
+print(point.0, point.1, point)
+let (n, word, ok) = point
+print(n, word, ok)
+```
+
+`.0` is the first item. `let` and `for` can take a tuple apart into names. Tuples are handy for returning two things at once. If the values need names to be understood, use a [record](types.md#records).
+
+## Empty lists and maps
+
+`[]` gets its item type from how it's used. If nothing says what it is, write it: `let xs: [int] = []`.
+
+
+# Pipelines
+
+Work on data in steps that read from left to right.
+
+## The idea
+
+`x | f a` means `f(x, a)`. The value on the left becomes the first argument.
+
+```jabr
+type Order = {id: int, customer: str, total: float, paid: bool}
+
+let orders = [
+  Order(1, "Ada", 40.0, true),
+  Order(2, "Bob", 15.5, false),
+  Order(3, "Ada", 99.0, false),
+]
+
+let owed = orders | where not .paid | map .total | sum
+print("still owed: {owed}")
+```
+
+Read it as: orders, the ones not paid, their totals, added up. Long pipelines go over several lines, each starting with `|`:
+
+```jabr
+let text = "the cat and the hat and the bat"
+let top = text.split
+  | count_by
+  | items
+  | sort_desc_by .1
+  | take 2
+print(top)
+```
+
+## Arguments to a step
+
+Arguments after a step's name are separated by spaces. Put a lambda in parentheses.
+
+```jabr
+let xs = [3, 1, 2]
+print(xs | map (x -> x * 2) | join_all)
+print(xs | reduce 100 ((acc, x) -> acc - x))
+
+fn join_all(xs: [int]) -> str = xs | map str | join ", "
+```
+
+Any function can be a step, including your own and variants of a sum type. The space before `(` matters: `map (x -> x)` gives `map` an argument, while `f(x)` is a call.
+
+## Field shorthand
+
+`.name` stands for `x -> x.name`, and can go on: `.email.lower`. `not .paid` works too. For tuples, use `.0` and `.1`.
+
+## The steps
+
+| To | Use |
+|---|---|
+| Change every item | [`map`](stdlib.md#map) |
+| Keep some items | [`where`](stdlib.md#where), [`take`](stdlib.md#take), [`skip`](stdlib.md#skip), [`unique`](stdlib.md#unique), [`somes`](stdlib.md#somes) |
+| Put in order | [`sort`](stdlib.md#sort), [`sort_desc`](stdlib.md#sort-desc), [`sort_by`](stdlib.md#sort-by), [`sort_desc_by`](stdlib.md#sort-desc-by), [`reverse`](stdlib.md#reverse) |
+| Get one item | [`first`](stdlib.md#first), [`last`](stdlib.md#last), [`find`](stdlib.md#find), [`min`](stdlib.md#min), [`max`](stdlib.md#max) |
+| Boil down to one value | [`sum`](stdlib.md#sum), [`count`](stdlib.md#count), [`join`](stdlib.md#join), [`reduce`](stdlib.md#reduce) |
+| Answer yes or no | [`any`](stdlib.md#any), [`all`](stdlib.md#all), [`contains`](stdlib.md#contains) |
+| Group | [`group_by`](stdlib.md#group-by), [`count_by`](stdlib.md#count-by) |
+| Combine | [`zip`](stdlib.md#zip), [`enumerate`](stdlib.md#enumerate), [`flat`](stdlib.md#flat) |
+
+## Recipes
+
+```jabr
+type Sale = {city: str, amount: int}
+
+let sales = [Sale("Oslo", 5), Sale("Rome", 9), Sale("Oslo", 7), Sale("Lima", 2)]
+
+# total for each city, largest first
+let totals = sales
+  | group_by .city
+  | items
+  | map ((city, list) -> (city, list | map .amount | sum))
+  | sort_desc_by .1
+print(totals)
+
+# number the lines
+for (i, s) in sales | enumerate
+  print("{i + 1}. {s.city}")
+
+# the best sale, if there is one
+print(sales | sort_desc_by .amount | first)
+
+# all pairs
+print([1, 2] | map (a -> ["x", "y"] | map (b -> "{a}{b}")) | flat)
+```
+
+## How it runs
+
+Pipelines compile to plain loops, with the lambdas put in place. `range(...)` at the start of a pipeline counts without building a list. Writing `xs | where f | map g` costs about what the hand-written loop would.
+
+A pipeline binds tighter than a comparison, so `xs | count > 0` means `(xs | count) > 0`.
+
+
+# Conditions and loops
+
+`if`, `for` and `while`.
+
+## if
+
+`if` gives a value, so there's no separate `? :` operator:
+
+```jabr
+let temp = 31
+let word = if temp > 30 then "hot" else if temp > 15 then "fine" else "cold"
+print(word)
+```
+
+With blocks, leave out `then`:
+
+```jabr
+let stock = 0
+if stock == 0
+  print("sold out")
+  print("order more")
+else if stock < 5
+  print("almost gone")
+else
+  print("plenty")
+```
+
+The condition must be a `bool`. Write `len(xs) > 0`, not `xs`. When the value is used, both branches need the same type, and there has to be an `else`.
+
+## for
+
+```jabr
+for name in ["Ada", "Bob"]
+  print("hi {name}")
+
+for i in range(3)
+  print(i, i * i)
+
+for (i, name) in ["Ada", "Bob"] | enumerate
+  print(i, name)
+```
+
+`for` goes over a list, a map (as `(key, value)` pairs) or the characters of a string. The names on the left can take a tuple apart.
+
+## while
+
+```jabr
+var n = 27
+var steps = 0
+while n != 1
+  n = if n % 2 == 0 then div(n, 2) else 3 * n + 1
+  steps += 1
+print(steps)
+```
+
+There's no `break` or `continue`. Use the condition, or put the loop in a function and `return` from it:
+
+```jabr
+fn first_square_over(limit: int) -> int
+  var i = 0
+  while true
+    i += 1
+    if i * i > limit
+      return i * i
+  0
+
+print(first_square_over(50))
+```
+
+## Loop or pipeline?
+
+If a loop only builds a list or adds something up, a [pipeline](pipelines.md) is shorter and has nothing to get wrong. Use a loop when each round does something, such as printing, or when it depends on what earlier rounds changed.
+
+## Blocks
+
+Blocks are indented with two spaces. Tabs aren't allowed. Inside `( )`, `[ ]` and `{ }`, line breaks don't matter, so long calls and lists can be laid out freely. [`jabr fmt`](cli.md#jabr-fmt) puts any file in the standard layout.
+
+
+# Pattern matching
+
+`match` picks an arm by the shape of a value and takes it apart at the same time.
+
+## The basics
+
+```jabr
+type Payment =
+  Cash
+  Card(number: str, fee: float)
+  Transfer(bank: str)
+
+fn describe(p: Payment) -> str =
+  match p
+    Cash -> "in cash"
+    Card(n, fee) if fee > 0.0 -> "card {n}, fee {fee}"
+    Card(n, _) -> "card {n}"
+    Transfer(bank) -> "from {bank}"
+
+for p in [Cash, Card("1234", 0.5), Card("9", 0.0), Transfer("Nord")]
+  print(describe(p))
+```
+
+Arms are tried from top to bottom, and the first that fits is used. `match` gives a value, so all arms have the same type. An arm can also be an indented block.
+
+## Every case, always
+
+A `match` has to cover everything. If you add a variant to a type later, the checker lists every `match` that now misses it.
+
+```jabr error E0705
+fn load(text: str) -> str =
+  match parse_json(text)
+    Ok(JStr(s)) -> s
+    Ok(JNum(n)) -> str(n)
+```
+
+`_` matches anything, for when you really don't care about the rest. It also hides new cases, so list the variants when there are only a few.
+
+## Patterns
+
+| Pattern | Matches |
+|---|---|
+| `_` | anything |
+| `name` | anything, and names it |
+| `5`, `"add"`, `true`, `none` | that value |
+| `Circle(r)`, `Red` | a variant, taking its fields apart |
+| `Ok(x)`, `Err(e)` | a [result](errors.md) |
+| `(a, b)` | a tuple |
+| `[]` | an empty list |
+| `[a, b]` | a list with exactly two items |
+| `[first, ..rest]` | one or more items; `rest` is the list after the first |
+| `[first, ..]` | one or more items, ignoring the rest |
+| `pattern if condition` | the pattern, when the condition is also true |
+
+Patterns go inside each other: `Err(Missing(key))`, `[("admin", id), ..]`.
+
+## Lists
+
+```jabr
+fn run(words: [str]) -> str =
+  match words
+    ["add", ..rest] if len(rest) > 0 -> "adding {rest | join " "}"
+    ["add"] -> "add what?"
+    ["done", n] -> "done with {n}"
+    [] -> "usage: add TEXT | done N"
+    [other, ..] -> "I don't know '{other}'"
+
+for line in ["add buy milk", "add", "done 3", "", "dance"]
+  print(run(line.split))
+```
+
+`[]` and `[x, ..rest]` together cover every list. This is a good way to read command-line arguments, and to write recursion over a list.
+
+## Optionals
+
+After a `none` arm, the other arms see the plain value:
+
+```jabr
+let ages = {"Ada": 36}
+
+fn age_text(name: str) -> str =
+  match get(ages, name)
+    none -> "unknown"
+    age -> "{age} years"
+
+print(age_text("Ada"), age_text("Bob"))
+```
+
+## Several values at once
+
+Match on a tuple:
+
+```jabr
+fn fizz(n: int) -> str =
+  match (n % 3, n % 5)
+    (0, 0) -> "FizzBuzz"
+    (0, _) -> "Fizz"
+    (_, 0) -> "Buzz"
+    _ -> str(n)
+
+print(range(1, 16) | map fizz | join " ")
+```
+
+## Guards and coverage
+
+An arm with an `if` may not apply, so it doesn't count towards covering a case. The checker wants an arm without a condition after it.
+
+
+# Missing values and errors
+
+No null and no exceptions: a type tells you when something may be missing or may fail.
+
+## Values that may be missing
+
+`T?` is a `T` or `none`. Looking something up gives one:
+
+```jabr
+let ages = {"Ada": 36}
+let ada = get(ages, "Ada")
+let bob = get(ages, "Bob")
+print(ada, bob)
+print(unwrap_or(ada, 0) + unwrap_or(bob, 0))
+```
+
+You can't use it as a plain value until you've said what happens when it's `none`:
+
+```jabr error E0403
+let ages = {"Ada": 36}
+print(get(ages, "Ada") + 1)
+```
+
+| To | Write |
+|---|---|
+| Use a default | `unwrap_or(x, 0)` |
+| Do different things | `match x` with a `none` arm |
+| Pass the `none` up to the caller | `x?` |
+| Test for it | `x == none`, `x != none` |
+| Stop the program if it's missing | `unwrap(x)` |
+| Drop the `none`s from a list | `xs \| somes` |
+
+A list that mixes values and `none` needs its type written: `let xs: [int?] = [1, none, 3]`.
+
+A plain value fits where a `T?` is expected: `return 5` is fine in a function that returns `int?`. An optional of an optional is just an optional.
+
+## Operations that may fail
+
+`T ! E` is a success holding a `T`, or an error holding an `E`. Describe the errors with a [sum type](types.md#sum-types), so each carries what its handler needs:
+
+```jabr
+type ConfigErr = Missing(key: str) | Bad(key: str, value: str)
+
+fn parse_port(text: str) -> int ! ConfigErr =
+  if text == "" then Missing("port")
+  else if text.is_digits then int(text)
+  else Bad("port", text)
+
+for t in ["8080", "", "80x"]
+  match parse_port(t)
+    Ok(p) -> print("port {p}")
+    Err(Missing(key)) -> print("{key} is missing")
+    Err(Bad(key, value)) -> print("{key} can't be '{value}'")
+```
+
+In a function that returns `T ! E`, returning an `E` makes an error, and anything else is a success. You can write `Ok(x)` and `Err(e)` yourself when that's clearer, or when `T` and `E` are the same type.
+
+`unwrap_or(parse_port(t), 80)` uses a default instead.
+
+## Passing errors up
+
+`?` after a value means: if it's an error, return that error from this function now. Otherwise, go on with the value inside.
+
+```jabr
+type ParseErr = NotANumber(text: str)
+
+fn number(text: str) -> int ! ParseErr =
+  if text.is_digits then int(text) else NotANumber(text)
+
+fn add(a: str, b: str) -> int ! ParseErr =
+  number(a)? + number(b)?
+
+print(add("1", "2"), add("1", "x"))
+```
+
+You can see every place a function may leave early, because each has a `?`. It works on optionals too, in a function that returns one:
+
+```jabr
+type User = {name: str, boss: str?}
+
+let users = {"Ada": User("Ada", "Bob"), "Bob": User("Bob", none)}
+
+fn boss_of_boss(name: str) -> str? =
+  get(users, get(users, get(users, name)?.boss?)?.boss?)?.name
+
+print(boss_of_boss("Ada"))
+```
+
+The caller's error type must match, or it's a mistake found before running:
+
+```jabr error E0702
+fn size(path: str) -> int uses fs =
+  len(read_file(path)?)
+```
+
+## Different error types
+
+When one function calls others with different errors, make a type that covers them, and convert at the edge:
+
+```jabr
+type AppErr = CantRead(path: str) | BadPort(text: str)
+
+fn port_from(path: str) -> int ! AppErr uses fs =
+  match read_file(path)
+    Err(_) -> CantRead(path)
+    Ok(text) if text.trim.is_digits -> int(text.trim)
+    Ok(text) -> BadPort(text)
+
+print(port_from("no-such-file.txt"))
+```
+
+## When to stop the program
+
+Some things aren't expected failures but mistakes in the program. For those:
+
+- `assert(condition, "message")` stops with the message if the condition is false.
+- `panic("message")` always stops.
+- `unwrap(x)` stops if there's no value.
+- [Contracts](contracts.md) stop when a rule is broken.
+
+```jabr error E0706
+fn average(xs: [float]) -> float
+  assert(len(xs) > 0, "average needs at least one number")
+  sum(xs) / len(xs)
+
+print(average([]))
+```
+
+Nothing can catch these. If the caller should be able to recover, return `T ! E`.
+
+
+# Effects
+
+A function says what it touches outside itself. If it says nothing, it touches nothing.
+
+## Declaring effects
+
+```jabr
+fn total(prices: [float]) -> float = sum(prices)
+
+fn show_total(prices: [float]) -> none uses io =
+  print("total: {total(prices)}")
+
+show_total([1.5, 2.5])
+```
+
+`uses` comes after the result type. `total` has none, so it's *pure*: it gives the same answer for the same arguments and changes nothing. `show_total` prints, so it needs `io`.
+
+| Effect | Covers | Functions |
+|---|---|---|
+| `io` | screen, keyboard, arguments, environment, clock, random numbers | `print`, `read_line`, `args`, `env`, `now`, `random` |
+| `fs` | files and folders | `read_file`, `write_file`, `append_file`, `file_exists`, `list_dir` |
+| `net` | network | `http_get`, `http_post` |
+| `db` | databases | none built in yet |
+
+Write several with commas: `uses fs, io`.
+
+## Forgetting one is an error
+
+```jabr error E0501
+fn total(prices: [float]) -> float
+  print("adding up {len(prices)} prices")
+  sum(prices)
+```
+
+Effects spread to callers: a function that calls one with `uses net` needs `uses net` too. So the first line of a function tells you everything it can reach, however deep the calls go.
+
+## Why it helps
+
+- **Reviewing:** a change that makes a pricing function use the network shows up in its signature.
+- **Trusting code you didn't write:** a package function without `uses` can't read your files or send anything anywhere.
+- **Testing:** pure functions need no setup. Jabr can call them with [random inputs](testing.md#random-inputs) by itself, because nothing can go wrong outside.
+
+## Keep effects at the edge
+
+Put the thinking in pure functions and the reading and printing around them:
+
+```jabr
+fn summary(text: str) -> str
+  let words = text.split
+  "{len(text.lines)} lines, {len(words)} words, {len(words | unique)} different"
+
+fn main() -> none uses fs, io =
+  match read_file("notes.txt")
+    Ok(text) -> print(summary(text))
+    Err(_) -> print(summary("no file here\nso this text will do"))
+```
+
+`summary` is easy to test, and only `main` needs a file.
+
+## Lambdas and effects
+
+A lambda has no signature. When it's written directly in a call, the function around it needs the effect. When it's called later through a variable, the effect is checked while the program runs. Top-level code may use any effect.
+
+
+# Contracts
+
+State what a function needs and what it promises. Jabr proves it, tests it, or checks it while running.
+
+## requires and ensures
+
+```jabr
+fn split_bill(total: int, people: int) -> int
+  requires people > 0
+  requires total >= 0
+  ensures result * people >= total
+  = div(total + people - 1, people)
+
+print(split_bill(100, 3))
+```
+
+- `requires` is a condition on the arguments. The caller must make it true.
+- `ensures` is a condition on the result, which is called `result`. The function must make it true.
+
+Both go in the indented block under the signature, before the body. Several conditions can go on one line, separated by commas. After them, write `=` and an expression, or a block of steps.
+
+A broken contract names the side that's at fault, with the values involved:
+
+```jabr error E0301
+fn split_bill(total: int, people: int) -> int
+  requires people > 0
+  = div(total, people)
+
+fn per_guest(total: int, guests: [str]) -> int = split_bill(total, len(guests))
+
+print(per_guest(100, []))
+```
+
+For a rule about a single value that comes up often, use a [type with a rule](types.md#types-with-a-rule): `type Pos = int where it > 0`.
+
+## Three levels of checking
+
+| Level | When | What it covers |
+|---|---|---|
+| Proof | `jabr prove`, and before running if Z3 is installed (interpreter) | Every possible input |
+| Random tests | `jabr test` | 100 inputs for each function the prover couldn't settle |
+| Runtime check | Every call | The values you really have |
+
+You write the contract once. The strongest level that can handle it is used, and a proven `ensures` isn't checked again while running.
+
+## Proofs
+
+`jabr prove FILE` shows what holds for every input. It uses the [Z3](https://github.com/Z3Prover/z3) solver, which is a separate install: `python -m pip install z3-solver`.
+
+```jabr prove
+type Pos = int where it > 0
+type Account = {owner: str, balance: int}
+
+fn deposit(acct: Account, amt: Pos) -> Account
+  ensures result.balance == acct.balance + amt
+  = acct with balance: acct.balance + amt
+
+fn withdraw(acct: Account, amt: Pos) -> Account
+  requires amt <= acct.balance
+  ensures result.balance == acct.balance - amt
+  = acct with balance: acct.balance - amt
+
+fn refund(acct: Account, paid: Pos) -> Account
+  requires acct.balance >= 0
+  ensures result.balance == acct.balance
+  = acct | deposit paid | withdraw paid
+```
+
+Leave out `requires acct.balance >= 0` and the last proof fails: with a balance of -1, there isn't enough to withdraw. That's easy to overlook, and a proof doesn't.
+
+When a contract can be broken, you get an example that breaks it:
+
+```jabr prove error E0302
+fn smaller(a: int, b: int) -> int
+  ensures result <= a and result <= b
+  = if a < b then b else a
+```
+
+### What the prover understands
+
+Whole numbers and booleans, records of them, arithmetic, comparisons, `and`, `or`, `not`, `if`, `with`, `let`, early `return`, and `abs`, `min` and `max`. When a function calls another, the prover relies on the other's `ensures`, so proofs work one function at a time.
+
+Text, lists, floats and loops are left to the other two levels. Those contracts are reported as `RUNTIME`.
+
+### Fixing a failed proof
+
+- If the counterexample can really happen, the code or the contract is wrong. Handle the case.
+- If it can't, the prover is missing a fact the caller knows. State it: add a `requires`, use a type with a rule, or give the function you call an `ensures`.
+
+```jabr prove
+type Pos = int where it > 0
+type Account = {owner: str, balance: int}
+
+fn withdraw(acct: Account, amt: Pos) -> Account
+  requires amt <= acct.balance
+  = acct with balance: acct.balance - amt
+
+fn pay(acct: Account, bill: Pos) -> Account =
+  if bill <= acct.balance then withdraw(acct, bill) else acct
+```
+
+## Random tests
+
+For the contracts the prover leaves open, `jabr test` makes inputs that fit the parameter types and looks for one that breaks the promise. See [Testing](testing.md#random-inputs).
+
+## What to put in a contract
+
+- **Limits on inputs** the types can't express: not empty, in range, sorted.
+- **How the result relates to the input:** same length, never negative, nothing lost.
+- **Not** a copy of the body. `ensures result == a + b` on `a + b` says nothing new.
+
+A condition is ordinary Jabr, so it can call your own pure functions.
+
+Use a contract for a mistake in the program. For something that can happen in normal use, such as bad input from a person, return an [error](errors.md) instead.
+
+
+# Testing
+
+Tests live next to the code, and `jabr test` also hunts for bugs by itself.
+
+## Writing tests
+
+```jabr test
+fn initials(name: str) -> str = name.split | map (w -> w[0].upper) | join
+
+test "one letter for each word"
+  initials("ada king lovelace") == "AKL"
+
+test "no name, no letters"
+  initials("") == ""
+
+test "extra spaces don't matter"
+  let messy = "  ada   lovelace "
+  initials(messy) == initials("ada lovelace")
+```
+
+A test is an indented block. It passes when its last line is `true`. Earlier lines can set things up. `jabr run` skips tests, so they can stay in the file.
+
+Run them with `jabr test FILE`. Each test runs on its own: an error stops only that test. The command ends with exit code 1 if anything failed.
+
+```jabr test error E0708
+fn initials(name: str) -> str = name.split(" ") | map (w -> w[0].upper) | join
+
+test "one letter for each word"
+  initials("ada lovelace") == "AL"
+
+test "extra spaces don't matter"
+  initials("ada  lovelace") == "AL"
+```
+
+## Random inputs
+
+If a function has an `ensures` that wasn't [proven](contracts.md#proofs), or a result type with a rule, `jabr test` calls it with 100 random inputs:
+
+```jabr test
+fn clean(tags: [str]) -> [str]
+  ensures len(result) <= len(tags)
+  ensures result | all (t -> t == t.trim)
+  = tags | map .trim | where (t -> t != "") | unique
+```
+
+When an input breaks the promise, Jabr looks for the smallest one that still does:
+
+```jabr test error E0302
+type Item = {name: str, price: float, qty: int}
+
+fn total(items: [Item]) -> float
+  ensures result >= 0.0
+  = items | map (i -> i.price * i.qty) | sum
+```
+
+Nothing said a price or a quantity can't be negative. With `type Price = float where it >= 0.0` and `type Qty = int where it >= 0`, the test passes.
+
+- Inputs are built from the parameter types, including records, sum types, lists, maps, optionals and types with a rule.
+- Inputs that break a `requires` are skipped.
+- Any error counts as a failure, such as overflow or division by zero.
+- The inputs are the same each time, so a failure can be repeated.
+- Only functions without `uses` are called, so nothing outside is touched. Functions with parameters of type `any` or a function type aren't tested.
+
+## Results for tools
+
+`jabr test FILE --json` prints each test's name, line and result, with the error if it failed. See [Jabr with AI agents](ai.md#machine-readable-output).
+
+
+# Modules
+
+Split a program over several files. Each file is a module.
+
+## Using another file
+
+Put this in `shop.jabr`:
+
+```jabr only file=shop.jabr
+pub type Price = float where it >= 0.0
+pub type Item = {name: str, price: Price}
+
+pub fn total(items: [Item]) -> float = items | map with_tax | sum
+
+pub fn describe(i: Item) -> str = "{i.name} at {i.price}"
+
+fn with_tax(i: Item) -> float = i.price * 1.25
+```
+
+Then use it from a file in the same folder:
+
+```jabr
+use shop
+
+let cart = [shop.Item("pen", 2.0), shop.Item("pad", 6.0)]
+print(shop.total(cart))
+print(cart | map shop.describe)
+```
+
+`use shop` loads `shop.jabr`, and its items are reached as `shop.name`.
+
+## pub
+
+Only items marked `pub` can be used from outside. Everything else is private to the file, so you can change it freely:
+
+```jabr error E0608
+use shop
+
+print(shop.with_tax(shop.Item("pen", 2.0)))
+```
+
+## Importing names
+
+List names in parentheses to use them without the prefix:
+
+```jabr
+use shop (Item, total)
+
+print(total([Item("ink", 4.0)]))
+```
+
+For a sum type, importing the type brings its variants with it.
+
+## Folders
+
+`use app.models` loads `models.jabr` in the folder `app`, starting from the folder of the file with the `use`:
+
+```jabr only file=app/models.jabr
+pub type Role = Admin | Guest(name: str)
+```
+
+```jabr
+use app.models (Role)
+
+fn hello(r: Role) -> str =
+  match r
+    Admin -> "welcome back"
+    Guest(name) -> "hello, {name}"
+
+print(hello(Admin), hello(Guest("Ada")))
+```
+
+If the first part of the path is a dependency in your `jabr.toml`, it's loaded from that [package](packages.md) instead.
+
+## Good to know
+
+- Modules can use other modules, but not in a circle ([E0609](error-codes.md#e0609-circular-import)).
+- A module's top-level code runs once, when it's first used.
+- A program and all its modules are compiled into one `.exe` or `.wasm`, so those files are all you need to share.
+- Contracts and types with rules keep working across files.
+
+
+# Packages
+
+Start a project, add packages from the registry or from git, and publish your own.
+
+## Start a project
+
+```powershell
+jabr new shop
+```
+
+This makes a folder `shop` with a `main.jabr` and a `jabr.toml`:
+
+```toml
+[package]
+name = "shop"
+version = "0.1.0"
+
+[dependencies]
+```
+
+Package commands need the [native toolchain](install.md#the-native-toolchain) and `git`. Programs that use packages also run in the interpreter.
+
+## Add a package
+
+In the project's folder:
+
+```powershell
+jabr add text
+```
+
+It adds `text = "^1.0.0"` to `jabr.toml` and downloads the package. Then `use text` works in every file of the project:
+
+```jabr only
+use text
+
+print(text.slug("Hello, World!"))
+print(text.table([["name", "qty"], ["pen", "3"]]))
+```
+
+`jabr search` lists the packages in the registry, and `jabr search csv` looks for a word.
+
+## Available packages
+
+| Package | For | Main functions |
+|---|---|---|
+| `text` | laying out text | `table`, `wrap`, `pad_left`, `pad_right`, `center`, `truncate`, `slug`, `title`, `indent` |
+| `csv` | reading and writing CSV | `parse`, `records`, `format`, `format_records` |
+| `dates` | calendar dates | `parse`, `date`, `iso`, `long`, `add_days`, `add_months`, `days_between`, `weekday`, `today` |
+
+Their source, with comments, contracts and tests, is in [packages](https://github.com/mortuzacreative/jabr/tree/main/packages).
+
+```jabr only
+use csv
+use dates
+
+fn main() -> none uses io
+  match csv.records("name,born\nAda,1815-12-10\n")
+    Ok(rows) ->
+      for r in rows
+        match dates.parse(r["born"])
+          Ok(d) -> print("{r["name"]} was born on a {dates.weekday(d)}")
+          Err(e) -> print("bad date: {e}")
+    Err(e) -> print("bad CSV: {e}")
+```
+
+## Where packages come from
+
+```toml
+[dependencies]
+text = "^1.2"                                                        # the registry
+colors = { git = "https://github.com/someone/colors", version = "~0.3" }
+pinned = { git = "https://github.com/someone/pinned", rev = "v1.2" }
+shared = { path = "../shared" }
+```
+
+| Range | Accepts |
+|---|---|
+| `^1.2` or `1.2` | 1.2.0 up to, not including, 2.0.0 (for `^0.3`: below 0.4.0) |
+| `~1.2` | any 1.2.x |
+| `=1.2.3` | exactly that |
+| `>=1.0, <1.5` | both conditions |
+| `*` | anything |
+
+The newest release that fits is used. `rev` picks a tag, branch or commit instead.
+
+## The lock file
+
+`jabr deps` downloads everything in `jabr.toml` into `.jabr/deps` and writes the exact commits to `jabr.lock`. Later runs use those same commits, so everyone gets the same code. Commit `jabr.lock`, and leave `.jabr` out of git.
+
+`jabr deps --update` moves to the newest releases your ranges allow.
+
+## Publish a package
+
+1. Make a git repository with a `lib.jabr`, which is what `use NAME` loads. Other files are reached as `use NAME.file`.
+2. Mark what others may use as `pub`.
+3. Tag a release: `v1.0.0`.
+4. Open a pull request that adds a line to [registry/index.toml](https://github.com/mortuzacreative/jabr/blob/main/registry/index.toml):
+
+```toml
+name = { git = "https://github.com/you/name", description = "What it does, in one line" }
+```
+
+A repository can hold several packages. Add `dir = "folder/name"`, and put the folder's name in front of its tags: `name-v1.0.0`.
+
+To use a registry of your own, write `[registry]` with `index = "URL or folder"` in `jabr.toml`, or set the `JABR_REGISTRY` environment variable.
+
+
+# Command line
+
+Every `jabr` command and option.
+
+## Overview
+
+| Command | What it does | Interpreter too |
+|---|---|---|
+| [`jabr run FILE`](#jabr-run) | Runs a program | yes |
+| [`jabr check FILE`](#jabr-check) | Finds errors without running | yes |
+| [`jabr test FILE`](#jabr-test) | Runs tests and random contract tests | yes |
+| [`jabr prove FILE`](#jabr-prove) | Proves contracts | yes |
+| [`jabr build FILE`](#jabr-build) | Makes an `.exe` or `.wasm` | |
+| [`jabr fmt FILE...`](#jabr-fmt) | Formats files | |
+| [`jabr lsp`](#jabr-lsp) | Serves editors | |
+| [`jabr new NAME`](#package-commands) | Starts a project | |
+| [`jabr add NAME`](#package-commands) | Adds a package | |
+| [`jabr deps`](#package-commands) | Downloads a project's packages | |
+| [`jabr search WORD`](#package-commands) | Lists packages | |
+| `jabr version` | Prints the version | yes |
+
+With the interpreter, write `python -m jabr` in place of `jabr`.
+
+## jabr run
+
+```powershell
+jabr run app.jabr one two
+```
+
+Checks the file, runs its top-level code, then calls `main()` if there is one. If there are errors, nothing runs. The words after the file name are the program's `args()`.
+
+Put `--` before arguments that start with a dash, so that they go to the program: `jabr run app.jabr -- --json`.
+
+## jabr check
+
+```powershell
+jabr check app.jabr --json
+```
+
+Finds syntax errors, wrong types, missing `match` cases, undeclared effects, unknown names and possible `none`s. It doesn't run anything. The interpreter's version also proves contracts if Z3 is installed.
+
+## jabr test
+
+```powershell
+jabr test app.jabr
+```
+
+Runs the file's `test` blocks, then calls each function with an unproven contract with random inputs. See [Testing](testing.md).
+
+## jabr prove
+
+```powershell
+jabr prove app.jabr
+```
+
+Lists each contract as `PROVEN`, `FAILS` or `RUNTIME`. See [Proofs](contracts.md#proofs). The native toolchain looks for the Z3 library in `JABR_Z3`, then in Python's `z3-solver` package, then on `PATH`.
+
+## jabr build
+
+```powershell
+jabr build app.jabr -o app.exe
+```
+
+| Option | Result |
+|---|---|
+| (none) | A standalone `.exe` of about 1 MB |
+| `--wasm` | A [WebAssembly](building.md#webassembly) module |
+| `--embed` | A 10 MB `.exe` that compiles the program when it starts; building it needs no linker |
+| `-o NAME` | Where to write it |
+
+## jabr fmt
+
+```powershell
+jabr fmt app.jabr lib.jabr
+```
+
+Rewrites files in the one standard layout. It keeps your line breaks and comments, and checks afterwards that the program still means the same. `jabr fmt --check FILE...` changes nothing, lists the files that aren't formatted, and ends with exit code 1 if there are any.
+
+## jabr lsp
+
+Starts the language server. Your editor runs this for you: see [Editors](editors.md).
+
+## Package commands
+
+| Command | |
+|---|---|
+| `jabr new NAME` | Makes a folder with `jabr.toml`, `main.jabr` and `.gitignore` |
+| `jabr add NAME` | Adds the newest release of a registry package |
+| `jabr add NAME "~1.2"` | Adds it with a version range |
+| `jabr deps` | Downloads what `jabr.toml` asks for, and writes `jabr.lock` |
+| `jabr deps --update` | Moves to newer releases that still fit |
+| `jabr search` | Lists the registry |
+
+See [Packages](packages.md).
+
+## Options
+
+`--json` makes `run`, `check`, `test` and `prove` print errors and results as [JSON](ai.md#machine-readable-output).
+
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | Everything went well |
+| 1 | The program has an error, a test failed, or a contract can be broken |
+| 2 | The command was used wrongly, or a file can't be read |
+
+
+# Building programs
+
+Turn a program into an `.exe` that runs on its own, or into WebAssembly for the web.
+
+## Windows executables
+
+```powershell
+jabr build app.jabr
+```
+
+This writes `app.exe`, about 1 MB. It runs on any 64-bit Windows computer with nothing else installed, and includes all the program's modules and packages. It starts in about 17 ms.
+
+- All errors the checker can find are reported when you build.
+- Every safety check stays in: contracts, overflow, list positions, division by zero.
+- Your source isn't in the file, except for the lines quoted in error messages.
+
+Building needs the linker from Rust's GNU toolchain. Without it, `jabr build app.jabr --embed` makes a larger file (10 MB) that compiles the program when it starts.
+
+## WebAssembly
+
+```powershell
+jabr build app.jabr --wasm
+```
+
+This writes `app.wasm`. Run it with [Node.js](https://nodejs.org):
+
+```powershell
+node jabrc/wasm/run.mjs app.wasm
+```
+
+In a web page, use `runModule` from [jabrc/wasm/host.mjs](https://github.com/mortuzacreative/jabr/blob/main/jabrc/wasm/host.mjs), which supplies printing, text and memory management:
+
+```js
+import { runModule } from "./host.mjs";
+
+const bytes = new Uint8Array(await (await fetch("app.wasm")).arrayBuffer());
+const code = await runModule(
+  bytes,
+  (text) => console.log(text),    // what the program prints
+  (text) => console.error(text),  // an error that stopped it
+);
+```
+
+The whole language works, with the same output and error messages, except what a web page can't do: files, JSON, HTTP and environment variables. Run long programs in a [Web Worker](https://developer.mozilla.org/en-US/docs/Web/API/Web_Workers_API), so that the page stays responsive. The [playground](playground/index.html) works this way.
+
+## How it works
+
+1. The program is read, type-checked and checked for effects.
+2. It's translated to machine code by [Cranelift](https://cranelift.dev), or to WebAssembly by Jabr itself.
+3. For an `.exe`, the machine code is linked with a small runtime library that has the built-in functions and the garbage collector.
+
+`jabr run` does steps 1 and 2 in memory and starts the program at once.
+
+## Memory
+
+You never free memory yourself. Values that nothing uses any more are found and freed by a garbage collector, which runs only at certain safe points in the program.
+
+
+# Editors
+
+Errors as you type, completion, renaming and more, in any editor that supports language servers.
+
+## What you get
+
+- **Errors as you type**, the same ones `jabr check` finds.
+- **Quick fixes** for misspelled names, missing `match` arms, a `let` that should be `var`, and missing `uses`.
+- **Formatting** with the standard layout.
+- **Types** when you point at a name.
+- **Go to definition** and **find references**, across files.
+- **Rename**, everywhere at once. If the new name would clash or change what the program does, nothing is renamed and you're told why.
+- **Completion** of fields, functions that fit the value, pipeline steps and names.
+- **Outline** of a file's functions, types and tests.
+
+It's built into the [native toolchain](install.md#the-native-toolchain) as `jabr lsp`. The settings below expect `jabr` on your `PATH`; otherwise, write the full path to `jabr.exe`.
+
+## VS Code
+
+There's no Jabr extension yet. Install a generic language-server client extension, and set it to run `jabr lsp` for files ending in `.jabr`.
+
+## Neovim
+
+Version 0.10 or later, no plugins needed. Add this to `init.lua`:
+
+```lua
+vim.filetype.add({ extension = { jabr = "jabr" } })
+vim.api.nvim_create_autocmd("FileType", {
+  pattern = "jabr",
+  callback = function()
+    vim.lsp.start({ name = "jabr", cmd = { "jabr", "lsp" }, root_dir = vim.fn.getcwd() })
+  end,
+})
+```
+
+## Helix
+
+Add this to `languages.toml`:
+
+```toml
+[language-server.jabr]
+command = "jabr"
+args = ["lsp"]
+
+[[language]]
+name = "jabr"
+scope = "source.jabr"
+file-types = ["jabr"]
+comment-token = "#"
+indent = { tab-width = 2, unit = "  " }
+language-servers = ["jabr"]
+auto-format = true
+```
+
+## Other editors
+
+Any client for the Language Server Protocol works. Start `jabr lsp`; it talks over standard input and output.
+
+
+# Jabr with AI agents
+
+How to have an AI model write Jabr, and how its errors help the model fix its own code.
+
+## Teach the model the language
+
+Models haven't seen much Jabr. Give them the documentation in one plain-text file:
+
+- [llms-full.txt](llms-full.txt): all of these pages.
+- [llms.txt](llms.txt): a list of the pages, for tools that fetch what they need.
+
+If you have little room, this summary is enough for small programs:
+
+```text
+Jabr: indentation-based (2 spaces), statically typed, no classes, null or exceptions.
+let x = 1 / var y = 2           immutable / mutable
+fn f(a: int) -> int = a + 1     one expression after `=`
+fn g(a: int) -> int             or an indented block without `=`; the last line is the result
+fn p(s: str) -> none uses io = print(s)    effects: io, fs, net, db
+type User = {name: str, age: int}          record: User("Ada", 36), u with age: 37
+type Shape = Circle(r: float) | Dot        sum type; match must cover every case
+type Pos = int where it > 0                type with a rule
+match x                                    arms: `Circle(r) -> ...`, `[a, ..rest] -> ...`, `_ -> ...`
+if a then b else c                         expression; blocks leave out `then`
+T? is a T or none; T ! E is Ok(T) or Err(E); x? passes none/errors up; unwrap_or(x, default)
+xs | where (x -> x > 1) | map .name | sort     pipelines: x | f a means f(x, a)
+x.f calls f(x); "text {expr}"; / gives a float, div(a, b) an int; no break or continue
+requires/ensures go under the signature, before `=` or the body
+test "name" + indented block whose last line is a bool
+```
+
+## The loop
+
+1. The model writes the program, with signatures, contracts and a few tests.
+2. `jabr check FILE --json` finds what's wrong without running anything.
+3. The model fixes what it lists, and repeats until there are no errors.
+4. `jabr test FILE --json` runs the tests, and looks for inputs that break a contract.
+
+Step 2 is safe with code you haven't read, because nothing runs. Before you run it, look at the [`uses`](effects.md) in the signatures to see what the program can touch.
+
+## Machine-readable output
+
+Add `--json` to `run`, `check`, `test` or `prove`. For this program:
+
+```jabr error E0602
+type User = {email: str}
+
+fn contact(u: User) -> str = u.emial
+```
+
+`jabr check main.jabr --json` gives:
+
+```json
+{
+  "ok": false,
+  "errors": [
+    {
+      "file": "main.jabr",
+      "line": 3,
+      "col": 31,
+      "code": "E0602",
+      "msg": "User has no field or function 'emial'",
+      "fix": "did you mean 'email'?"
+    }
+  ]
+}
+```
+
+| Field | |
+|---|---|
+| `code` | Stable, and explained under [Error codes](error-codes.md) |
+| `msg` | What's wrong |
+| `fix` | A suggestion, when there is one |
+| `line`, `col` | Where, counted from 1 |
+| `values` | For a broken contract, the values that broke it |
+| `trace` | For an error while running, the calls that led to it |
+
+The checker reports all the errors it finds, not only the first, so the model can fix them in one go. A syntax error is the exception: reading stops there.
+
+## Why the language fits
+
+- **One way to do things.** There are few choices of style, so there's less to get inconsistent.
+- **Types and effects are written where they matter,** in signatures. The rest is inferred.
+- **Mistakes are loud.** Forgotten cases, missing values, overflow and mixed-up types are errors, not odd results.
+- **Contracts catch what types can't.** A model can state a rule, then have it proven or tested.
+
+On fifteen small programs, Jabr took 10% fewer tokens than Python with type hints, and 18% fewer than Python written to check the same things. The [benchmark](https://github.com/mortuzacreative/jabr/tree/main/bench/tokens) counts with OpenAI's `o200k_base` tokenizer. It measures length, not whether models write Jabr more correctly; that hasn't been measured yet.
+
+
+# Standard library
+
+Every built-in function, with its types and an example you can run.
+
+These functions need no `use`. Each can be called in three ways: `lower(s)`, `s.lower` or `s | lower`.
+
+In the types below, `a`, `b`, `k` and `v` stand for any type, and `n` for `int` or `float`. `a?` is an [optional](errors.md#values-that-may-be-missing), and `a ! e` a [result](errors.md#operations-that-may-fail). Where a function has several lines, it accepts any of those forms.
+
+## Lists
+
+These take a list first, so they work as [pipeline](pipelines.md) steps. None of them changes the list it's given.
+
+### `map`
+
+A new list with the function applied to each item.
+
+```jabr
+print([1, 2, 3] | map (x -> x * 10))
+print(["a", "b"] | map .upper)
+```
+
+### `where`
+
+The items for which the function gives `true`.
+
+```jabr
+print([5, 12, 8] | where (x -> x > 6))
+```
+
+### `reduce`
+
+Combines the items into one value. It starts with the second argument, and calls the function with the value so far and each item.
+
+```jabr
+print([1, 2, 3, 4] | reduce 1 ((product, x) -> product * x))
+```
+
+### `sort`
+
+The items in order, smallest first. Works on numbers, text and tuples.
+
+```jabr
+print([3, 1, 2] | sort, ["pear", "fig"] | sort)
+```
+
+### `sort_desc`
+
+The items in order, largest first.
+
+```jabr
+print([3, 1, 2] | sort_desc)
+```
+
+### `sort_by`
+
+The items, ordered by what the function gives for each. Items that tie keep their order.
+
+```jabr
+print(["pear", "fig", "apple"] | sort_by .len)
+```
+
+### `sort_desc_by`
+
+Like `sort_by`, largest first. Items that tie keep their order.
+
+```jabr
+print([("a", 1), ("b", 3), ("c", 2)] | sort_desc_by .1)
+```
+
+### `take`
+
+The first items, up to the given number.
+
+```jabr
+print([1, 2, 3, 4] | take 2, [1] | take 5)
+```
+
+### `skip`
+
+Everything after the first items.
+
+```jabr
+print([1, 2, 3, 4] | skip 3)
+```
+
+### `first`
+
+The first item, or `none` if the list is empty.
+
+```jabr
+print(first([7, 8]))
+```
+
+### `last`
+
+The last item, or `none` if the list is empty.
+
+```jabr
+print(last([7, 8]))
+```
+
+### `find`
+
+The first item for which the function gives `true`, or `none`.
+
+```jabr
+print([5, 12, 8] | find (x -> x > 6))
+print([5, 12, 8] | find (x -> x > 50))
+```
+
+### `any`
+
+Whether the function gives `true` for at least one item. `false` for an empty list.
+
+```jabr
+print([1, 2] | any (x -> x > 1))
+```
+
+### `all`
+
+Whether the function gives `true` for every item. `true` for an empty list.
+
+```jabr
+print([1, 2] | all (x -> x > 1))
+```
+
+### `count`
+
+How many items there are, or how many the function gives `true` for.
+
+```jabr
+print([4, 7, 9] | count, [4, 7, 9] | count (x -> x % 2 == 1))
+```
+
+### `sum`
+
+The items added up. 0 for an empty list.
+
+```jabr
+print([1, 2, 3] | sum, [0.5, 1.5] | sum)
+```
+
+### `min`
+
+The smallest item, or the smaller of two numbers. An empty list is an error.
+
+```jabr
+print([3, 1, 2] | min, min(4, 9))
+```
+
+### `max`
+
+The largest item, or the larger of two numbers. An empty list is an error.
+
+```jabr
+print([3, 1, 2] | max, max(4, 9))
+```
+
+### `group_by`
+
+A map from what the function gives to the list of items that gave it, in the order first seen.
+
+```jabr
+print(["ant", "bee", "ape"] | group_by (w -> w[0]))
+```
+
+### `count_by`
+
+A map from each item to how often it occurs, or from what the function gives to how many items gave it.
+
+```jabr
+print("to be or not to be".split | count_by)
+print([1, 2, 3, 4, 5] | count_by (x -> x % 2 == 0))
+```
+
+### `unique`
+
+The items without repeats, in the order first seen.
+
+```jabr
+print([3, 1, 3, 2, 1] | unique)
+```
+
+### `reverse`
+
+The list, or a string, backwards.
+
+```jabr
+print([1, 2, 3] | reverse, "abc" | reverse)
+```
+
+### `zip`
+
+Pairs of items from two lists. Stops at the end of the shorter one.
+
+```jabr
+print(zip(["a", "b", "c"], [1, 2]))
+```
+
+### `enumerate`
+
+Pairs of position and item, counting from 0.
+
+```jabr
+print(["a", "b"] | enumerate)
+```
+
+### `flat`
+
+One list from a list of lists.
+
+```jabr
+print([[1, 2], [], [3]] | flat)
+```
+
+### `somes`
+
+The values of a list of optionals, without the `none`s.
+
+```jabr
+let answers: [int?] = [1, none, 3]
+print(answers | somes)
+
+fn number(t: str) -> int? = if t.is_digits then int(t) else none
+
+print(["12", "x", "7"] | map number | somes)
+```
+
+### `range`
+
+Whole numbers: up to an end, from a start to an end, or with a step. The end isn't included.
+
+```jabr
+print(range(4), range(2, 5), range(10, 0, -4))
+```
+
+## Lists, maps and text
+
+These work on more than one kind of value.
+
+### `len`
+
+How many items a list or map has, or how many characters a string has.
+
+```jabr
+print(len([1, 2]), len({"a": 1}), len("héllo"))
+```
+
+### `is_empty`
+
+Whether there's nothing in it.
+
+```jabr
+print([1] | is_empty, "".is_empty)
+```
+
+### `contains`
+
+Whether a list has an item, a map has a key, or a string has a part. The same as `x in xs`.
+
+```jabr
+print([1, 2].contains(2), {"a": 1}.contains("b"), "hello".contains("ell"))
+```
+
+### `get`
+
+The item at a position or key, or `none` if there isn't one. Negative positions count from the end.
+
+```jabr
+print(get([1, 2], 0), get([1, 2], 5), get({"a": 1}, "b"), get("abc", -1))
+```
+
+## Maps
+
+Maps keep the order in which keys were first added.
+
+### `keys`
+
+The keys, as a list.
+
+```jabr
+print({"a": 1, "b": 2}.keys)
+```
+
+### `values`
+
+The values, as a list.
+
+```jabr
+print({"a": 1, "b": 2}.values)
+```
+
+### `items`
+
+The pairs of key and value, as a list of tuples.
+
+```jabr
+print({"a": 1, "b": 2}.items)
+```
+
+### `to_map`
+
+A map from a list of pairs. If a key is repeated, its last value counts.
+
+```jabr
+print([("a", 1), ("b", 2), ("a", 9)] | to_map)
+```
+
+### `put`
+
+A copy of the map with a key added or changed.
+
+```jabr
+print({"a": 1} | put "b" 2)
+```
+
+### `remove`
+
+A copy of the map without a key. Nothing happens if it isn't there.
+
+```jabr
+print({"a": 1, "b": 2} | remove "a")
+```
+
+## Text
+
+Positions and lengths count characters, not bytes.
+
+### `split`
+
+The parts between separators. Without a separator, the words: any spaces and line ends separate them.
+
+```jabr
+print("a,b,,c".split(","), "  two  words ".split)
+```
+
+### `join`
+
+One string from a list of strings, with a separator between them if you give one.
+
+```jabr
+print(["a", "b"] | join ", ", ["a", "b"] | join)
+print([1, 2] | map str | join "-")
+```
+
+### `lines`
+
+The lines of a text, without the line ends.
+
+```jabr
+print("one\ntwo".lines)
+```
+
+### `chars`
+
+The characters, as a list of strings.
+
+```jabr
+print("abc".chars)
+```
+
+### `lower`
+
+In lowercase.
+
+```jabr
+print("Hello".lower)
+```
+
+### `upper`
+
+In uppercase.
+
+```jabr
+print("Hello".upper)
+```
+
+### `trim`
+
+Without the spaces and line ends at both ends.
+
+```jabr
+print("[" + "  hi ".trim + "]")
+```
+
+### `replace`
+
+With every occurrence of one string replaced by another.
+
+```jabr
+print("a-b-c".replace("-", "+"))
+```
+
+### `starts_with`
+
+Whether the text starts with a string.
+
+```jabr
+print("jabr.toml".starts_with("jabr"))
+```
+
+### `ends_with`
+
+Whether the text ends with a string.
+
+```jabr
+print("jabr.toml".ends_with(".toml"))
+```
+
+### `is_digits`
+
+Whether it's one or more digits 0 to 9, and nothing else. Check this before `int(text)`.
+
+```jabr
+print("42".is_digits, "-4".is_digits, "".is_digits)
+```
+
+### `is_letters`
+
+Whether it's one or more letters, of any alphabet, and nothing else.
+
+```jabr
+print("héllo".is_letters, "a1".is_letters)
+```
+
+## Numbers
+
+`+`, `-`, `*`, `/` and `%` are [operators](values.md#numbers).
+
+### `div`
+
+Whole-number division, rounded down. Dividing by 0 is an error.
+
+```jabr
+print(div(7, 2), div(-7, 2))
+```
+
+### `abs`
+
+Without the sign.
+
+```jabr
+print(abs(-3), abs(2.5))
+```
+
+### `round`
+
+The nearest whole number, or rounded to a number of decimals. A value exactly halfway goes to the even neighbour.
+
+```jabr
+print(round(2.6), round(3.14159, 2), round(2.5), round(3.5))
+```
+
+### `floor`
+
+Rounded down to a whole number.
+
+```jabr
+print(floor(2.7), floor(-2.1))
+```
+
+### `ceil`
+
+Rounded up to a whole number.
+
+```jabr
+print(ceil(2.1), ceil(-2.7))
+```
+
+### `sqrt`
+
+The square root. A negative number is an error.
+
+```jabr
+print(sqrt(16), sqrt(2.0))
+```
+
+### `pow`
+
+The first number to the power of the second.
+
+```jabr
+print(pow(2, 10), pow(2.0, 0.5))
+```
+
+## Converting
+
+
+### `str`
+
+Any value as text, as `print` would show it.
+
+```jabr
+print(str(42) + "!", str([1, 2]))
+```
+
+### `int`
+
+A whole number from text or a float. The fraction of a float is cut off. Text that isn't a whole number is an error.
+
+```jabr
+print(int("42") + 1, int(2.9), int(-2.9))
+```
+
+### `float`
+
+A float from text or a whole number.
+
+```jabr
+print(float("2.5") * 2, float(3))
+```
+
+### `type_of`
+
+The name of a value's type, as text.
+
+```jabr
+print(type_of(1), type_of("a"), type_of([1]))
+```
+
+## Results and optionals
+
+See [Missing values and errors](errors.md).
+
+### `Ok`
+
+A success, for a function that returns `T ! E`. Returning the plain value does the same.
+
+```jabr
+fn half(n: int) -> int ! str =
+  if n % 2 == 0 then Ok(div(n, 2)) else Err("{n} is odd")
+
+print(half(8))
+```
+
+### `Err`
+
+An error, for a function that returns `T ! E`.
+
+```jabr
+fn half(n: int) -> int ! str =
+  if n % 2 == 0 then Ok(div(n, 2)) else Err("{n} is odd")
+
+print(half(7))
+```
+
+### `unwrap_or`
+
+The value inside, or the second argument if there's an error or `none`.
+
+```jabr
+print(unwrap_or(first([5]), 0), get({"a": 1}, "b") | unwrap_or 0)
+```
+
+### `unwrap`
+
+The value inside. An error or `none` stops the program, so use it only when you're sure.
+
+```jabr
+print(unwrap(first([5])))
+```
+
+### `assert`
+
+Stops the program if the condition is false, with the message if you give one.
+
+```jabr
+assert(1 + 1 == 2, "arithmetic is broken")
+print("still running")
+```
+
+### `panic`
+
+Stops the program with a message.
+
+```jabr error E0710
+panic("this should never happen")
+```
+
+## Screen, keyboard and system
+
+These need `uses io` in the function that calls them. Top-level code can call them freely.
+
+### `print`
+
+Writes its arguments with spaces between them, then a new line. Takes any number of values of any type.
+
+```jabr
+print("total:", 3, [1, 2], none)
+```
+
+### `read_line`
+
+One line typed by the user, without the line end, or `none` at the end of the input.
+
+```jabr
+print("What's your name?")
+match read_line()
+  none -> print("no answer")
+  name -> print("hello {name}")
+```
+
+### `args`
+
+The arguments after the program's name.
+
+```jabr
+match args()
+  [name] -> print("hello {name}")
+  _ -> print("usage: jabr run hello.jabr NAME")
+```
+
+### `env`
+
+An environment variable, or `none` if it isn't set.
+
+```jabr
+print(unwrap_or(env("NO_SUCH_VARIABLE"), "not set"))
+```
+
+### `now`
+
+Seconds since the start of 1970, as a float.
+
+```jabr
+let start = now()
+print(now() - start < 5.0)
+```
+
+### `random`
+
+A random float from 0 up to, but not including, 1. For now, only the interpreter has it.
+
+```jabr check
+let dice = floor(random() * 6) + 1
+print(dice >= 1 and dice <= 6)
+```
+
+## Files
+
+These need `uses fs`. Text is read and written as UTF-8. When something goes wrong, the error is an `IoErr`: `NotFound(path)`, `Denied(path)` or `IoFailed(msg)`.
+
+### `read_file`
+
+The whole text of a file.
+
+```jabr
+match read_file("missing.txt")
+  Ok(text) -> print(text)
+  Err(NotFound(path)) -> print("there's no {path}")
+  Err(e) -> print("can't read it: {e}")
+```
+
+### `write_file`
+
+Writes a file, replacing what was there.
+
+```jabr
+print(write_file("note.txt", "hello\n"))
+print(read_file("note.txt"))
+```
+
+### `append_file`
+
+Adds text to the end of a file, and makes the file if there is none.
+
+```jabr
+write_file("log.txt", "one\n")
+append_file("log.txt", "two\n")
+print(unwrap(read_file("log.txt")).lines)
+```
+
+### `file_exists`
+
+Whether there's a file or folder with this name.
+
+```jabr
+print(file_exists("missing.txt"))
+```
+
+### `list_dir`
+
+The names in a folder, sorted.
+
+```jabr
+write_file("b.txt", "")
+write_file("a.txt", "")
+print(unwrap(list_dir(".")) | where .ends_with(".txt"))
+```
+
+## JSON
+
+A JSON value has the type `Json`, which is a sum type: `JNull`, `JBool(value)`, `JNum(value)`, `JStr(value)`, `JList(items)` and `JObj(fields)`. Take it apart with [`match`](matching.md). Numbers are floats, and objects keep the order of their keys.
+
+### `parse_json`
+
+A `Json` value from text. The error is `BadJson(msg, pos)`, where `pos` is the position of the problem.
+
+```jabr
+print(parse_json("[1, true, null]"))
+print(parse_json("[1, 2"))
+```
+
+### `to_json`
+
+The text of a `Json` value, without extra spaces.
+
+```jabr
+print(to_json(JObj({"name": JStr("Ada"), "tags": JList([JNum(1.0), JNull])})))
+```
+
+### `json_get`
+
+A field of an object, or `JNull` if it isn't there or the value isn't an object.
+
+```jabr
+type User = {name: str, age: int}
+
+fn to_user(j: Json) -> User? =
+  match (json_get(j, "name"), json_get(j, "age"))
+    (JStr(name), JNum(age)) -> User(name, int(age))
+    _ -> none
+
+let j = unwrap(parse_json(r"""{"name": "Ada", "age": 36}"""))
+print(to_user(j), to_user(JNull))
+```
+
+## HTTP
+
+These need `uses net`. The error is an `HttpErr`: `HttpStatus(code, body)` when the server answers with 400 or above, and `HttpFailed(msg)` when there's no answer.
+
+### `http_get`
+
+The body of a web address, as text.
+
+```jabr check
+fn show(url: str) -> none uses net, io =
+  match http_get(url)
+    Ok(body) -> print("{len(body)} characters")
+    Err(HttpStatus(code, _)) -> print("the server said {code}")
+    Err(HttpFailed(msg)) -> print("no answer: {msg}")
+
+fn main() -> none uses net, io
+  show("https://example.com")
+```
+
+### `http_post`
+
+Sends text to a web address as JSON (`application/json`), and gives the body of the answer.
+
+```jabr check
+fn send(url: str, name: str) -> str ! HttpErr uses net =
+  http_post(url, to_json(JObj({"name": JStr(name)})))
+```
+
+
+# Error codes
+
+What each error means, how to fix it, and a small program that causes it.
+
+An error shows its place, its code, and often a fix:
+
+```text
+app.jabr:4:9: error[E0602]: User has no field or function 'emial'
+  4 | print(u.emial)
+    |         ^
+  fix: did you mean 'email'?
+```
+
+The first two digits after the E give the kind. Search for a code with the box at the top of the page. The codes don't change between versions.
+
+## Reading the file (E01, E02)
+
+### E0102: Tab used for indentation
+
+Blocks are indented with spaces, two for each level. Set your editor to insert spaces.
+
+```jabr error E0102
+if true
+	print("hi")
+```
+
+### E0103: First line is indented
+
+The first line of a file can't be indented.
+
+```jabr error E0103
+  print("hi")
+```
+
+### E0104: Indentation doesn't match
+
+A line goes back to a level that no block above it has. Line it up with the block it belongs to.
+
+```jabr error E0104
+if true
+    print("a")
+  print("b")
+```
+
+### E0105: Bracket without its partner
+
+A `(`, `[` or `{` is never closed, or a closing one has no opening.
+
+```jabr error E0105
+print([1, 2)
+```
+
+### E0106: Unexpected character
+
+The character isn't used in Jabr. Coming from another language, write `and`, `or` and `not` for `&&`, `||` and `!`.
+
+```jabr error E0106
+print(true && false)
+```
+
+### E0107: String without an end
+
+The closing quote is missing. For text over several lines, use `"""`.
+
+```jabr error E0107
+print("hello)
+```
+
+### E0108: Unknown escape
+
+After `\` in a string, only `n`, `t`, `r`, `0`, `"`, `\`, `{` and `}` have a meaning. For a plain backslash, write `\\`, or use a raw string: `r"C:\data"`.
+
+```jabr error E0108
+print("C:\data")
+```
+
+### E0109: Bad {...} in a string
+
+A `{` in a string starts an expression, so it needs one, and a `}`. For a plain brace, write `\{`.
+
+```jabr error E0109
+print("set: {}")
+```
+
+### E0110: Bad number
+
+The number isn't written in a way Jabr knows.
+
+```jabr error E0110
+print(0xZZ)
+```
+
+### E0201: Syntax error
+
+The parser expected something else here. The message says what. Common causes are a missing `=`, a missing bracket, or a word that's a keyword.
+
+```jabr error E0201
+fn double(x: int) = -> x * 2
+```
+
+## Contracts (E03)
+
+### E0301: requires failed
+
+The function was called with arguments it doesn't accept. Fix the caller, or handle the case before calling. See [Contracts](contracts.md).
+
+```jabr error E0301
+fn half(n: int) -> int
+  requires n % 2 == 0
+  = div(n, 2)
+
+print(half(7))
+```
+
+### E0302: ensures failed
+
+The function gave a result that breaks its own promise. The function is at fault, not the caller.
+
+```jabr error E0302
+fn biggest(xs: [int]) -> int
+  ensures xs | all (x -> x <= result)
+  = xs[0]
+
+print(biggest([1, 5, 2]))
+```
+
+### E0303: Value breaks its type's rule
+
+The type has a `where` rule, and the value doesn't fit it. Check the value before giving it this type.
+
+```jabr error E0303
+type Percent = int where it >= 0 and it <= 100
+
+let p: Percent = 120
+```
+
+### E0304: Contract isn't a bool
+
+A `requires`, `ensures` or `where` must be true or false.
+
+```jabr error E0304
+fn half(n: int) -> int
+  requires n
+  = div(n, 2)
+```
+
+## Types (E04)
+
+### E0401: Wrong type
+
+A value has a different type than the place it's used in. The message gives both types. If the value may be `none`, see [Missing values](errors.md#values-that-may-be-missing).
+
+```jabr error E0401
+fn greet(name: str) -> str = "hi {name}"
+
+print(greet(42))
+```
+
+### E0402: Can't compare these
+
+The two sides have different types, or a type that has no order. Convert one side first.
+
+```jabr error E0402
+print("10" == 10)
+```
+
+### E0403: Operator doesn't fit
+
+The operator doesn't work on these types. To put a number in text, write `"{n}"`.
+
+```jabr error E0403
+print("total: " + 3)
+```
+
+### E0404: Unknown type
+
+There's no type with this name. Check the spelling, or import it with `use`.
+
+```jabr error E0404
+fn age(u: Usr) -> int = 3
+```
+
+### E0405: Assigning a different type
+
+A variable keeps the type it started with.
+
+```jabr error E0405
+var count = 0
+count = "many"
+```
+
+### E0406: Can't loop over this
+
+`for` goes over a list, a map or a string. To count, use `range(n)`.
+
+```jabr error E0406
+for i in 5
+  print(i)
+```
+
+### E0407: Condition isn't a bool
+
+`if`, `while` and match guards need `true` or `false`. Write the comparison: `n != 0`, `len(xs) > 0`.
+
+```jabr error E0407
+let n = 3
+if n
+  print("some")
+```
+
+### E0410: Wrong arguments
+
+Too many or too few arguments, or a name the function doesn't have.
+
+```jabr error E0410
+fn area(w: float, h: float) -> float = w * h
+
+print(area(2.0))
+```
+
+### E0411: Not a function
+
+Something that isn't a function was called.
+
+```jabr error E0411
+let total = 5
+print(total(3))
+```
+
+### E0412: Can't be a map key
+
+Lists and maps can't be keys, or be inside a tuple that is one. Use a tuple or a record.
+
+```jabr error E0412
+print({[1, 2]: "a"})
+```
+
+### E0420: Bad argument to a built-in function
+
+The type is right, but the function can't use this value: the largest of nothing, the root of a negative number, and so on.
+
+```jabr error E0420
+print(max([]))
+```
+
+## Effects (E05)
+
+### E0501: Effect not declared
+
+The function does something its signature doesn't mention, or calls a function that does. Add `uses`, or move that part out. See [Effects](effects.md).
+
+```jabr error E0501
+fn hello() -> none =
+  print("hi")
+```
+
+### E0502: Unknown effect
+
+The effects are `io`, `fs`, `net` and `db`.
+
+```jabr error E0502
+fn hello() -> none uses screen =
+  none
+```
+
+## Names and modules (E06)
+
+### E0601: Unknown name
+
+Nothing with this name can be reached from here. It may be misspelled, defined later, or defined inside another block.
+
+```jabr error E0601
+let count = 1
+print(cuont)
+```
+
+### E0602: No such field or function
+
+The record has no field with this name, and there's no function with it either.
+
+```jabr error E0602
+type User = {name: str}
+
+print(User("Ada").nmae)
+```
+
+### E0603: Name defined twice in a block
+
+To change a value, use `var` and assign without `let`.
+
+```jabr error E0603
+let x = 1
+let x = 2
+```
+
+### E0604: Changing a let
+
+Only `var` names can change.
+
+```jabr error E0604
+let x = 1
+x = 2
+```
+
+### E0605: Defined twice in a file
+
+Two functions or types in one file have the same name.
+
+```jabr error E0605
+fn f() -> int = 1
+fn f() -> int = 2
+```
+
+### E0606: Module isn't available
+
+Modules that start with `std` are planned, but don't exist yet. The [built-in functions](stdlib.md) need no `use`.
+
+```jabr error E0606
+use std.http
+```
+
+### E0607: Module not found
+
+There's no such file. `use a.b` looks for `a/b.jabr`, from the folder of this file, or in the package `a`. For a package, run `jabr deps`.
+
+```jabr error E0607
+use helpers
+```
+
+### E0608: Not public
+
+The module has no such item, or the item isn't marked `pub`.
+
+```jabr only file=lib.jabr
+pub fn shown() -> int = hidden()
+
+fn hidden() -> int = 1
+```
+
+```jabr error E0608
+use lib
+
+print(lib.hidden())
+```
+
+### E0609: Circular import
+
+Two modules use each other, directly or through others. Move what they share into a third.
+
+```jabr error E0609
+use main
+```
+
+## While running (E07)
+
+These are found when the program runs, except for E0702, E0704, E0705 and E0713, which the checker finds first.
+
+### E0702: ? where it can't pass anything up
+
+`?` returns early from the function around it. So that function must return a result with the same error type, or an optional. At the top level, use `match` or `unwrap_or`.
+
+```jabr error E0702
+fn first_word(text: str) -> str = first(text.split)?
+```
+
+### E0703: Integer overflow
+
+The result doesn't fit in 64 bits. Use `float` if you need larger, less exact numbers.
+
+```jabr error E0703
+print(pow(10, 30))
+```
+
+### E0704: Pattern doesn't fit
+
+The pattern can never match a value of this type, or lists the wrong number of fields.
+
+```jabr error E0704
+type Shape = Circle(r: float) | Rect(w: float, h: float)
+
+fn width(s: Shape) -> float =
+  match s
+    Circle(r) -> r * 2.0
+    Rect(w) -> w
+```
+
+### E0705: Case not handled
+
+A `match` misses a possible value. Add the arms it names, or a `_` arm.
+
+```jabr error E0705
+fn text(on: bool) -> str =
+  match on
+    true -> "on"
+```
+
+### E0706: Assertion failed
+
+An `assert` was false.
+
+```jabr error E0706
+assert(1 > 2, "one isn't more than two")
+```
+
+### E0707: Division by zero
+
+With `/`, `%` or `div`. Check for 0 first, or require it: `requires n != 0`.
+
+```jabr error E0707
+let n = 0
+print(10 / n)
+```
+
+### E0708: Position or key doesn't exist
+
+The list is shorter, or the map doesn't have the key. `get` gives `none` instead of stopping.
+
+```jabr error E0708
+print({"a": 1}["b"])
+```
+
+### E0709: Can't convert
+
+The text isn't a number. Check with `is_digits` first.
+
+```jabr error E0709
+print(int("12 apples"))
+```
+
+### E0710: Program gave up
+
+From `panic`, or from `unwrap` on an error or `none`.
+
+```jabr error E0710
+print(unwrap(first([])))
+```
+
+### E0711: Stack overflow
+
+Too many calls inside each other, nearly always because a function that calls itself never stops. Check that each call gets closer to the case that ends it.
+
+```text
+main.jabr:1:24: error[E0711]: stack overflow: more than 100000 nested calls (in fn f)
+  1 | fn f(n: int) -> int = f(n + 1)
+    |                        ^
+```
+
+### E0713: return outside a function
+
+`return` only works inside a function.
+
+```jabr error E0713
+return 5
+```
+
+## Compiling (E08)
+
+Only the native toolchain and WebAssembly give these.
+
+### E0801: Not supported when compiling
+
+The program is correct, but the compiler can't translate this part yet. The interpreter can run it: `python -m jabr run FILE`. [Limits](limits.md#differences-between-the-versions) lists the cases and what to write instead.
+
+### E0802: Internal compiler error
+
+A bug in Jabr, not in your program. Please [report it](https://github.com/mortuzacreative/jabr/issues) with the program that caused it.
+
+### E0803: Formatting would change the program
+
+`jabr fmt` checks its own work. If the formatted file wouldn't mean the same, it leaves the file as it was and gives this error. That's a bug in Jabr: please [report it](https://github.com/mortuzacreative/jabr/issues) with the file.
+
+
+# Syntax summary
+
+The whole syntax on one page.
+
+## Definitions
+
+```jabr check
+# a constant and a variable at the top level
+let rate = 1.25
+var runs = 0
+
+# types: record, sum type, type with a rule, second name
+type Item = {name: str, price: float}
+type Shape = Circle(r: float) | Rect(w: float, h: float) | Empty
+type Pos = int where it > 0
+type Names = [str]
+
+# functions: one expression, a block, a contract, effects
+fn double(x: int) -> int = x * 2
+
+fn area(s: Shape) -> float =
+  match s
+    Circle(r) -> 3.14159 * r * r
+    Rect(w, h) -> w * h
+    Empty -> 0.0
+
+fn share(total: int, n: Pos) -> int
+  requires total >= 0
+  ensures result <= total
+  = div(total, n)
+
+fn save(path: str, items: [Item]) -> none ! IoErr uses fs, io
+  let text = items | map (i -> "{i.name},{i.price * rate}") | join "\n"
+  write_file(path, text)?
+  print("saved {len(items)}")
+
+# usable from other files
+pub fn version() -> str = "1.0"
+
+test "double"
+  double(4) == 8
+
+fn main() -> none uses io
+  print(double(21))
+```
+
+## Expressions
+
+| Written | Is |
+|---|---|
+| `f(a, b)`, `f(name: a)` | a call |
+| `a.f`, `a.f(b)` | `f(a)`, `f(a, b)`, or a field |
+| `a \| f`, `a \| f b c` | `f(a)`, `f(a, b, c)` |
+| `x -> e`, `(a, b) -> e`, `() -> e` | a lambda |
+| `.name`, `.0` | `x -> x.name`, `x -> x.0` |
+| `[1, 2]`, `{"a": 1}`, `(1, "a")` | list, map, tuple |
+| `xs[0]`, `xs[-1]`, `m["key"]`, `t.0` | an item |
+| `r with a: 1, b: 2` | a changed copy of a record |
+| `if c then a else b` | a choice |
+| `x?` | the value, or return the error or `none` |
+| `"text {e}"`, `r"raw"`, `"""long"""` | text |
+
+## Statements
+
+| Written | Does |
+|---|---|
+| `let x = e`, `let x: T = e`, `let (a, b) = e` | names a value |
+| `var x = e` | makes a variable |
+| `x = e`, `xs[0] = e`, `r.field = e`, `x += e` | changes a variable |
+| `if c`, `else if c`, `else`, each with a block | chooses |
+| `match e` with an indented arm for each case | chooses by shape |
+| `for x in e`, `for (a, b) in e` with a block | repeats for each item |
+| `while c` with a block | repeats while true |
+| `return e`, `return` | leaves the function |
+
+## Types
+
+`int`, `float`, `bool`, `str`, `none`, `[T]`, `{K: V}`, `(A, B)`, `T?`, `T ! E`, `A -> B`, `(A, B) -> C`, and the names of your own types.
+
+## Keywords
+
+`fn let var if then else match for in while return type use pub requires ensures where test uses with and or not true false none`
+
+These can't be used as names. `where` is also the name of a pipeline step.
+
+## Layout
+
+- A block is indented by two spaces more than the line that starts it. Tabs aren't allowed.
+- A line that starts with `|` continues the pipeline above.
+- Inside brackets, line breaks don't matter, and a comma may follow the last item.
+- `#` starts a comment.
+- A space before `(` matters in pipelines: `map (x -> x)` gives `map` an argument.
+
+
+# Example programs
+
+Complete programs to read, run and change. They're all in the repository's [examples](https://github.com/mortuzacreative/jabr/tree/main/examples) folder.
+
+## Bank account
+
+Contracts and types with rules, on the smallest useful example.
+
+```jabr
+# Contracts (requires / ensures) and refinement types.
+type Pos = int where it > 0
+type Account = {owner: str, balance: int}
+
+fn deposit(acct: Account, amt: Pos) -> Account
+  ensures result.balance == acct.balance + amt
+  = acct with balance: acct.balance + amt
+
+fn withdraw(acct: Account, amt: Pos) -> Account
+  requires amt <= acct.balance
+  ensures result.balance == acct.balance - amt
+  = acct with balance: acct.balance - amt
+
+let start = Account("ada", 100)
+let after = start | deposit 50 | withdraw 30
+print("{after.owner} has {after.balance} (started with {start.balance})")
+
+# Remove the # on one of these lines to see a contract error:
+# withdraw(after, 500)
+# deposit(after, -5)
+
+test "withdraw lowers the balance"
+  withdraw(Account("x", 10), 4).balance == 6
+
+test "deposit then withdraw is a round trip"
+  let a = Account("x", 10)
+  (a | deposit 7 | withdraw 7) == a
+```
+
+Its contracts can be proven, and it has tests:
+
+```jabr prove
+# Contracts (requires / ensures) and refinement types.
+type Pos = int where it > 0
+type Account = {owner: str, balance: int}
+
+fn deposit(acct: Account, amt: Pos) -> Account
+  ensures result.balance == acct.balance + amt
+  = acct with balance: acct.balance + amt
+
+fn withdraw(acct: Account, amt: Pos) -> Account
+  requires amt <= acct.balance
+  ensures result.balance == acct.balance - amt
+  = acct with balance: acct.balance - amt
+
+let start = Account("ada", 100)
+let after = start | deposit 50 | withdraw 30
+print("{after.owner} has {after.balance} (started with {start.balance})")
+
+# Remove the # on one of these lines to see a contract error:
+# withdraw(after, 500)
+# deposit(after, -5)
+
+test "withdraw lowers the balance"
+  withdraw(Account("x", 10), 4).balance == 6
+
+test "deposit then withdraw is a round trip"
+  let a = Account("x", 10)
+  (a | deposit 7 | withdraw 7) == a
+```
+
+## Unpaid orders
+
+Records inside records, and a pipeline that filters, computes and sorts.
+
+```jabr
+# The full example from SPEC.md section 17 (without the network call).
+type Pos = int where it > 0
+type Price = float where it >= 0.0
+type Item = {name: str, price: Price, qty: Pos}
+type Order = {id: int, items: [Item], paid: bool}
+
+fn total(o: Order) -> float
+  ensures result >= 0.0
+  = o.items | map (i -> i.price * i.qty) | sum
+
+fn unpaid_totals(orders: [Order]) -> [(int, float)] =
+  orders | where not .paid | map (o -> (o.id, total(o))) | sort_by .1
+
+let orders = [
+  Order(1, [Item("pen", 2.0, 3), Item("pad", 5.0, 1)], false),
+  Order(2, [Item("ink", 9.5, 2)], true),
+  Order(3, [Item("cap", 1.25, 4)], false),
+]
+
+for (id, amount) in unpaid_totals(orders)
+  print("order {id}: {amount}")
+
+test "total sums items"
+  let o = Order(1, [Item("pen", 2.0, 3), Item("pad", 5.0, 1)], false)
+  total(o) == 11.0
+
+test "unpaid orders, cheapest first"
+  unpaid_totals(orders) == [(3, 5.0), (1, 11.0)]
+```
+
+## Reading settings
+
+Errors as values: three ways an input can go wrong, all handled.
+
+```jabr
+# Errors are values: a fn returning `T ! E` gives Ok(value) or Err(error).
+type ConfigErr = Missing(key: str) | Bad(key: str, value: str)
+
+fn parse_port(text: str) -> int ! ConfigErr =
+  if text == "" then Missing("port")
+  else if text.chars | all (c -> "0123456789".contains(c)) then int(text)
+  else Bad("port", text)
+
+fn double_port(text: str) -> int ! ConfigErr =
+  parse_port(text)? * 2
+
+fn describe(text: str) -> str =
+  match parse_port(text)
+    Ok(p) -> "port {p}"
+    Err(Missing(k)) -> "missing {k}"
+    Err(Bad(k, v)) -> "bad {k}: {v}"
+
+fn load(path: str) -> str ! IoErr uses fs =
+  read_file(path)?
+
+for t in ["8080", "", "80x"]
+  print(describe(t))
+
+print(double_port("21"))
+print(double_port("abc"))
+print(unwrap_or(double_port("abc"), 0))
+
+match load("no_such_file.txt")
+  Ok(text) -> print(text)
+  Err(e) -> print("could not read: {e}")
+
+test "good port"
+  parse_port("80") == Ok(80)
+
+test "? passes the error up"
+  double_port("") == Err(Missing("port"))
+```
+
+## To-do list
+
+A command-line tool that keeps its list in a JSON file. It reads its arguments with list patterns, and only the functions that touch the file say `uses fs`.
+
+```jabr
+# A small to-do list kept in a JSON file: a real program using args, files and JSON.
+#   jabr run examples/todo.jabr add "buy milk"
+#   jabr run examples/todo.jabr list
+#   jabr run examples/todo.jabr done 1
+#   jabr run examples/todo.jabr clear
+type Task = {id: int, text: str, done: bool}
+
+fn path() -> str uses io = unwrap_or(env("TODO_FILE"), "todo.json")
+
+fn to_json_task(t: Task) -> Json =
+  JObj({"id": JNum(float(t.id)), "text": JStr(t.text), "done": JBool(t.done)})
+
+fn from_json_task(j: Json) -> Task? =
+  match (json_get(j, "id"), json_get(j, "text"), json_get(j, "done"))
+    (JNum(id), JStr(text), JBool(done)) -> Task(int(id), text, done)
+    _ -> none
+
+fn load(file: str) -> [Task] uses fs =
+  match read_file(file)
+    Err(_) -> []
+    Ok(text) -> match parse_json(text)
+      Ok(JList(items)) -> items | map from_json_task | somes
+      _ -> []
+
+fn save(file: str, tasks: [Task]) -> none ! IoErr uses fs =
+  write_file(file, to_json(JList(tasks | map to_json_task)))
+
+fn show(t: Task) -> str
+  let mark = if t.done then "x" else " "
+  "[{mark}] {t.id}. {t.text}"
+
+fn next_id(tasks: [Task]) -> int =
+  if tasks.is_empty then 1 else (tasks | map .id | max) + 1
+
+fn finish(tasks: [Task], id: int) -> [Task] =
+  tasks | map (t -> if t.id == id then t with done: true else t)
+
+fn add(tasks: [Task], text: str, file: str) -> str ! IoErr uses fs
+  let t = Task(next_id(tasks), text, false)
+  save(file, tasks + [t])?
+  "added {show(t)}"
+
+fn done(tasks: [Task], n: str, file: str) -> str ! IoErr uses fs
+  if not is_digits(n) or not (tasks | any (t -> t.id == int(n)))
+    return "no task {n}"
+  save(file, finish(tasks, int(n)))?
+  "done {n}"
+
+fn clear(tasks: [Task], file: str) -> str ! IoErr uses fs
+  save(file, tasks | where (t -> not t.done))?
+  "cleared {tasks | count .done} done task(s)"
+
+fn list(tasks: [Task]) -> str =
+  if tasks.is_empty then "nothing to do" else tasks | map show | join("\n")
+
+fn run(cmd: [str], file: str) -> str ! IoErr uses fs
+  let tasks = load(file)
+  match cmd
+    ["add", ..words] if len(words) > 0 -> add(tasks, words | join(" "), file)
+    ["add"] -> Ok("add what?")
+    ["done", n] -> done(tasks, n, file)
+    ["list"] -> Ok(list(tasks))
+    ["clear"] -> clear(tasks, file)
+    _ -> Ok("usage: todo add TEXT | done ID | list | clear")
+
+fn main() -> none uses fs, io
+  match run(args(), path())
+    Ok(text) -> print(text)
+    Err(e) -> print("can't save the list: {e}")
+```
+
+Try it:
+
+```powershell
+jabr run examples/todo.jabr add "buy milk"
+```
+
+```powershell
+jabr run examples/todo.jabr list
+```
+
+## Log summary
+
+Reads a log file, skips lines it doesn't understand, and counts what's left by level, component and message.
+
+```jabr check
+# Summarize a log file: counts by level and component, and the most common errors.
+#   jabr run examples/logstat.jabr                    (reads examples/app.log)
+#   jabr run examples/logstat.jabr -- examples/app.log --json   (the summary as JSON; after
+#                                                                `--`, --json goes to the program)
+type Level = Info | Warn | Error
+type Entry = {time: str, level: Level, part: str, text: str}
+
+fn level_of(word: str) -> Level? =
+  match word
+    "INFO" -> Info
+    "WARN" -> Warn
+    "ERROR" -> Error
+    _ -> none
+
+fn parse(line: str) -> Entry? =
+  match line.split
+    [date, clock, word, part, ..words] if part.ends_with(":") ->
+      match level_of(word)
+        none -> none
+        level -> Entry("{date} {clock}", level, part.replace(":", ""), words | join(" "))
+    _ -> none
+
+fn level_name(l: Level) -> str =
+  match l
+    Info -> "info"
+    Warn -> "warn"
+    Error -> "error"
+
+fn top(counts: {str: int}, n: int) -> [(str, int)] =
+  items(counts) | sort_desc_by (kv -> kv.1) | take n
+
+fn report(entries: [Entry], skipped: int) -> str
+  let levels = entries | map (e -> level_name(e.level)) | count_by
+  let parts = entries | map .part | count_by
+  let errors = entries | where (e -> e.level == Error) | map .text | count_by
+  let lines = [
+    "{len(entries)} entries ({skipped} lines skipped), from {entries[0].time} to {entries[len(entries) - 1].time}",
+    "by level: " + (items(levels) | map (kv -> "{kv.0} {kv.1}") | join(", ")),
+    "by part:  " + (top(parts, 3) | map (kv -> "{kv.0} {kv.1}") | join(", ")),
+    "top errors:",
+  ]
+  lines + (top(errors, 3) | map (kv -> "  {kv.1} x {kv.0}")) | join("\n")
+
+fn as_json(entries: [Entry], skipped: int) -> str
+  let counts: {str: int} -> Json = m -> JObj(items(m) | map (kv -> (kv.0, JNum(float(kv.1)))) | to_map)
+  let levels = entries | map (e -> level_name(e.level)) | count_by
+  to_json(JObj({"entries": JNum(float(len(entries))), "skipped": JNum(float(skipped)), "levels": counts(levels)}))
+
+fn main() -> none uses fs, io
+  let (path, json) = match args()
+    [] -> ("examples/app.log", false)
+    [p] -> (p, false)
+    [p, "--json"] -> (p, true)
+    _ -> ("", false)
+  match read_file(path)
+    Err(e) -> print("can't read {path}: {e}")
+    Ok(text) ->
+      let entries = text.lines | map parse | somes
+      let skipped = len(text.lines) - len(entries)
+      if entries.is_empty
+        print("no log entries in {path}")
+      else if json
+        print(as_json(entries, skipped))
+      else
+        print(report(entries, skipped))
+```
+
+
+# Performance
+
+How fast programs run, how that was measured, and what to know when speed matters.
+
+## Measurements
+
+Milliseconds, lower is better. Median of three runs on one Windows 11 computer, December 2026.
+
+| Language | `fib(32)`, recursive | Primes up to 10,000,000 |
+|---|---|---|
+| Java 17 | 11 | 38 |
+| **Jabr, native** | **32** | **86** |
+| JavaScript (Node 24) | 41 | 48 |
+| Python 3.12 | 589 | 2039 |
+
+The first is all function calls, and the second is loops and list access. These are two small tests, not a verdict on whole programs. The other languages were warmed up first. The code and notes are in [bench](https://github.com/mortuzacreative/jabr/tree/main/bench).
+
+Jabr's times include all its safety checks: overflow, list positions and call depth.
+
+The interpreter is far slower. It takes about 3.2 seconds for `fib(25)`, which native code does in 2 ms. Use it to learn or to check, not for heavy work.
+
+WebAssembly in Node.js is close to native speed on both tests. In a browser, a single very long loop can run a few times slower.
+
+## Starting up
+
+A built `.exe` starts and finishes a small program in about 17 ms. `jabr run` compiles first, which takes a few milliseconds more for a small program.
+
+## Writing fast programs
+
+Most programs need no care. If one spot is slow:
+
+- **Use pipelines freely.** They compile to plain loops.
+- **Lists of `bool` are compact,** with one byte for each item.
+- **Changing one item of a list in a `var` is cheap,** unless another name still holds the same list. Then the first change copies it.
+- **Build text with `join`.** Adding to a string in a long loop copies it each time: collect the parts in a list, then `parts | join`.
+- **Use a map for lookups.** `x in map` takes the same time however large the map is; `x in list` looks at each item.
+
+
+# Limits
+
+What Jabr 0.1 doesn't do yet, and where the versions differ.
+
+## Not in the language yet
+
+| Missing | Instead |
+|---|---|
+| `break` and `continue` | The loop's condition, or `return` from a function |
+| Your own generic functions (`[a] -> a`) | Write the function for the type you need; the built-in ones are generic |
+| Functions inside functions | A lambda, or another function in the file |
+| Default values for parameters | A second function |
+| `bytes` | Reserved, with no functions yet |
+| Threads and async | |
+| Databases | The effect `db` is reserved |
+| Modules such as `std.http` | The [built-in functions](stdlib.md), which need no `use` |
+
+## Platforms
+
+The native toolchain and its executables are for 64-bit Windows. The interpreter runs wherever Python 3.10 does, and WebAssembly runs in browsers and Node.js.
+
+## Differences between the versions
+
+The interpreter, native code and WebAssembly give the same output and errors, and automatic tests compare them. These are the known exceptions:
+
+| | Interpreter | Native and WebAssembly |
+|---|---|---|
+| Nested calls before a stack overflow error | 3,000 | 100,000 |
+| An `int` in a list of floats prints as | `2` | `2.0` |
+| Parameters of type `any` | work | not supported |
+| `random()` | works | not supported |
+| `len` of a tuple | works | not supported |
+| Changing part of an item in place (`p.tags[0] = x`) | works | not supported |
+| A built-in function passed as a value to your own function | works | not supported; use a lambda such as `(a, b) -> max(a, b)` |
+| A function that might use a top-level variable before it's set | an error if it happens | refused; move the variable up |
+
+"Not supported" always means a clear error ([E0801](error-codes.md#e0801-not-supported-when-compiling)) when compiling. WebAssembly also has no files, JSON, HTTP or environment variables.
+
+## Contracts
+
+The prover handles whole numbers, booleans and records of them. Contracts about text, lists, floats and loops are tested and checked while running instead.
+
+## Stability
+
+Until version 1.0, details of the language and the built-in functions may change between releases. Error codes keep their meaning.
+
+Found a bug, or something missing here? [Open an issue](https://github.com/mortuzacreative/jabr/issues).

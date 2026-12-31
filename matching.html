@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pattern matching - Jabr</title>
+<meta name="description" content="match picks an arm by the shape of a value and takes it apart at the same time.">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;600;800&amp;family=JetBrains+Mono:wght@400;600&amp;display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="doc">
+<a class="skip" href="#main">Skip to the text</a>
+<header class="bar">
+<button id="menu" type="button" aria-expanded="false" aria-controls="nav">Menu</button>
+<a class="brand" href="index.html">Jabr</a>
+<div class="find"><input id="q" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off"><div id="hits" hidden></div></div>
+<a class="top" href="playground/index.html">Playground</a><a class="top" href="https://github.com/mortuzacreative/jabr">GitHub</a>
+</header>
+<div class="cols">
+<nav id="nav" aria-label="Pages"><h2>Start here</h2><ul><li><a href="index.html">Overview</a></li><li><a href="install.html">Install Jabr</a></li><li><a href="tour.html">A tour of Jabr</a></li></ul><h2>The language</h2><ul><li><a href="values.html">Values and variables</a></li><li><a href="functions.html">Functions</a></li><li><a href="types.html">Types</a></li><li><a href="collections.html">Lists, maps and tuples</a></li><li><a href="pipelines.html">Pipelines</a></li><li><a href="control-flow.html">Conditions and loops</a></li><li><a href="matching.html" aria-current=page>Pattern matching</a></li><li><a href="errors.html">Missing values and errors</a></li></ul><h2>Safe by design</h2><ul><li><a href="effects.html">Effects</a></li><li><a href="contracts.html">Contracts</a></li><li><a href="testing.html">Testing</a></li></ul><h2>Projects and tools</h2><ul><li><a href="modules.html">Modules</a></li><li><a href="packages.html">Packages</a></li><li><a href="cli.html">Command line</a></li><li><a href="building.html">Building programs</a></li><li><a href="editors.html">Editors</a></li><li><a href="ai.html">Jabr with AI agents</a></li></ul><h2>Reference</h2><ul><li><a href="stdlib.html">Standard library</a></li><li><a href="error-codes.html">Error codes</a></li><li><a href="syntax.html">Syntax summary</a></li><li><a href="examples.html">Example programs</a></li><li><a href="performance.html">Performance</a></li><li><a href="limits.html">Limits</a></li></ul></nav>
+<main id="main"><h1>Pattern matching</h1><p class=lead><code>match</code> picks an arm by the shape of a value and takes it apart at the same time.</p>
+<h2 id="the-basics"><a class="hash" href="#the-basics" aria-label="Link to this section">#</a>The basics</h2>
+<div class="ex"><pre><code class="jabr"><i class=kw>type</i> <i class=typ>Payment</i> =
+  <i class=typ>Cash</i>
+  <i class=typ>Card</i>(number: <i class=typ>str</i>, fee: <i class=typ>float</i>)
+  <i class=typ>Transfer</i>(bank: <i class=typ>str</i>)
+
+<i class=kw>fn</i> describe(p: <i class=typ>Payment</i>) <i class=pun>-&gt;</i> <i class=typ>str</i> =
+  <i class=kw>match</i> p
+    <i class=typ>Cash</i> <i class=pun>-&gt;</i> <i class=str>"in cash"</i>
+    <i class=typ>Card</i>(n, fee) <i class=kw>if</i> fee &gt; <i class=num>0.0</i> <i class=pun>-&gt;</i> <i class=str>"card <i class=in>{n}</i>, fee <i class=in>{fee}</i>"</i>
+    <i class=typ>Card</i>(n, _) <i class=pun>-&gt;</i> <i class=str>"card <i class=in>{n}</i>"</i>
+    <i class=typ>Transfer</i>(bank) <i class=pun>-&gt;</i> <i class=str>"from <i class=in>{bank}</i>"</i>
+
+<i class=kw>for</i> p <i class=kw>in</i> [<i class=typ>Cash</i>, <i class=typ>Card</i>(<i class=str>"1234"</i>, <i class=num>0.5</i>), <i class=typ>Card</i>(<i class=str>"9"</i>, <i class=num>0.0</i>), <i class=typ>Transfer</i>(<i class=str>"Nord"</i>)]
+  print(describe(p))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>in cash
+card 1234, fee 0.5
+card 9
+from Nord</pre></div></div>
+<p>Arms are tried from top to bottom, and the first that fits is used. <code>match</code> gives a value, so all arms have the same type. An arm can also be an indented block.</p>
+<h2 id="every-case-always"><a class="hash" href="#every-case-always" aria-label="Link to this section">#</a>Every case, always</h2>
+<p>A <code>match</code> has to cover everything. If you add a variant to a type later, the checker lists every <code>match</code> that now misses it.</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>fn</i> load(text: <i class=typ>str</i>) <i class=pun>-&gt;</i> <i class=typ>str</i> =
+  <i class=kw>match</i> parse_json(text)
+    <i class=typ>Ok</i>(<i class=typ>JStr</i>(s)) <i class=pun>-&gt;</i> s
+    <i class=typ>Ok</i>(<i class=typ>JNum</i>(n)) <i class=pun>-&gt;</i> str(n)</code></pre><div class="acts"><button type="button" class="copy">Copy</button></div><div class="res bad"><b>Error</b><pre>main.jabr:2:3: error[E0705]: this match doesn't handle Ok(JNull), Ok(JBool), Ok(JList), Ok(JObj), Err
+  2 |   match parse_json(text)
+    |   ^
+  fix: add arms for these cases, or `_ -&gt; ...` as the last arm</pre></div></div>
+<p><code>_</code> matches anything, for when you really don't care about the rest. It also hides new cases, so list the variants when there are only a few.</p>
+<h2 id="patterns"><a class="hash" href="#patterns" aria-label="Link to this section">#</a>Patterns</h2>
+<div class="tw"><table class="two"><thead><tr><th>Pattern</th><th>Matches</th></tr></thead><tbody><tr><td data-l="Pattern"><code>_</code></td><td data-l="Matches">anything</td></tr><tr><td data-l="Pattern"><code>name</code></td><td data-l="Matches">anything, and names it</td></tr><tr><td data-l="Pattern"><code>5</code>, <code>"add"</code>, <code>true</code>, <code>none</code></td><td data-l="Matches">that value</td></tr><tr><td data-l="Pattern"><code>Circle(r)</code>, <code>Red</code></td><td data-l="Matches">a variant, taking its fields apart</td></tr><tr><td data-l="Pattern"><code>Ok(x)</code>, <code>Err(e)</code></td><td data-l="Matches">a <a href="errors.html">result</a></td></tr><tr><td data-l="Pattern"><code>(a, b)</code></td><td data-l="Matches">a tuple</td></tr><tr><td data-l="Pattern"><code>[]</code></td><td data-l="Matches">an empty list</td></tr><tr><td data-l="Pattern"><code>[a, b]</code></td><td data-l="Matches">a list with exactly two items</td></tr><tr><td data-l="Pattern"><code>[first, ..rest]</code></td><td data-l="Matches">one or more items; <code>rest</code> is the list after the first</td></tr><tr><td data-l="Pattern"><code>[first, ..]</code></td><td data-l="Matches">one or more items, ignoring the rest</td></tr><tr><td data-l="Pattern"><code>pattern if condition</code></td><td data-l="Matches">the pattern, when the condition is also true</td></tr></tbody></table></div>
+<p>Patterns go inside each other: <code>Err(Missing(key))</code>, <code>[("admin", id), ..]</code>.</p>
+<h2 id="lists"><a class="hash" href="#lists" aria-label="Link to this section">#</a>Lists</h2>
+<div class="ex"><pre><code class="jabr"><i class=kw>fn</i> run(words: [<i class=typ>str</i>]) <i class=pun>-&gt;</i> <i class=typ>str</i> =
+  <i class=kw>match</i> words
+    [<i class=str>"add"</i>, ..rest] <i class=kw>if</i> len(rest) &gt; <i class=num>0</i> <i class=pun>-&gt;</i> <i class=str>"adding {rest | join "</i> <i class=str>"}"</i>
+    [<i class=str>"add"</i>] <i class=pun>-&gt;</i> <i class=str>"add what?"</i>
+    [<i class=str>"done"</i>, n] <i class=pun>-&gt;</i> <i class=str>"done with <i class=in>{n}</i>"</i>
+    [] <i class=pun>-&gt;</i> <i class=str>"usage: add TEXT | done N"</i>
+    [other, ..] <i class=pun>-&gt;</i> <i class=str>"I don't know '<i class=in>{other}</i>'"</i>
+
+<i class=kw>for</i> line <i class=kw>in</i> [<i class=str>"add buy milk"</i>, <i class=str>"add"</i>, <i class=str>"done 3"</i>, <i class=str>""</i>, <i class=str>"dance"</i>]
+  print(run(line.split))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>adding buy milk
+add what?
+done with 3
+usage: add TEXT | done N
+I don't know 'dance'</pre></div></div>
+<p><code>[]</code> and <code>[x, ..rest]</code> together cover every list. This is a good way to read command-line arguments, and to write recursion over a list.</p>
+<h2 id="optionals"><a class="hash" href="#optionals" aria-label="Link to this section">#</a>Optionals</h2>
+<p>After a <code>none</code> arm, the other arms see the plain value:</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>let</i> ages = {<i class=str>"Ada"</i>: <i class=num>36</i>}
+
+<i class=kw>fn</i> age_text(name: <i class=typ>str</i>) <i class=pun>-&gt;</i> <i class=typ>str</i> =
+  <i class=kw>match</i> get(ages, name)
+    <i class=lit>none</i> <i class=pun>-&gt;</i> <i class=str>"unknown"</i>
+    age <i class=pun>-&gt;</i> <i class=str>"<i class=in>{age}</i> years"</i>
+
+print(age_text(<i class=str>"Ada"</i>), age_text(<i class=str>"Bob"</i>))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>36 years unknown</pre></div></div>
+<h2 id="several-values-at-once"><a class="hash" href="#several-values-at-once" aria-label="Link to this section">#</a>Several values at once</h2>
+<p>Match on a tuple:</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>fn</i> fizz(n: <i class=typ>int</i>) <i class=pun>-&gt;</i> <i class=typ>str</i> =
+  <i class=kw>match</i> (n % <i class=num>3</i>, n % <i class=num>5</i>)
+    (<i class=num>0</i>, <i class=num>0</i>) <i class=pun>-&gt;</i> <i class=str>"FizzBuzz"</i>
+    (<i class=num>0</i>, _) <i class=pun>-&gt;</i> <i class=str>"Fizz"</i>
+    (_, <i class=num>0</i>) <i class=pun>-&gt;</i> <i class=str>"Buzz"</i>
+    _ <i class=pun>-&gt;</i> str(n)
+
+print(range(<i class=num>1</i>, <i class=num>16</i>) <i class=pun>|</i> map fizz <i class=pun>|</i> join <i class=str>" "</i>)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>1 2 Fizz 4 Buzz Fizz 7 8 Fizz Buzz 11 Fizz 13 14 FizzBuzz</pre></div></div>
+<h2 id="guards-and-coverage"><a class="hash" href="#guards-and-coverage" aria-label="Link to this section">#</a>Guards and coverage</h2>
+<p>An arm with an <code>if</code> may not apply, so it doesn't count towards covering a case. The checker wants an arm without a condition after it.</p>
+<div class="move"><a class="prev" href="control-flow.html"><span>Previous</span>Conditions and loops</a><a class="next" href="errors.html"><span>Next</span>Missing values and errors</a></div><p class="edit"><a href="https://github.com/mortuzacreative/jabr/blob/main/website/pages/matching.md">Suggest a change to this page</a></p></main>
+<aside class="toc" aria-label="On this page"><h2>On this page</h2><ul><li class="l2"><a href="#the-basics">The basics</a></li><li class="l2"><a href="#every-case-always">Every case, always</a></li><li class="l2"><a href="#patterns">Patterns</a></li><li class="l2"><a href="#lists">Lists</a></li><li class="l2"><a href="#optionals">Optionals</a></li><li class="l2"><a href="#several-values-at-once">Several values at once</a></li><li class="l2"><a href="#guards-and-coverage">Guards and coverage</a></li></ul></aside>
+</div>
+<script src="site.js"></script>
+</body>
+</html>

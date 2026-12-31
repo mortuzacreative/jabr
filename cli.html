@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Command line - Jabr</title>
+<meta name="description" content="Every jabr command and option.">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;600;800&amp;family=JetBrains+Mono:wght@400;600&amp;display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="doc">
+<a class="skip" href="#main">Skip to the text</a>
+<header class="bar">
+<button id="menu" type="button" aria-expanded="false" aria-controls="nav">Menu</button>
+<a class="brand" href="index.html">Jabr</a>
+<div class="find"><input id="q" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off"><div id="hits" hidden></div></div>
+<a class="top" href="playground/index.html">Playground</a><a class="top" href="https://github.com/mortuzacreative/jabr">GitHub</a>
+</header>
+<div class="cols">
+<nav id="nav" aria-label="Pages"><h2>Start here</h2><ul><li><a href="index.html">Overview</a></li><li><a href="install.html">Install Jabr</a></li><li><a href="tour.html">A tour of Jabr</a></li></ul><h2>The language</h2><ul><li><a href="values.html">Values and variables</a></li><li><a href="functions.html">Functions</a></li><li><a href="types.html">Types</a></li><li><a href="collections.html">Lists, maps and tuples</a></li><li><a href="pipelines.html">Pipelines</a></li><li><a href="control-flow.html">Conditions and loops</a></li><li><a href="matching.html">Pattern matching</a></li><li><a href="errors.html">Missing values and errors</a></li></ul><h2>Safe by design</h2><ul><li><a href="effects.html">Effects</a></li><li><a href="contracts.html">Contracts</a></li><li><a href="testing.html">Testing</a></li></ul><h2>Projects and tools</h2><ul><li><a href="modules.html">Modules</a></li><li><a href="packages.html">Packages</a></li><li><a href="cli.html" aria-current=page>Command line</a></li><li><a href="building.html">Building programs</a></li><li><a href="editors.html">Editors</a></li><li><a href="ai.html">Jabr with AI agents</a></li></ul><h2>Reference</h2><ul><li><a href="stdlib.html">Standard library</a></li><li><a href="error-codes.html">Error codes</a></li><li><a href="syntax.html">Syntax summary</a></li><li><a href="examples.html">Example programs</a></li><li><a href="performance.html">Performance</a></li><li><a href="limits.html">Limits</a></li></ul></nav>
+<main id="main"><h1>Command line</h1><p class=lead>Every <code>jabr</code> command and option.</p>
+<h2 id="overview"><a class="hash" href="#overview" aria-label="Link to this section">#</a>Overview</h2>
+<div class="tw"><table class="wide"><thead><tr><th>Command</th><th>What it does</th><th>Interpreter too</th></tr></thead><tbody><tr><td data-l="Command"><a href="#jabr-run"><code>jabr run FILE</code></a></td><td data-l="What it does">Runs a program</td><td data-l="Interpreter too">yes</td></tr><tr><td data-l="Command"><a href="#jabr-check"><code>jabr check FILE</code></a></td><td data-l="What it does">Finds errors without running</td><td data-l="Interpreter too">yes</td></tr><tr><td data-l="Command"><a href="#jabr-test"><code>jabr test FILE</code></a></td><td data-l="What it does">Runs tests and random contract tests</td><td data-l="Interpreter too">yes</td></tr><tr><td data-l="Command"><a href="#jabr-prove"><code>jabr prove FILE</code></a></td><td data-l="What it does">Proves contracts</td><td data-l="Interpreter too">yes</td></tr><tr><td data-l="Command"><a href="#jabr-build"><code>jabr build FILE</code></a></td><td data-l="What it does">Makes an <code>.exe</code> or <code>.wasm</code></td><td data-l="Interpreter too"></td></tr><tr><td data-l="Command"><a href="#jabr-fmt"><code>jabr fmt FILE...</code></a></td><td data-l="What it does">Formats files</td><td data-l="Interpreter too"></td></tr><tr><td data-l="Command"><a href="#jabr-lsp"><code>jabr lsp</code></a></td><td data-l="What it does">Serves editors</td><td data-l="Interpreter too"></td></tr><tr><td data-l="Command"><a href="#package-commands"><code>jabr new NAME</code></a></td><td data-l="What it does">Starts a project</td><td data-l="Interpreter too"></td></tr><tr><td data-l="Command"><a href="#package-commands"><code>jabr add NAME</code></a></td><td data-l="What it does">Adds a package</td><td data-l="Interpreter too"></td></tr><tr><td data-l="Command"><a href="#package-commands"><code>jabr deps</code></a></td><td data-l="What it does">Downloads a project's packages</td><td data-l="Interpreter too"></td></tr><tr><td data-l="Command"><a href="#package-commands"><code>jabr search WORD</code></a></td><td data-l="What it does">Lists packages</td><td data-l="Interpreter too"></td></tr><tr><td data-l="Command"><code>jabr version</code></td><td data-l="What it does">Prints the version</td><td data-l="Interpreter too">yes</td></tr></tbody></table></div>
+<p>With the interpreter, write <code>python -m jabr</code> in place of <code>jabr</code>.</p>
+<h2 id="jabr-run"><a class="hash" href="#jabr-run" aria-label="Link to this section">#</a>jabr run</h2>
+<div class="ex cmd"><pre><code>jabr run app.jabr one two</code></pre></div>
+<p>Checks the file, runs its top-level code, then calls <code>main()</code> if there is one. If there are errors, nothing runs. The words after the file name are the program's <code>args()</code>.</p>
+<p>Put <code>--</code> before arguments that start with a dash, so that they go to the program: <code>jabr run app.jabr -- --json</code>.</p>
+<h2 id="jabr-check"><a class="hash" href="#jabr-check" aria-label="Link to this section">#</a>jabr check</h2>
+<div class="ex cmd"><pre><code>jabr check app.jabr --json</code></pre></div>
+<p>Finds syntax errors, wrong types, missing <code>match</code> cases, undeclared effects, unknown names and possible <code>none</code>s. It doesn't run anything. The interpreter's version also proves contracts if Z3 is installed.</p>
+<h2 id="jabr-test"><a class="hash" href="#jabr-test" aria-label="Link to this section">#</a>jabr test</h2>
+<div class="ex cmd"><pre><code>jabr test app.jabr</code></pre></div>
+<p>Runs the file's <code>test</code> blocks, then calls each function with an unproven contract with random inputs. See <a href="testing.html">Testing</a>.</p>
+<h2 id="jabr-prove"><a class="hash" href="#jabr-prove" aria-label="Link to this section">#</a>jabr prove</h2>
+<div class="ex cmd"><pre><code>jabr prove app.jabr</code></pre></div>
+<p>Lists each contract as <code>PROVEN</code>, <code>FAILS</code> or <code>RUNTIME</code>. See <a href="contracts.html#proofs">Proofs</a>. The native toolchain looks for the Z3 library in <code>JABR_Z3</code>, then in Python's <code>z3-solver</code> package, then on <code>PATH</code>.</p>
+<h2 id="jabr-build"><a class="hash" href="#jabr-build" aria-label="Link to this section">#</a>jabr build</h2>
+<div class="ex cmd"><pre><code>jabr build app.jabr -o app.exe</code></pre></div>
+<div class="tw"><table class="two"><thead><tr><th>Option</th><th>Result</th></tr></thead><tbody><tr><td data-l="Option">(none)</td><td data-l="Result">A standalone <code>.exe</code> of about 1 MB</td></tr><tr><td data-l="Option"><code>--wasm</code></td><td data-l="Result">A <a href="building.html#webassembly">WebAssembly</a> module</td></tr><tr><td data-l="Option"><code>--embed</code></td><td data-l="Result">A 10 MB <code>.exe</code> that compiles the program when it starts; building it needs no linker</td></tr><tr><td data-l="Option"><code>-o NAME</code></td><td data-l="Result">Where to write it</td></tr></tbody></table></div>
+<h2 id="jabr-fmt"><a class="hash" href="#jabr-fmt" aria-label="Link to this section">#</a>jabr fmt</h2>
+<div class="ex cmd"><pre><code>jabr fmt app.jabr lib.jabr</code></pre></div>
+<p>Rewrites files in the one standard layout. It keeps your line breaks and comments, and checks afterwards that the program still means the same. <code>jabr fmt --check FILE...</code> changes nothing, lists the files that aren't formatted, and ends with exit code 1 if there are any.</p>
+<h2 id="jabr-lsp"><a class="hash" href="#jabr-lsp" aria-label="Link to this section">#</a>jabr lsp</h2>
+<p>Starts the language server. Your editor runs this for you: see <a href="editors.html">Editors</a>.</p>
+<h2 id="package-commands"><a class="hash" href="#package-commands" aria-label="Link to this section">#</a>Package commands</h2>
+<div class="tw"><table class="two"><thead><tr><th>Command</th><th></th></tr></thead><tbody><tr><td data-l="Command"><code>jabr new NAME</code></td><td data-l="">Makes a folder with <code>jabr.toml</code>, <code>main.jabr</code> and <code>.gitignore</code></td></tr><tr><td data-l="Command"><code>jabr add NAME</code></td><td data-l="">Adds the newest release of a registry package</td></tr><tr><td data-l="Command"><code>jabr add NAME "~1.2"</code></td><td data-l="">Adds it with a version range</td></tr><tr><td data-l="Command"><code>jabr deps</code></td><td data-l="">Downloads what <code>jabr.toml</code> asks for, and writes <code>jabr.lock</code></td></tr><tr><td data-l="Command"><code>jabr deps --update</code></td><td data-l="">Moves to newer releases that still fit</td></tr><tr><td data-l="Command"><code>jabr search</code></td><td data-l="">Lists the registry</td></tr></tbody></table></div>
+<p>See <a href="packages.html">Packages</a>.</p>
+<h2 id="options"><a class="hash" href="#options" aria-label="Link to this section">#</a>Options</h2>
+<p><code>--json</code> makes <code>run</code>, <code>check</code>, <code>test</code> and <code>prove</code> print errors and results as <a href="ai.html#machine-readable-output">JSON</a>.</p>
+<h2 id="exit-codes"><a class="hash" href="#exit-codes" aria-label="Link to this section">#</a>Exit codes</h2>
+<div class="tw"><table class="two"><thead><tr><th>Code</th><th>Meaning</th></tr></thead><tbody><tr><td data-l="Code">0</td><td data-l="Meaning">Everything went well</td></tr><tr><td data-l="Code">1</td><td data-l="Meaning">The program has an error, a test failed, or a contract can be broken</td></tr><tr><td data-l="Code">2</td><td data-l="Meaning">The command was used wrongly, or a file can't be read</td></tr></tbody></table></div>
+<div class="move"><a class="prev" href="packages.html"><span>Previous</span>Packages</a><a class="next" href="building.html"><span>Next</span>Building programs</a></div><p class="edit"><a href="https://github.com/mortuzacreative/jabr/blob/main/website/pages/cli.md">Suggest a change to this page</a></p></main>
+<aside class="toc" aria-label="On this page"><h2>On this page</h2><ul><li class="l2"><a href="#overview">Overview</a></li><li class="l2"><a href="#jabr-run">jabr run</a></li><li class="l2"><a href="#jabr-check">jabr check</a></li><li class="l2"><a href="#jabr-test">jabr test</a></li><li class="l2"><a href="#jabr-prove">jabr prove</a></li><li class="l2"><a href="#jabr-build">jabr build</a></li><li class="l2"><a href="#jabr-fmt">jabr fmt</a></li><li class="l2"><a href="#jabr-lsp">jabr lsp</a></li><li class="l2"><a href="#package-commands">Package commands</a></li><li class="l2"><a href="#options">Options</a></li><li class="l2"><a href="#exit-codes">Exit codes</a></li></ul></aside>
+</div>
+<script src="site.js"></script>
+</body>
+</html>

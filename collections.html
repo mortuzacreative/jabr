@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lists, maps and tuples - Jabr</title>
+<meta name="description" content="The three ways to hold several values, and how to read and change them.">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;600;800&amp;family=JetBrains+Mono:wght@400;600&amp;display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="doc">
+<a class="skip" href="#main">Skip to the text</a>
+<header class="bar">
+<button id="menu" type="button" aria-expanded="false" aria-controls="nav">Menu</button>
+<a class="brand" href="index.html">Jabr</a>
+<div class="find"><input id="q" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off"><div id="hits" hidden></div></div>
+<a class="top" href="playground/index.html">Playground</a><a class="top" href="https://github.com/mortuzacreative/jabr">GitHub</a>
+</header>
+<div class="cols">
+<nav id="nav" aria-label="Pages"><h2>Start here</h2><ul><li><a href="index.html">Overview</a></li><li><a href="install.html">Install Jabr</a></li><li><a href="tour.html">A tour of Jabr</a></li></ul><h2>The language</h2><ul><li><a href="values.html">Values and variables</a></li><li><a href="functions.html">Functions</a></li><li><a href="types.html">Types</a></li><li><a href="collections.html" aria-current=page>Lists, maps and tuples</a></li><li><a href="pipelines.html">Pipelines</a></li><li><a href="control-flow.html">Conditions and loops</a></li><li><a href="matching.html">Pattern matching</a></li><li><a href="errors.html">Missing values and errors</a></li></ul><h2>Safe by design</h2><ul><li><a href="effects.html">Effects</a></li><li><a href="contracts.html">Contracts</a></li><li><a href="testing.html">Testing</a></li></ul><h2>Projects and tools</h2><ul><li><a href="modules.html">Modules</a></li><li><a href="packages.html">Packages</a></li><li><a href="cli.html">Command line</a></li><li><a href="building.html">Building programs</a></li><li><a href="editors.html">Editors</a></li><li><a href="ai.html">Jabr with AI agents</a></li></ul><h2>Reference</h2><ul><li><a href="stdlib.html">Standard library</a></li><li><a href="error-codes.html">Error codes</a></li><li><a href="syntax.html">Syntax summary</a></li><li><a href="examples.html">Example programs</a></li><li><a href="performance.html">Performance</a></li><li><a href="limits.html">Limits</a></li></ul></nav>
+<main id="main"><h1>Lists, maps and tuples</h1><p class=lead>The three ways to hold several values, and how to read and change them.</p>
+<h2 id="lists"><a class="hash" href="#lists" aria-label="Link to this section">#</a>Lists</h2>
+<div class="ex"><pre><code class="jabr"><i class=kw>let</i> xs = [<i class=num>10</i>, <i class=num>20</i>, <i class=num>30</i>, <i class=num>40</i>]
+print(xs[<i class=num>0</i>], xs[-<i class=num>1</i>], len(xs), xs + [<i class=num>50</i>], <i class=num>20</i> <i class=kw>in</i> xs)
+print(xs <i class=pun>|</i> take <i class=num>2</i>, xs <i class=pun>|</i> skip <i class=num>2</i>, xs <i class=pun>|</i> reverse)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>10 40 4 [10, 20, 30, 40, 50] true
+[10, 20] [30, 40] [40, 30, 20, 10]</pre></div></div>
+<p>Positions start at 0. A negative one counts from the end, so <code>xs[-1]</code> is the last item. A position outside the list is an error:</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>let</i> xs = [<i class=num>10</i>, <i class=num>20</i>, <i class=num>30</i>]
+print(xs[<i class=num>3</i>])</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res bad"><b>Error</b><pre>main.jabr:2:9: error[E0708]: index 3 is out of range (length 3)
+  2 | print(xs[3])
+    |         ^
+  fix: use get(xs, i), which returns none when the index is out of range</pre></div></div>
+<p>If it may be missing, ask with <code>get</code>, which gives an <a href="errors.html#values-that-may-be-missing">optional</a>:</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>let</i> xs = [<i class=num>10</i>, <i class=num>20</i>, <i class=num>30</i>]
+print(get(xs, <i class=num>1</i>), get(xs, <i class=num>9</i>), unwrap_or(get(xs, <i class=num>9</i>), <i class=num>0</i>), first(xs))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>20 none 0 10</pre></div></div>
+<h3 id="changing-a-list"><a class="hash" href="#changing-a-list" aria-label="Link to this section">#</a>Changing a list</h3>
+<p>Lists in a <code>var</code> can be changed in place:</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>var</i> xs = [<i class=num>1</i>, <i class=num>2</i>, <i class=num>3</i>]
+xs[<i class=num>0</i>] = <i class=num>100</i>
+xs[<i class=num>1</i>] += <i class=num>5</i>
+xs += [<i class=num>4</i>]
+print(xs)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>[100, 7, 3, 4]</pre></div></div>
+<p>To change part of an item (a field of a record in the list, or a list in a list), build the new item and put that in: <code>xs[0] = xs[0] with done: true</code>. Often a <a href="pipelines.html">pipeline</a> that makes a new list is clearer.</p>
+<h3 id="ranges"><a class="hash" href="#ranges" aria-label="Link to this section">#</a>Ranges</h3>
+<p><code>range(n)</code> counts from 0 up to, but not including, <code>n</code>:</p>
+<div class="ex"><pre><code class="jabr">print(range(<i class=num>5</i>), range(<i class=num>2</i>, <i class=num>5</i>), range(<i class=num>10</i>, <i class=num>0</i>, -<i class=num>3</i>))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>[0, 1, 2, 3, 4] [2, 3, 4] [10, 7, 4, 1]</pre></div></div>
+<h2 id="maps"><a class="hash" href="#maps" aria-label="Link to this section">#</a>Maps</h2>
+<p>A map goes from keys to values. It keeps the order in which keys were first added.</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>let</i> ages = {<i class=str>"Ada"</i>: <i class=num>36</i>, <i class=str>"Bob"</i>: <i class=num>41</i>}
+print(ages[<i class=str>"Ada"</i>], len(ages), <i class=str>"Cy"</i> <i class=kw>in</i> ages)
+print(ages.keys, ages.values, ages.items)
+print(get(ages, <i class=str>"Cy"</i>), unwrap_or(get(ages, <i class=str>"Cy"</i>), <i class=num>0</i>))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>36 2 false
+["Ada", "Bob"] [36, 41] [("Ada", 36), ("Bob", 41)]
+none 0</pre></div></div>
+<p><code>ages["Cy"]</code> would stop the program, because the key isn't there. <code>get</code> gives <code>none</code> instead.</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>var</i> stock = {<i class=str>"pen"</i>: <i class=num>3</i>}
+stock[<i class=str>"ink"</i>] = <i class=num>5</i>
+stock[<i class=str>"pen"</i>] += <i class=num>1</i>
+print(stock)
+print(put(stock, <i class=str>"pad"</i>, <i class=num>9</i>), remove(stock, <i class=str>"pen"</i>), stock)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>{"pen": 4, "ink": 5}
+{"pen": 4, "ink": 5, "pad": 9} {"ink": 5} {"pen": 4, "ink": 5}</pre></div></div>
+<p><code>put</code> and <code>remove</code> return a changed copy, so they also work on a <code>let</code>. An empty map is <code>{}</code>.</p>
+<p>Go through a map as pairs:</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>for</i> (name, age) <i class=kw>in</i> {<i class=str>"Ada"</i>: <i class=num>36</i>, <i class=str>"Bob"</i>: <i class=num>41</i>}
+  print(<i class=str>"<i class=in>{name}</i> is <i class=in>{age}</i>"</i>)
+
+<i class=kw>let</i> pairs = [(<i class=str>"a"</i>, <i class=num>1</i>), (<i class=str>"b"</i>, <i class=num>2</i>)]
+print(to_map(pairs), {<i class=str>"a"</i>: <i class=num>1</i>, <i class=str>"b"</i>: <i class=num>2</i>}.items <i class=pun>|</i> sort_desc_by .<i class=num>1</i> <i class=pun>|</i> to_map)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>Ada is 36
+Bob is 41
+{"a": 1, "b": 2} {"b": 2, "a": 1}</pre></div></div>
+<h3 id="what-can-be-a-key"><a class="hash" href="#what-can-be-a-key" aria-label="Link to this section">#</a>What can be a key</h3>
+<p>Numbers, text, booleans, records, sum types, and tuples of those. A list or a map can't be a key, or be inside a tuple that is one:</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>let</i> seen = {[<i class=num>1</i>, <i class=num>2</i>]: <i class=lit>true</i>}</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res bad"><b>Error</b><pre>main.jabr:1:13: error[E0412]: a map key can't be or hold a list or a map, got [int]
+  1 | let seen = {[1, 2]: true}
+    |             ^
+  fix: use int, float, str, bool, a tuple of those or a record as the key</pre></div></div>
+<p>Use a tuple instead: <code>{(1, 2): true}</code>.</p>
+<h2 id="tuples"><a class="hash" href="#tuples" aria-label="Link to this section">#</a>Tuples</h2>
+<p>A tuple is a fixed number of values that can have different types.</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>let</i> point = (<i class=num>3</i>, <i class=str>"three"</i>, <i class=lit>true</i>)
+print(point.<i class=num>0</i>, point.<i class=num>1</i>, point)
+<i class=kw>let</i> (n, word, ok) = point
+print(n, word, ok)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>3 three (3, "three", true)
+3 three true</pre></div></div>
+<p><code>.0</code> is the first item. <code>let</code> and <code>for</code> can take a tuple apart into names. Tuples are handy for returning two things at once. If the values need names to be understood, use a <a href="types.html#records">record</a>.</p>
+<h2 id="empty-lists-and-maps"><a class="hash" href="#empty-lists-and-maps" aria-label="Link to this section">#</a>Empty lists and maps</h2>
+<p><code>[]</code> gets its item type from how it's used. If nothing says what it is, write it: <code>let xs: [int] = []</code>.</p>
+<div class="move"><a class="prev" href="types.html"><span>Previous</span>Types</a><a class="next" href="pipelines.html"><span>Next</span>Pipelines</a></div><p class="edit"><a href="https://github.com/mortuzacreative/jabr/blob/main/website/pages/collections.md">Suggest a change to this page</a></p></main>
+<aside class="toc" aria-label="On this page"><h2>On this page</h2><ul><li class="l2"><a href="#lists">Lists</a></li><li class="l3"><a href="#changing-a-list">Changing a list</a></li><li class="l3"><a href="#ranges">Ranges</a></li><li class="l2"><a href="#maps">Maps</a></li><li class="l3"><a href="#what-can-be-a-key">What can be a key</a></li><li class="l2"><a href="#tuples">Tuples</a></li><li class="l2"><a href="#empty-lists-and-maps">Empty lists and maps</a></li></ul></aside>
+</div>
+<script src="site.js"></script>
+</body>
+</html>

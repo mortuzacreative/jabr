@@ -1,0 +1,32 @@
+# Jabr
+
+> A compact, statically typed language with contracts and effects in every function signature, made to be written by AI and read by people.
+
+Everything in one file: llms-full.txt
+
+- [Jabr](index.html): A compact, statically typed language with contracts and effects in every function signature. Made to be written by AI and read by people.
+- [Install Jabr](install.html): Try Jabr in the browser with nothing installed, or set up one of its two toolchains.
+- [A tour of Jabr](tour.html): The whole language in about twenty minutes. Each section links to the page with the details.
+- [Values and variables](values.html): Numbers, text, booleans, the operators on them, and names that hold them.
+- [Functions](functions.html): Short functions, longer ones, functions as values, and the two ways to call them.
+- [Types](types.html): Records, sum types, types with a rule, and how inference works.
+- [Lists, maps and tuples](collections.html): The three ways to hold several values, and how to read and change them.
+- [Pipelines](pipelines.html): Work on data in steps that read from left to right.
+- [Conditions and loops](control-flow.html): if, for and while.
+- [Pattern matching](matching.html): match picks an arm by the shape of a value and takes it apart at the same time.
+- [Missing values and errors](errors.html): No null and no exceptions: a type tells you when something may be missing or may fail.
+- [Effects](effects.html): A function says what it touches outside itself. If it says nothing, it touches nothing.
+- [Contracts](contracts.html): State what a function needs and what it promises. Jabr proves it, tests it, or checks it while running.
+- [Testing](testing.html): Tests live next to the code, and jabr test also hunts for bugs by itself.
+- [Modules](modules.html): Split a program over several files. Each file is a module.
+- [Packages](packages.html): Start a project, add packages from the registry or from git, and publish your own.
+- [Command line](cli.html): Every jabr command and option.
+- [Building programs](building.html): Turn a program into an .exe that runs on its own, or into WebAssembly for the web.
+- [Editors](editors.html): Errors as you type, completion, renaming and more, in any editor that supports language servers.
+- [Jabr with AI agents](ai.html): How to have an AI model write Jabr, and how its errors help the model fix its own code.
+- [Standard library](stdlib.html): Every built-in function, with its types and an example you can run.
+- [Error codes](error-codes.html): What each error means, how to fix it, and a small program that causes it.
+- [Syntax summary](syntax.html): The whole syntax on one page.
+- [Example programs](examples.html): Complete programs to read, run and change. They're all in the repository's [examples](https://github.com/mortuzacreative/jabr/tree/main/examples) folder.
+- [Performance](performance.html): How fast programs run, how that was measured, and what to know when speed matters.
+- [Limits](limits.html): What Jabr 0.1 doesn't do yet, and where the versions differ.

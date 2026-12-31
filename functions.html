@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Functions - Jabr</title>
+<meta name="description" content="Short functions, longer ones, functions as values, and the two ways to call them.">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;600;800&amp;family=JetBrains+Mono:wght@400;600&amp;display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="doc">
+<a class="skip" href="#main">Skip to the text</a>
+<header class="bar">
+<button id="menu" type="button" aria-expanded="false" aria-controls="nav">Menu</button>
+<a class="brand" href="index.html">Jabr</a>
+<div class="find"><input id="q" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off"><div id="hits" hidden></div></div>
+<a class="top" href="playground/index.html">Playground</a><a class="top" href="https://github.com/mortuzacreative/jabr">GitHub</a>
+</header>
+<div class="cols">
+<nav id="nav" aria-label="Pages"><h2>Start here</h2><ul><li><a href="index.html">Overview</a></li><li><a href="install.html">Install Jabr</a></li><li><a href="tour.html">A tour of Jabr</a></li></ul><h2>The language</h2><ul><li><a href="values.html">Values and variables</a></li><li><a href="functions.html" aria-current=page>Functions</a></li><li><a href="types.html">Types</a></li><li><a href="collections.html">Lists, maps and tuples</a></li><li><a href="pipelines.html">Pipelines</a></li><li><a href="control-flow.html">Conditions and loops</a></li><li><a href="matching.html">Pattern matching</a></li><li><a href="errors.html">Missing values and errors</a></li></ul><h2>Safe by design</h2><ul><li><a href="effects.html">Effects</a></li><li><a href="contracts.html">Contracts</a></li><li><a href="testing.html">Testing</a></li></ul><h2>Projects and tools</h2><ul><li><a href="modules.html">Modules</a></li><li><a href="packages.html">Packages</a></li><li><a href="cli.html">Command line</a></li><li><a href="building.html">Building programs</a></li><li><a href="editors.html">Editors</a></li><li><a href="ai.html">Jabr with AI agents</a></li></ul><h2>Reference</h2><ul><li><a href="stdlib.html">Standard library</a></li><li><a href="error-codes.html">Error codes</a></li><li><a href="syntax.html">Syntax summary</a></li><li><a href="examples.html">Example programs</a></li><li><a href="performance.html">Performance</a></li><li><a href="limits.html">Limits</a></li></ul></nav>
+<main id="main"><h1>Functions</h1><p class=lead>Short functions, longer ones, functions as values, and the two ways to call them.</p>
+<h2 id="defining-one"><a class="hash" href="#defining-one" aria-label="Link to this section">#</a>Defining one</h2>
+<div class="ex"><pre><code class="jabr"><i class=kw>fn</i> square(x: <i class=typ>int</i>) <i class=pun>-&gt;</i> <i class=typ>int</i> = x * x
+
+<i class=kw>fn</i> grade(score: <i class=typ>int</i>) <i class=pun>-&gt;</i> <i class=typ>str</i>
+  <i class=kw>if</i> score &gt;= <i class=num>90</i>
+    <i class=kw>return</i> <i class=str>"A"</i>
+  <i class=kw>let</i> passed = score &gt;= <i class=num>60</i>
+  <i class=kw>if</i> passed <i class=kw>then</i> <i class=str>"B"</i> <i class=kw>else</i> <i class=str>"C"</i>
+
+print(square(<i class=num>7</i>), grade(<i class=num>95</i>), grade(<i class=num>70</i>), grade(<i class=num>10</i>))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>49 A B C</pre></div></div>
+<ul><li><b>One expression:</b> write <code>=</code> and the expression. It can start on the next line, indented.</li><li><b>Several steps:</b> leave out the <code>=</code> and indent the body. The last line is the result.</li><li><code>return</code> leaves early. You don't need it on the last line.</li></ul>
+<p>Every parameter and result has a type. That's the part a reader (or an AI) relies on, so it's always written. A function that gives nothing back returns <code>none</code>:</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>fn</i> greet(name: <i class=typ>str</i>) <i class=pun>-&gt;</i> <i class=lit>none</i> <i class=kw>uses</i> io =
+  print(<i class=str>"hi <i class=in>{name}</i>"</i>)
+
+greet(<i class=str>"Ada"</i>)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>hi Ada</pre></div></div>
+<p><code>uses io</code> is there because it prints. See <a href="effects.html">Effects</a>.</p>
+<p>The order of functions in a file doesn't matter, and they can call each other and themselves.</p>
+<h2 id="calling"><a class="hash" href="#calling" aria-label="Link to this section">#</a>Calling</h2>
+<div class="ex"><pre><code class="jabr"><i class=kw>type</i> <i class=typ>User</i> = {name: <i class=typ>str</i>, email: <i class=typ>str</i>, active: <i class=typ>bool</i>}
+
+<i class=kw>fn</i> area(width: <i class=typ>float</i>, height: <i class=typ>float</i>) <i class=pun>-&gt;</i> <i class=typ>float</i> = width * height
+
+print(area(<i class=num>2.0</i>, <i class=num>3.0</i>), area(height: <i class=num>3.0</i>, width: <i class=num>2.0</i>))
+print(<i class=typ>User</i>(name: <i class=str>"Ada"</i>, email: <i class=str>"a@x.com"</i>, active: <i class=lit>true</i>))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>6.0 6.0
+User(name: "Ada", email: "a@x.com", active: true)</pre></div></div>
+<p>Arguments go by position or by name. Names help when several arguments have the same type.</p>
+<h2 id="calling-with-a-dot"><a class="hash" href="#calling-with-a-dot" aria-label="Link to this section">#</a>Calling with a dot</h2>
+<p><code>x.f</code> calls any function <code>f</code> with <code>x</code> as its first argument, unless <code>x</code> is a record with a field <code>f</code>.</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>fn</i> shout(s: <i class=typ>str</i>) <i class=pun>-&gt;</i> <i class=typ>str</i> = s.upper + <i class=str>"!"</i>
+
+print(<i class=str>"hello"</i>.shout, shout(<i class=str>"hello"</i>))
+print(<i class=str>"a,b,c"</i>.split(<i class=str>","</i>), <i class=str>" x "</i>.trim.upper)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>HELLO! HELLO!
+["a", "b", "c"] X</pre></div></div>
+<p>There are no methods and no classes. This one rule replaces them, and works for your own functions as well as the built-in ones.</p>
+<h2 id="lambdas"><a class="hash" href="#lambdas" aria-label="Link to this section">#</a>Lambdas</h2>
+<p>A lambda is a function without a name.</p>
+<div class="ex"><pre><code class="jabr">print([<i class=num>1</i>, <i class=num>2</i>, <i class=num>3</i>] <i class=pun>|</i> map (x <i class=pun>-&gt;</i> x * <i class=num>10</i>))
+print([<i class=num>1</i>, <i class=num>2</i>, <i class=num>3</i>] <i class=pun>|</i> reduce <i class=num>0</i> ((sum, x) <i class=pun>-&gt;</i> sum + x))
+<i class=kw>let</i> now_or_later = () <i class=pun>-&gt;</i> <i class=str>"later"</i>
+print(now_or_later())</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>[10, 20, 30]
+6
+later</pre></div></div>
+<div class="tw"><table class="two"><thead><tr><th>Written</th><th>Means</th></tr></thead><tbody><tr><td data-l="Written"><code>x -&gt; x * 2</code></td><td data-l="Means">one parameter</td></tr><tr><td data-l="Written"><code>(a, b) -&gt; a + b</code></td><td data-l="Means">several parameters</td></tr><tr><td data-l="Written"><code>() -&gt; 5</code></td><td data-l="Means">none</td></tr><tr><td data-l="Written"><code>.email</code></td><td data-l="Means"><code>x -&gt; x.email</code></td></tr><tr><td data-l="Written"><code>.email.lower</code></td><td data-l="Means"><code>x -&gt; x.email.lower</code></td></tr><tr><td data-l="Written"><code>.1</code></td><td data-l="Means"><code>x -&gt; x.1</code>, the second item of a tuple</td></tr></tbody></table></div>
+<p>When a function that takes one argument is expected, a lambda with several parameters takes a tuple apart:</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>let</i> ages = {<i class=str>"Ada"</i>: <i class=num>36</i>, <i class=str>"Bob"</i>: <i class=num>41</i>}
+print(ages.items <i class=pun>|</i> map ((name, age) <i class=pun>-&gt;</i> <i class=str>"<i class=in>{name}</i> is <i class=in>{age}</i>"</i>))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>["Ada is 36", "Bob is 41"]</pre></div></div>
+<h2 id="functions-as-values"><a class="hash" href="#functions-as-values" aria-label="Link to this section">#</a>Functions as values</h2>
+<p>Functions can be passed, returned, and kept in lists and records. <code>A -&gt; B</code> is the type of a function; with several parameters it's <code>(A, B) -&gt; C</code>.</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>fn</i> adder(n: <i class=typ>int</i>) <i class=pun>-&gt;</i> (<i class=typ>int</i> <i class=pun>-&gt;</i> <i class=typ>int</i>) = x <i class=pun>-&gt;</i> x + n
+
+<i class=kw>fn</i> twice(f: <i class=typ>int</i> <i class=pun>-&gt;</i> <i class=typ>int</i>, x: <i class=typ>int</i>) <i class=pun>-&gt;</i> <i class=typ>int</i> = f(f(x))
+
+<i class=kw>let</i> steps = [adder(<i class=num>1</i>), adder(<i class=num>10</i>), x <i class=pun>-&gt;</i> x * x]
+print(steps <i class=pun>|</i> map (f <i class=pun>-&gt;</i> f(<i class=num>5</i>)), twice(adder(<i class=num>3</i>), <i class=num>10</i>))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>[6, 15, 25] 16</pre></div></div>
+<p>A lambda shares the variables around it. It sees later changes to a <code>var</code>, and can change it:</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>var</i> count = <i class=num>0</i>
+<i class=kw>let</i> tick: <i class=typ>int</i> <i class=pun>-&gt;</i> <i class=typ>int</i> = by <i class=pun>-&gt;</i> count + by
+count = <i class=num>40</i>
+print(tick(<i class=num>2</i>))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>42</pre></div></div>
+<h2 id="recursion"><a class="hash" href="#recursion" aria-label="Link to this section">#</a>Recursion</h2>
+<div class="ex"><pre><code class="jabr"><i class=kw>fn</i> gcd(a: <i class=typ>int</i>, b: <i class=typ>int</i>) <i class=pun>-&gt;</i> <i class=typ>int</i> = <i class=kw>if</i> b == <i class=num>0</i> <i class=kw>then</i> a <i class=kw>else</i> gcd(b, a % b)
+
+print(gcd(<i class=num>1071</i>, <i class=num>462</i>))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>21</pre></div></div>
+<p>Recursion that never ends stops with an error (<a href="error-codes.html#e0711-stack-overflow">E0711</a>) instead of crashing. The limit is 3,000 nested calls in the interpreter and 100,000 in native code.</p>
+<h2 id="what-runs-first"><a class="hash" href="#what-runs-first" aria-label="Link to this section">#</a>What runs first</h2>
+<p><code>jabr run</code> runs the file's top-level code from top to bottom, and then <code>main()</code>, if there is one. A small script needs no <code>main</code>. In a larger program, put the work in <code>main</code> and keep the top level for constants.</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>let</i> greeting = <i class=str>"Hello"</i>
+
+<i class=kw>fn</i> main() <i class=pun>-&gt;</i> <i class=lit>none</i> <i class=kw>uses</i> io
+  print(<i class=str>"<i class=in>{greeting}</i> from main"</i>)
+
+print(<i class=str>"top-level code comes first"</i>)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>top-level code comes first
+Hello from main</pre></div></div>
+<div class="move"><a class="prev" href="values.html"><span>Previous</span>Values and variables</a><a class="next" href="types.html"><span>Next</span>Types</a></div><p class="edit"><a href="https://github.com/mortuzacreative/jabr/blob/main/website/pages/functions.md">Suggest a change to this page</a></p></main>
+<aside class="toc" aria-label="On this page"><h2>On this page</h2><ul><li class="l2"><a href="#defining-one">Defining one</a></li><li class="l2"><a href="#calling">Calling</a></li><li class="l2"><a href="#calling-with-a-dot">Calling with a dot</a></li><li class="l2"><a href="#lambdas">Lambdas</a></li><li class="l2"><a href="#functions-as-values">Functions as values</a></li><li class="l2"><a href="#recursion">Recursion</a></li><li class="l2"><a href="#what-runs-first">What runs first</a></li></ul></aside>
+</div>
+<script src="site.js"></script>
+</body>
+</html>

@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Editors - Jabr</title>
+<meta name="description" content="Errors as you type, completion, renaming and more, in any editor that supports language servers.">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;600;800&amp;family=JetBrains+Mono:wght@400;600&amp;display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="doc">
+<a class="skip" href="#main">Skip to the text</a>
+<header class="bar">
+<button id="menu" type="button" aria-expanded="false" aria-controls="nav">Menu</button>
+<a class="brand" href="index.html">Jabr</a>
+<div class="find"><input id="q" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off"><div id="hits" hidden></div></div>
+<a class="top" href="playground/index.html">Playground</a><a class="top" href="https://github.com/mortuzacreative/jabr">GitHub</a>
+</header>
+<div class="cols">
+<nav id="nav" aria-label="Pages"><h2>Start here</h2><ul><li><a href="index.html">Overview</a></li><li><a href="install.html">Install Jabr</a></li><li><a href="tour.html">A tour of Jabr</a></li></ul><h2>The language</h2><ul><li><a href="values.html">Values and variables</a></li><li><a href="functions.html">Functions</a></li><li><a href="types.html">Types</a></li><li><a href="collections.html">Lists, maps and tuples</a></li><li><a href="pipelines.html">Pipelines</a></li><li><a href="control-flow.html">Conditions and loops</a></li><li><a href="matching.html">Pattern matching</a></li><li><a href="errors.html">Missing values and errors</a></li></ul><h2>Safe by design</h2><ul><li><a href="effects.html">Effects</a></li><li><a href="contracts.html">Contracts</a></li><li><a href="testing.html">Testing</a></li></ul><h2>Projects and tools</h2><ul><li><a href="modules.html">Modules</a></li><li><a href="packages.html">Packages</a></li><li><a href="cli.html">Command line</a></li><li><a href="building.html">Building programs</a></li><li><a href="editors.html" aria-current=page>Editors</a></li><li><a href="ai.html">Jabr with AI agents</a></li></ul><h2>Reference</h2><ul><li><a href="stdlib.html">Standard library</a></li><li><a href="error-codes.html">Error codes</a></li><li><a href="syntax.html">Syntax summary</a></li><li><a href="examples.html">Example programs</a></li><li><a href="performance.html">Performance</a></li><li><a href="limits.html">Limits</a></li></ul></nav>
+<main id="main"><h1>Editors</h1><p class=lead>Errors as you type, completion, renaming and more, in any editor that supports language servers.</p>
+<h2 id="what-you-get"><a class="hash" href="#what-you-get" aria-label="Link to this section">#</a>What you get</h2>
+<ul><li><b>Errors as you type</b>, the same ones <code>jabr check</code> finds.</li><li><b>Quick fixes</b> for misspelled names, missing <code>match</code> arms, a <code>let</code> that should be <code>var</code>, and missing <code>uses</code>.</li><li><b>Formatting</b> with the standard layout.</li><li><b>Types</b> when you point at a name.</li><li><b>Go to definition</b> and <b>find references</b>, across files.</li><li><b>Rename</b>, everywhere at once. If the new name would clash or change what the program does, nothing is renamed and you're told why.</li><li><b>Completion</b> of fields, functions that fit the value, pipeline steps and names.</li><li><b>Outline</b> of a file's functions, types and tests.</li></ul>
+<p>It's built into the <a href="install.html#the-native-toolchain">native toolchain</a> as <code>jabr lsp</code>. The settings below expect <code>jabr</code> on your <code>PATH</code>; otherwise, write the full path to <code>jabr.exe</code>.</p>
+<h2 id="vs-code"><a class="hash" href="#vs-code" aria-label="Link to this section">#</a>VS Code</h2>
+<p>There's no Jabr extension yet. Install a generic language-server client extension, and set it to run <code>jabr lsp</code> for files ending in <code>.jabr</code>.</p>
+<h2 id="neovim"><a class="hash" href="#neovim" aria-label="Link to this section">#</a>Neovim</h2>
+<p>Version 0.10 or later, no plugins needed. Add this to <code>init.lua</code>:</p>
+<div class="ex"><pre><code>vim.filetype.add({ extension = { jabr = "jabr" } })
+vim.api.nvim_create_autocmd("FileType", {
+  pattern = "jabr",
+  callback = function()
+    vim.lsp.start({ name = "jabr", cmd = { "jabr", "lsp" }, root_dir = vim.fn.getcwd() })
+  end,
+})</code></pre></div>
+<h2 id="helix"><a class="hash" href="#helix" aria-label="Link to this section">#</a>Helix</h2>
+<p>Add this to <code>languages.toml</code>:</p>
+<div class="ex"><pre><code>[language-server.jabr]
+command = "jabr"
+args = ["lsp"]
+
+[[language]]
+name = "jabr"
+scope = "source.jabr"
+file-types = ["jabr"]
+comment-token = "#"
+indent = { tab-width = 2, unit = "  " }
+language-servers = ["jabr"]
+auto-format = true</code></pre></div>
+<h2 id="other-editors"><a class="hash" href="#other-editors" aria-label="Link to this section">#</a>Other editors</h2>
+<p>Any client for the Language Server Protocol works. Start <code>jabr lsp</code>; it talks over standard input and output.</p>
+<div class="move"><a class="prev" href="building.html"><span>Previous</span>Building programs</a><a class="next" href="ai.html"><span>Next</span>Jabr with AI agents</a></div><p class="edit"><a href="https://github.com/mortuzacreative/jabr/blob/main/website/pages/editors.md">Suggest a change to this page</a></p></main>
+<aside class="toc" aria-label="On this page"><h2>On this page</h2><ul><li class="l2"><a href="#what-you-get">What you get</a></li><li class="l2"><a href="#vs-code">VS Code</a></li><li class="l2"><a href="#neovim">Neovim</a></li><li class="l2"><a href="#helix">Helix</a></li><li class="l2"><a href="#other-editors">Other editors</a></li></ul></aside>
+</div>
+<script src="site.js"></script>
+</body>
+</html>

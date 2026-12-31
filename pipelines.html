@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pipelines - Jabr</title>
+<meta name="description" content="Work on data in steps that read from left to right.">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;600;800&amp;family=JetBrains+Mono:wght@400;600&amp;display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="doc">
+<a class="skip" href="#main">Skip to the text</a>
+<header class="bar">
+<button id="menu" type="button" aria-expanded="false" aria-controls="nav">Menu</button>
+<a class="brand" href="index.html">Jabr</a>
+<div class="find"><input id="q" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off"><div id="hits" hidden></div></div>
+<a class="top" href="playground/index.html">Playground</a><a class="top" href="https://github.com/mortuzacreative/jabr">GitHub</a>
+</header>
+<div class="cols">
+<nav id="nav" aria-label="Pages"><h2>Start here</h2><ul><li><a href="index.html">Overview</a></li><li><a href="install.html">Install Jabr</a></li><li><a href="tour.html">A tour of Jabr</a></li></ul><h2>The language</h2><ul><li><a href="values.html">Values and variables</a></li><li><a href="functions.html">Functions</a></li><li><a href="types.html">Types</a></li><li><a href="collections.html">Lists, maps and tuples</a></li><li><a href="pipelines.html" aria-current=page>Pipelines</a></li><li><a href="control-flow.html">Conditions and loops</a></li><li><a href="matching.html">Pattern matching</a></li><li><a href="errors.html">Missing values and errors</a></li></ul><h2>Safe by design</h2><ul><li><a href="effects.html">Effects</a></li><li><a href="contracts.html">Contracts</a></li><li><a href="testing.html">Testing</a></li></ul><h2>Projects and tools</h2><ul><li><a href="modules.html">Modules</a></li><li><a href="packages.html">Packages</a></li><li><a href="cli.html">Command line</a></li><li><a href="building.html">Building programs</a></li><li><a href="editors.html">Editors</a></li><li><a href="ai.html">Jabr with AI agents</a></li></ul><h2>Reference</h2><ul><li><a href="stdlib.html">Standard library</a></li><li><a href="error-codes.html">Error codes</a></li><li><a href="syntax.html">Syntax summary</a></li><li><a href="examples.html">Example programs</a></li><li><a href="performance.html">Performance</a></li><li><a href="limits.html">Limits</a></li></ul></nav>
+<main id="main"><h1>Pipelines</h1><p class=lead>Work on data in steps that read from left to right.</p>
+<h2 id="the-idea"><a class="hash" href="#the-idea" aria-label="Link to this section">#</a>The idea</h2>
+<p><code>x | f a</code> means <code>f(x, a)</code>. The value on the left becomes the first argument.</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>type</i> <i class=typ>Order</i> = {id: <i class=typ>int</i>, customer: <i class=typ>str</i>, total: <i class=typ>float</i>, paid: <i class=typ>bool</i>}
+
+<i class=kw>let</i> orders = [
+  <i class=typ>Order</i>(<i class=num>1</i>, <i class=str>"Ada"</i>, <i class=num>40.0</i>, <i class=lit>true</i>),
+  <i class=typ>Order</i>(<i class=num>2</i>, <i class=str>"Bob"</i>, <i class=num>15.5</i>, <i class=lit>false</i>),
+  <i class=typ>Order</i>(<i class=num>3</i>, <i class=str>"Ada"</i>, <i class=num>99.0</i>, <i class=lit>false</i>),
+]
+
+<i class=kw>let</i> owed = orders <i class=pun>|</i> <i class=kw>where</i> <i class=kw>not</i> .paid <i class=pun>|</i> map .total <i class=pun>|</i> sum
+print(<i class=str>"still owed: <i class=in>{owed}</i>"</i>)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>still owed: 114.5</pre></div></div>
+<p>Read it as: orders, the ones not paid, their totals, added up. Long pipelines go over several lines, each starting with <code>|</code>:</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>let</i> text = <i class=str>"the cat and the hat and the bat"</i>
+<i class=kw>let</i> top = text.split
+  <i class=pun>|</i> count_by
+  <i class=pun>|</i> items
+  <i class=pun>|</i> sort_desc_by .<i class=num>1</i>
+  <i class=pun>|</i> take <i class=num>2</i>
+print(top)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>[("the", 3), ("and", 2)]</pre></div></div>
+<h2 id="arguments-to-a-step"><a class="hash" href="#arguments-to-a-step" aria-label="Link to this section">#</a>Arguments to a step</h2>
+<p>Arguments after a step's name are separated by spaces. Put a lambda in parentheses.</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>let</i> xs = [<i class=num>3</i>, <i class=num>1</i>, <i class=num>2</i>]
+print(xs <i class=pun>|</i> map (x <i class=pun>-&gt;</i> x * <i class=num>2</i>) <i class=pun>|</i> join_all)
+print(xs <i class=pun>|</i> reduce <i class=num>100</i> ((acc, x) <i class=pun>-&gt;</i> acc - x))
+
+<i class=kw>fn</i> join_all(xs: [<i class=typ>int</i>]) <i class=pun>-&gt;</i> <i class=typ>str</i> = xs <i class=pun>|</i> map <i class=typ>str</i> <i class=pun>|</i> join <i class=str>", "</i></code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>6, 2, 4
+94</pre></div></div>
+<p>Any function can be a step, including your own and variants of a sum type. The space before <code>(</code> matters: <code>map (x -&gt; x)</code> gives <code>map</code> an argument, while <code>f(x)</code> is a call.</p>
+<h2 id="field-shorthand"><a class="hash" href="#field-shorthand" aria-label="Link to this section">#</a>Field shorthand</h2>
+<p><code>.name</code> stands for <code>x -&gt; x.name</code>, and can go on: <code>.email.lower</code>. <code>not .paid</code> works too. For tuples, use <code>.0</code> and <code>.1</code>.</p>
+<h2 id="the-steps"><a class="hash" href="#the-steps" aria-label="Link to this section">#</a>The steps</h2>
+<div class="tw"><table class="two"><thead><tr><th>To</th><th>Use</th></tr></thead><tbody><tr><td data-l="To">Change every item</td><td data-l="Use"><a href="stdlib.html#map"><code>map</code></a></td></tr><tr><td data-l="To">Keep some items</td><td data-l="Use"><a href="stdlib.html#where"><code>where</code></a>, <a href="stdlib.html#take"><code>take</code></a>, <a href="stdlib.html#skip"><code>skip</code></a>, <a href="stdlib.html#unique"><code>unique</code></a>, <a href="stdlib.html#somes"><code>somes</code></a></td></tr><tr><td data-l="To">Put in order</td><td data-l="Use"><a href="stdlib.html#sort"><code>sort</code></a>, <a href="stdlib.html#sort-desc"><code>sort_desc</code></a>, <a href="stdlib.html#sort-by"><code>sort_by</code></a>, <a href="stdlib.html#sort-desc-by"><code>sort_desc_by</code></a>, <a href="stdlib.html#reverse"><code>reverse</code></a></td></tr><tr><td data-l="To">Get one item</td><td data-l="Use"><a href="stdlib.html#first"><code>first</code></a>, <a href="stdlib.html#last"><code>last</code></a>, <a href="stdlib.html#find"><code>find</code></a>, <a href="stdlib.html#min"><code>min</code></a>, <a href="stdlib.html#max"><code>max</code></a></td></tr><tr><td data-l="To">Boil down to one value</td><td data-l="Use"><a href="stdlib.html#sum"><code>sum</code></a>, <a href="stdlib.html#count"><code>count</code></a>, <a href="stdlib.html#join"><code>join</code></a>, <a href="stdlib.html#reduce"><code>reduce</code></a></td></tr><tr><td data-l="To">Answer yes or no</td><td data-l="Use"><a href="stdlib.html#any"><code>any</code></a>, <a href="stdlib.html#all"><code>all</code></a>, <a href="stdlib.html#contains"><code>contains</code></a></td></tr><tr><td data-l="To">Group</td><td data-l="Use"><a href="stdlib.html#group-by"><code>group_by</code></a>, <a href="stdlib.html#count-by"><code>count_by</code></a></td></tr><tr><td data-l="To">Combine</td><td data-l="Use"><a href="stdlib.html#zip"><code>zip</code></a>, <a href="stdlib.html#enumerate"><code>enumerate</code></a>, <a href="stdlib.html#flat"><code>flat</code></a></td></tr></tbody></table></div>
+<h2 id="recipes"><a class="hash" href="#recipes" aria-label="Link to this section">#</a>Recipes</h2>
+<div class="ex"><pre><code class="jabr"><i class=kw>type</i> <i class=typ>Sale</i> = {city: <i class=typ>str</i>, amount: <i class=typ>int</i>}
+
+<i class=kw>let</i> sales = [<i class=typ>Sale</i>(<i class=str>"Oslo"</i>, <i class=num>5</i>), <i class=typ>Sale</i>(<i class=str>"Rome"</i>, <i class=num>9</i>), <i class=typ>Sale</i>(<i class=str>"Oslo"</i>, <i class=num>7</i>), <i class=typ>Sale</i>(<i class=str>"Lima"</i>, <i class=num>2</i>)]
+
+<i class=com># total for each city, largest first</i>
+<i class=kw>let</i> totals = sales
+  <i class=pun>|</i> group_by .city
+  <i class=pun>|</i> items
+  <i class=pun>|</i> map ((city, list) <i class=pun>-&gt;</i> (city, list <i class=pun>|</i> map .amount <i class=pun>|</i> sum))
+  <i class=pun>|</i> sort_desc_by .<i class=num>1</i>
+print(totals)
+
+<i class=com># number the lines</i>
+<i class=kw>for</i> (i, s) <i class=kw>in</i> sales <i class=pun>|</i> enumerate
+  print(<i class=str>"<i class=in>{i + 1}</i>. <i class=in>{s.city}</i>"</i>)
+
+<i class=com># the best sale, if there is one</i>
+print(sales <i class=pun>|</i> sort_desc_by .amount <i class=pun>|</i> first)
+
+<i class=com># all pairs</i>
+print([<i class=num>1</i>, <i class=num>2</i>] <i class=pun>|</i> map (a <i class=pun>-&gt;</i> [<i class=str>"x"</i>, <i class=str>"y"</i>] <i class=pun>|</i> map (b <i class=pun>-&gt;</i> <i class=str>"<i class=in>{a}</i><i class=in>{b}</i>"</i>)) <i class=pun>|</i> flat)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>[("Oslo", 12), ("Rome", 9), ("Lima", 2)]
+1. Oslo
+2. Rome
+3. Oslo
+4. Lima
+Sale(city: "Rome", amount: 9)
+["1x", "1y", "2x", "2y"]</pre></div></div>
+<h2 id="how-it-runs"><a class="hash" href="#how-it-runs" aria-label="Link to this section">#</a>How it runs</h2>
+<p>Pipelines compile to plain loops, with the lambdas put in place. <code>range(...)</code> at the start of a pipeline counts without building a list. Writing <code>xs | where f | map g</code> costs about what the hand-written loop would.</p>
+<p>A pipeline binds tighter than a comparison, so <code>xs | count &gt; 0</code> means <code>(xs | count) &gt; 0</code>.</p>
+<div class="move"><a class="prev" href="collections.html"><span>Previous</span>Lists, maps and tuples</a><a class="next" href="control-flow.html"><span>Next</span>Conditions and loops</a></div><p class="edit"><a href="https://github.com/mortuzacreative/jabr/blob/main/website/pages/pipelines.md">Suggest a change to this page</a></p></main>
+<aside class="toc" aria-label="On this page"><h2>On this page</h2><ul><li class="l2"><a href="#the-idea">The idea</a></li><li class="l2"><a href="#arguments-to-a-step">Arguments to a step</a></li><li class="l2"><a href="#field-shorthand">Field shorthand</a></li><li class="l2"><a href="#the-steps">The steps</a></li><li class="l2"><a href="#recipes">Recipes</a></li><li class="l2"><a href="#how-it-runs">How it runs</a></li></ul></aside>
+</div>
+<script src="site.js"></script>
+</body>
+</html>

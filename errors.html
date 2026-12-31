@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Missing values and errors - Jabr</title>
+<meta name="description" content="No null and no exceptions: a type tells you when something may be missing or may fail.">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;600;800&amp;family=JetBrains+Mono:wght@400;600&amp;display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="doc">
+<a class="skip" href="#main">Skip to the text</a>
+<header class="bar">
+<button id="menu" type="button" aria-expanded="false" aria-controls="nav">Menu</button>
+<a class="brand" href="index.html">Jabr</a>
+<div class="find"><input id="q" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off"><div id="hits" hidden></div></div>
+<a class="top" href="playground/index.html">Playground</a><a class="top" href="https://github.com/mortuzacreative/jabr">GitHub</a>
+</header>
+<div class="cols">
+<nav id="nav" aria-label="Pages"><h2>Start here</h2><ul><li><a href="index.html">Overview</a></li><li><a href="install.html">Install Jabr</a></li><li><a href="tour.html">A tour of Jabr</a></li></ul><h2>The language</h2><ul><li><a href="values.html">Values and variables</a></li><li><a href="functions.html">Functions</a></li><li><a href="types.html">Types</a></li><li><a href="collections.html">Lists, maps and tuples</a></li><li><a href="pipelines.html">Pipelines</a></li><li><a href="control-flow.html">Conditions and loops</a></li><li><a href="matching.html">Pattern matching</a></li><li><a href="errors.html" aria-current=page>Missing values and errors</a></li></ul><h2>Safe by design</h2><ul><li><a href="effects.html">Effects</a></li><li><a href="contracts.html">Contracts</a></li><li><a href="testing.html">Testing</a></li></ul><h2>Projects and tools</h2><ul><li><a href="modules.html">Modules</a></li><li><a href="packages.html">Packages</a></li><li><a href="cli.html">Command line</a></li><li><a href="building.html">Building programs</a></li><li><a href="editors.html">Editors</a></li><li><a href="ai.html">Jabr with AI agents</a></li></ul><h2>Reference</h2><ul><li><a href="stdlib.html">Standard library</a></li><li><a href="error-codes.html">Error codes</a></li><li><a href="syntax.html">Syntax summary</a></li><li><a href="examples.html">Example programs</a></li><li><a href="performance.html">Performance</a></li><li><a href="limits.html">Limits</a></li></ul></nav>
+<main id="main"><h1>Missing values and errors</h1><p class=lead>No null and no exceptions: a type tells you when something may be missing or may fail.</p>
+<h2 id="values-that-may-be-missing"><a class="hash" href="#values-that-may-be-missing" aria-label="Link to this section">#</a>Values that may be missing</h2>
+<p><code>T?</code> is a <code>T</code> or <code>none</code>. Looking something up gives one:</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>let</i> ages = {<i class=str>"Ada"</i>: <i class=num>36</i>}
+<i class=kw>let</i> ada = get(ages, <i class=str>"Ada"</i>)
+<i class=kw>let</i> bob = get(ages, <i class=str>"Bob"</i>)
+print(ada, bob)
+print(unwrap_or(ada, <i class=num>0</i>) + unwrap_or(bob, <i class=num>0</i>))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>36 none
+36</pre></div></div>
+<p>You can't use it as a plain value until you've said what happens when it's <code>none</code>:</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>let</i> ages = {<i class=str>"Ada"</i>: <i class=num>36</i>}
+print(get(ages, <i class=str>"Ada"</i>) + <i class=num>1</i>)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res bad"><b>Error</b><pre>main.jabr:2:24: error[E0403]: can't add int? and int
+  2 | print(get(ages, "Ada") + 1)
+    |                        ^
+  fix: this value might be none: handle it with `?`, `match`, or unwrap_or(value, default)</pre></div></div>
+<div class="tw"><table class="two"><thead><tr><th>To</th><th>Write</th></tr></thead><tbody><tr><td data-l="To">Use a default</td><td data-l="Write"><code>unwrap_or(x, 0)</code></td></tr><tr><td data-l="To">Do different things</td><td data-l="Write"><code>match x</code> with a <code>none</code> arm</td></tr><tr><td data-l="To">Pass the <code>none</code> up to the caller</td><td data-l="Write"><code>x?</code></td></tr><tr><td data-l="To">Test for it</td><td data-l="Write"><code>x == none</code>, <code>x != none</code></td></tr><tr><td data-l="To">Stop the program if it's missing</td><td data-l="Write"><code>unwrap(x)</code></td></tr><tr><td data-l="To">Drop the <code>none</code>s from a list</td><td data-l="Write"><code>xs | somes</code></td></tr></tbody></table></div>
+<p>A list that mixes values and <code>none</code> needs its type written: <code>let xs: [int?] = [1, none, 3]</code>.</p>
+<p>A plain value fits where a <code>T?</code> is expected: <code>return 5</code> is fine in a function that returns <code>int?</code>. An optional of an optional is just an optional.</p>
+<h2 id="operations-that-may-fail"><a class="hash" href="#operations-that-may-fail" aria-label="Link to this section">#</a>Operations that may fail</h2>
+<p><code>T ! E</code> is a success holding a <code>T</code>, or an error holding an <code>E</code>. Describe the errors with a <a href="types.html#sum-types">sum type</a>, so each carries what its handler needs:</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>type</i> <i class=typ>ConfigErr</i> = <i class=typ>Missing</i>(key: <i class=typ>str</i>) <i class=pun>|</i> <i class=typ>Bad</i>(key: <i class=typ>str</i>, value: <i class=typ>str</i>)
+
+<i class=kw>fn</i> parse_port(text: <i class=typ>str</i>) <i class=pun>-&gt;</i> <i class=typ>int</i> ! <i class=typ>ConfigErr</i> =
+  <i class=kw>if</i> text == <i class=str>""</i> <i class=kw>then</i> <i class=typ>Missing</i>(<i class=str>"port"</i>)
+  <i class=kw>else</i> <i class=kw>if</i> text.is_digits <i class=kw>then</i> int(text)
+  <i class=kw>else</i> <i class=typ>Bad</i>(<i class=str>"port"</i>, text)
+
+<i class=kw>for</i> t <i class=kw>in</i> [<i class=str>"8080"</i>, <i class=str>""</i>, <i class=str>"80x"</i>]
+  <i class=kw>match</i> parse_port(t)
+    <i class=typ>Ok</i>(p) <i class=pun>-&gt;</i> print(<i class=str>"port <i class=in>{p}</i>"</i>)
+    <i class=typ>Err</i>(<i class=typ>Missing</i>(key)) <i class=pun>-&gt;</i> print(<i class=str>"<i class=in>{key}</i> is missing"</i>)
+    <i class=typ>Err</i>(<i class=typ>Bad</i>(key, value)) <i class=pun>-&gt;</i> print(<i class=str>"<i class=in>{key}</i> can't be '<i class=in>{value}</i>'"</i>)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>port 8080
+port is missing
+port can't be '80x'</pre></div></div>
+<p>In a function that returns <code>T ! E</code>, returning an <code>E</code> makes an error, and anything else is a success. You can write <code>Ok(x)</code> and <code>Err(e)</code> yourself when that's clearer, or when <code>T</code> and <code>E</code> are the same type.</p>
+<p><code>unwrap_or(parse_port(t), 80)</code> uses a default instead.</p>
+<h2 id="passing-errors-up"><a class="hash" href="#passing-errors-up" aria-label="Link to this section">#</a>Passing errors up</h2>
+<p><code>?</code> after a value means: if it's an error, return that error from this function now. Otherwise, go on with the value inside.</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>type</i> <i class=typ>ParseErr</i> = <i class=typ>NotANumber</i>(text: <i class=typ>str</i>)
+
+<i class=kw>fn</i> number(text: <i class=typ>str</i>) <i class=pun>-&gt;</i> <i class=typ>int</i> ! <i class=typ>ParseErr</i> =
+  <i class=kw>if</i> text.is_digits <i class=kw>then</i> int(text) <i class=kw>else</i> <i class=typ>NotANumber</i>(text)
+
+<i class=kw>fn</i> add(a: <i class=typ>str</i>, b: <i class=typ>str</i>) <i class=pun>-&gt;</i> <i class=typ>int</i> ! <i class=typ>ParseErr</i> =
+  number(a)? + number(b)?
+
+print(add(<i class=str>"1"</i>, <i class=str>"2"</i>), add(<i class=str>"1"</i>, <i class=str>"x"</i>))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>Ok(3) Err(NotANumber(text: "x"))</pre></div></div>
+<p>You can see every place a function may leave early, because each has a <code>?</code>. It works on optionals too, in a function that returns one:</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>type</i> <i class=typ>User</i> = {name: <i class=typ>str</i>, boss: <i class=typ>str</i>?}
+
+<i class=kw>let</i> users = {<i class=str>"Ada"</i>: <i class=typ>User</i>(<i class=str>"Ada"</i>, <i class=str>"Bob"</i>), <i class=str>"Bob"</i>: <i class=typ>User</i>(<i class=str>"Bob"</i>, <i class=lit>none</i>)}
+
+<i class=kw>fn</i> boss_of_boss(name: <i class=typ>str</i>) <i class=pun>-&gt;</i> <i class=typ>str</i>? =
+  get(users, get(users, get(users, name)?.boss?)?.boss?)?.name
+
+print(boss_of_boss(<i class=str>"Ada"</i>))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>none</pre></div></div>
+<p>The caller's error type must match, or it's a mistake found before running:</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>fn</i> size(path: <i class=typ>str</i>) <i class=pun>-&gt;</i> <i class=typ>int</i> <i class=kw>uses</i> fs =
+  len(read_file(path)?)</code></pre><div class="acts"><button type="button" class="copy">Copy</button></div><div class="res bad"><b>Error</b><pre>main.jabr:2:22: error[E0702]: `?` passes an error up, but fn size doesn't return `T ! E`
+  2 |   len(read_file(path)?)
+    |                      ^
+  fix: change the return type of fn size to `int ! IoErr`, or handle the error with `match`</pre></div></div>
+<h2 id="different-error-types"><a class="hash" href="#different-error-types" aria-label="Link to this section">#</a>Different error types</h2>
+<p>When one function calls others with different errors, make a type that covers them, and convert at the edge:</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>type</i> <i class=typ>AppErr</i> = <i class=typ>CantRead</i>(path: <i class=typ>str</i>) <i class=pun>|</i> <i class=typ>BadPort</i>(text: <i class=typ>str</i>)
+
+<i class=kw>fn</i> port_from(path: <i class=typ>str</i>) <i class=pun>-&gt;</i> <i class=typ>int</i> ! <i class=typ>AppErr</i> <i class=kw>uses</i> fs =
+  <i class=kw>match</i> read_file(path)
+    <i class=typ>Err</i>(_) <i class=pun>-&gt;</i> <i class=typ>CantRead</i>(path)
+    <i class=typ>Ok</i>(text) <i class=kw>if</i> text.trim.is_digits <i class=pun>-&gt;</i> int(text.trim)
+    <i class=typ>Ok</i>(text) <i class=pun>-&gt;</i> <i class=typ>BadPort</i>(text)
+
+print(port_from(<i class=str>"no-such-file.txt"</i>))</code></pre><div class="acts"><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>Err(CantRead(path: "no-such-file.txt"))</pre></div></div>
+<h2 id="when-to-stop-the-program"><a class="hash" href="#when-to-stop-the-program" aria-label="Link to this section">#</a>When to stop the program</h2>
+<p>Some things aren't expected failures but mistakes in the program. For those:</p>
+<ul><li><code>assert(condition, "message")</code> stops with the message if the condition is false.</li><li><code>panic("message")</code> always stops.</li><li><code>unwrap(x)</code> stops if there's no value.</li><li><a href="contracts.html">Contracts</a> stop when a rule is broken.</li></ul>
+<div class="ex"><pre><code class="jabr"><i class=kw>fn</i> average(xs: [<i class=typ>float</i>]) <i class=pun>-&gt;</i> <i class=typ>float</i>
+  assert(len(xs) &gt; <i class=num>0</i>, <i class=str>"average needs at least one number"</i>)
+  sum(xs) / len(xs)
+
+print(average([]))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res bad"><b>Error</b><pre>main.jabr:2:9: error[E0706]: average needs at least one number
+  2 |   assert(len(xs) &gt; 0, "average needs at least one number")
+    |         ^
+  in fn average</pre></div></div>
+<p>Nothing can catch these. If the caller should be able to recover, return <code>T ! E</code>.</p>
+<div class="move"><a class="prev" href="matching.html"><span>Previous</span>Pattern matching</a><a class="next" href="effects.html"><span>Next</span>Effects</a></div><p class="edit"><a href="https://github.com/mortuzacreative/jabr/blob/main/website/pages/errors.md">Suggest a change to this page</a></p></main>
+<aside class="toc" aria-label="On this page"><h2>On this page</h2><ul><li class="l2"><a href="#values-that-may-be-missing">Values that may be missing</a></li><li class="l2"><a href="#operations-that-may-fail">Operations that may fail</a></li><li class="l2"><a href="#passing-errors-up">Passing errors up</a></li><li class="l2"><a href="#different-error-types">Different error types</a></li><li class="l2"><a href="#when-to-stop-the-program">When to stop the program</a></li></ul></aside>
+</div>
+<script src="site.js"></script>
+</body>
+</html>

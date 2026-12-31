@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Syntax summary - Jabr</title>
+<meta name="description" content="The whole syntax on one page.">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;600;800&amp;family=JetBrains+Mono:wght@400;600&amp;display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="doc">
+<a class="skip" href="#main">Skip to the text</a>
+<header class="bar">
+<button id="menu" type="button" aria-expanded="false" aria-controls="nav">Menu</button>
+<a class="brand" href="index.html">Jabr</a>
+<div class="find"><input id="q" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off"><div id="hits" hidden></div></div>
+<a class="top" href="playground/index.html">Playground</a><a class="top" href="https://github.com/mortuzacreative/jabr">GitHub</a>
+</header>
+<div class="cols">
+<nav id="nav" aria-label="Pages"><h2>Start here</h2><ul><li><a href="index.html">Overview</a></li><li><a href="install.html">Install Jabr</a></li><li><a href="tour.html">A tour of Jabr</a></li></ul><h2>The language</h2><ul><li><a href="values.html">Values and variables</a></li><li><a href="functions.html">Functions</a></li><li><a href="types.html">Types</a></li><li><a href="collections.html">Lists, maps and tuples</a></li><li><a href="pipelines.html">Pipelines</a></li><li><a href="control-flow.html">Conditions and loops</a></li><li><a href="matching.html">Pattern matching</a></li><li><a href="errors.html">Missing values and errors</a></li></ul><h2>Safe by design</h2><ul><li><a href="effects.html">Effects</a></li><li><a href="contracts.html">Contracts</a></li><li><a href="testing.html">Testing</a></li></ul><h2>Projects and tools</h2><ul><li><a href="modules.html">Modules</a></li><li><a href="packages.html">Packages</a></li><li><a href="cli.html">Command line</a></li><li><a href="building.html">Building programs</a></li><li><a href="editors.html">Editors</a></li><li><a href="ai.html">Jabr with AI agents</a></li></ul><h2>Reference</h2><ul><li><a href="stdlib.html">Standard library</a></li><li><a href="error-codes.html">Error codes</a></li><li><a href="syntax.html" aria-current=page>Syntax summary</a></li><li><a href="examples.html">Example programs</a></li><li><a href="performance.html">Performance</a></li><li><a href="limits.html">Limits</a></li></ul></nav>
+<main id="main"><h1>Syntax summary</h1><p class=lead>The whole syntax on one page.</p>
+<h2 id="definitions"><a class="hash" href="#definitions" aria-label="Link to this section">#</a>Definitions</h2>
+<div class="ex"><pre><code class="jabr"><i class=com># a constant and a variable at the top level</i>
+<i class=kw>let</i> rate = <i class=num>1.25</i>
+<i class=kw>var</i> runs = <i class=num>0</i>
+
+<i class=com># types: record, sum type, type with a rule, second name</i>
+<i class=kw>type</i> <i class=typ>Item</i> = {name: <i class=typ>str</i>, price: <i class=typ>float</i>}
+<i class=kw>type</i> <i class=typ>Shape</i> = <i class=typ>Circle</i>(r: <i class=typ>float</i>) <i class=pun>|</i> <i class=typ>Rect</i>(w: <i class=typ>float</i>, h: <i class=typ>float</i>) <i class=pun>|</i> <i class=typ>Empty</i>
+<i class=kw>type</i> <i class=typ>Pos</i> = <i class=typ>int</i> <i class=kw>where</i> it &gt; <i class=num>0</i>
+<i class=kw>type</i> <i class=typ>Names</i> = [<i class=typ>str</i>]
+
+<i class=com># functions: one expression, a block, a contract, effects</i>
+<i class=kw>fn</i> double(x: <i class=typ>int</i>) <i class=pun>-&gt;</i> <i class=typ>int</i> = x * <i class=num>2</i>
+
+<i class=kw>fn</i> area(s: <i class=typ>Shape</i>) <i class=pun>-&gt;</i> <i class=typ>float</i> =
+  <i class=kw>match</i> s
+    <i class=typ>Circle</i>(r) <i class=pun>-&gt;</i> <i class=num>3.14159</i> * r * r
+    <i class=typ>Rect</i>(w, h) <i class=pun>-&gt;</i> w * h
+    <i class=typ>Empty</i> <i class=pun>-&gt;</i> <i class=num>0.0</i>
+
+<i class=kw>fn</i> share(total: <i class=typ>int</i>, n: <i class=typ>Pos</i>) <i class=pun>-&gt;</i> <i class=typ>int</i>
+  <i class=kw>requires</i> total &gt;= <i class=num>0</i>
+  <i class=kw>ensures</i> result &lt;= total
+  = div(total, n)
+
+<i class=kw>fn</i> save(path: <i class=typ>str</i>, items: [<i class=typ>Item</i>]) <i class=pun>-&gt;</i> <i class=lit>none</i> ! <i class=typ>IoErr</i> <i class=kw>uses</i> fs, io
+  <i class=kw>let</i> text = items <i class=pun>|</i> map (i <i class=pun>-&gt;</i> <i class=str>"<i class=in>{i.name}</i>,<i class=in>{i.price * rate}</i>"</i>) <i class=pun>|</i> join <i class=str>"\n"</i>
+  write_file(path, text)?
+  print(<i class=str>"saved <i class=in>{len(items)}</i>"</i>)
+
+<i class=com># usable from other files</i>
+<i class=kw>pub</i> <i class=kw>fn</i> version() <i class=pun>-&gt;</i> <i class=typ>str</i> = <i class=str>"1.0"</i>
+
+<i class=kw>test</i> <i class=str>"double"</i>
+  double(<i class=num>4</i>) == <i class=num>8</i>
+
+<i class=kw>fn</i> main() <i class=pun>-&gt;</i> <i class=lit>none</i> <i class=kw>uses</i> io
+  print(double(<i class=num>21</i>))</code></pre><div class="acts"><button type="button" class="copy">Copy</button></div></div>
+<h2 id="expressions"><a class="hash" href="#expressions" aria-label="Link to this section">#</a>Expressions</h2>
+<div class="tw"><table class="two"><thead><tr><th>Written</th><th>Is</th></tr></thead><tbody><tr><td data-l="Written"><code>f(a, b)</code>, <code>f(name: a)</code></td><td data-l="Is">a call</td></tr><tr><td data-l="Written"><code>a.f</code>, <code>a.f(b)</code></td><td data-l="Is"><code>f(a)</code>, <code>f(a, b)</code>, or a field</td></tr><tr><td data-l="Written"><code>a | f</code>, <code>a | f b c</code></td><td data-l="Is"><code>f(a)</code>, <code>f(a, b, c)</code></td></tr><tr><td data-l="Written"><code>x -&gt; e</code>, <code>(a, b) -&gt; e</code>, <code>() -&gt; e</code></td><td data-l="Is">a lambda</td></tr><tr><td data-l="Written"><code>.name</code>, <code>.0</code></td><td data-l="Is"><code>x -&gt; x.name</code>, <code>x -&gt; x.0</code></td></tr><tr><td data-l="Written"><code>[1, 2]</code>, <code>{"a": 1}</code>, <code>(1, "a")</code></td><td data-l="Is">list, map, tuple</td></tr><tr><td data-l="Written"><code>xs[0]</code>, <code>xs[-1]</code>, <code>m["key"]</code>, <code>t.0</code></td><td data-l="Is">an item</td></tr><tr><td data-l="Written"><code>r with a: 1, b: 2</code></td><td data-l="Is">a changed copy of a record</td></tr><tr><td data-l="Written"><code>if c then a else b</code></td><td data-l="Is">a choice</td></tr><tr><td data-l="Written"><code>x?</code></td><td data-l="Is">the value, or return the error or <code>none</code></td></tr><tr><td data-l="Written"><code>"text {e}"</code>, <code>r"raw"</code>, <code>"""long"""</code></td><td data-l="Is">text</td></tr></tbody></table></div>
+<h2 id="statements"><a class="hash" href="#statements" aria-label="Link to this section">#</a>Statements</h2>
+<div class="tw"><table class="two"><thead><tr><th>Written</th><th>Does</th></tr></thead><tbody><tr><td data-l="Written"><code>let x = e</code>, <code>let x: T = e</code>, <code>let (a, b) = e</code></td><td data-l="Does">names a value</td></tr><tr><td data-l="Written"><code>var x = e</code></td><td data-l="Does">makes a variable</td></tr><tr><td data-l="Written"><code>x = e</code>, <code>xs[0] = e</code>, <code>r.field = e</code>, <code>x += e</code></td><td data-l="Does">changes a variable</td></tr><tr><td data-l="Written"><code>if c</code>, <code>else if c</code>, <code>else</code>, each with a block</td><td data-l="Does">chooses</td></tr><tr><td data-l="Written"><code>match e</code> with an indented arm for each case</td><td data-l="Does">chooses by shape</td></tr><tr><td data-l="Written"><code>for x in e</code>, <code>for (a, b) in e</code> with a block</td><td data-l="Does">repeats for each item</td></tr><tr><td data-l="Written"><code>while c</code> with a block</td><td data-l="Does">repeats while true</td></tr><tr><td data-l="Written"><code>return e</code>, <code>return</code></td><td data-l="Does">leaves the function</td></tr></tbody></table></div>
+<h2 id="types"><a class="hash" href="#types" aria-label="Link to this section">#</a>Types</h2>
+<p><code>int</code>, <code>float</code>, <code>bool</code>, <code>str</code>, <code>none</code>, <code>[T]</code>, <code>{K: V}</code>, <code>(A, B)</code>, <code>T?</code>, <code>T ! E</code>, <code>A -&gt; B</code>, <code>(A, B) -&gt; C</code>, and the names of your own types.</p>
+<h2 id="keywords"><a class="hash" href="#keywords" aria-label="Link to this section">#</a>Keywords</h2>
+<p><code>fn let var if then else match for in while return type use pub requires ensures where test uses with and or not true false none</code></p>
+<p>These can't be used as names. <code>where</code> is also the name of a pipeline step.</p>
+<h2 id="layout"><a class="hash" href="#layout" aria-label="Link to this section">#</a>Layout</h2>
+<ul><li>A block is indented by two spaces more than the line that starts it. Tabs aren't allowed.</li><li>A line that starts with <code>|</code> continues the pipeline above.</li><li>Inside brackets, line breaks don't matter, and a comma may follow the last item.</li><li><code>#</code> starts a comment.</li><li>A space before <code>(</code> matters in pipelines: <code>map (x -&gt; x)</code> gives <code>map</code> an argument.</li></ul>
+<div class="move"><a class="prev" href="error-codes.html"><span>Previous</span>Error codes</a><a class="next" href="examples.html"><span>Next</span>Example programs</a></div><p class="edit"><a href="https://github.com/mortuzacreative/jabr/blob/main/website/pages/syntax.md">Suggest a change to this page</a></p></main>
+<aside class="toc" aria-label="On this page"><h2>On this page</h2><ul><li class="l2"><a href="#definitions">Definitions</a></li><li class="l2"><a href="#expressions">Expressions</a></li><li class="l2"><a href="#statements">Statements</a></li><li class="l2"><a href="#types">Types</a></li><li class="l2"><a href="#keywords">Keywords</a></li><li class="l2"><a href="#layout">Layout</a></li></ul></aside>
+</div>
+<script src="site.js"></script>
+</body>
+</html>

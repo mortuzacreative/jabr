@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Jabr: a compact language that checks its own work</title>
+<meta name="description" content="A compact, statically typed language with contracts and effects in every function signature. Made to be written by AI and read by people.">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;600;800&amp;family=JetBrains+Mono:wght@400;600&amp;display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="home">
+<a class="skip" href="#main">Skip to the text</a>
+<header class="bar">
+<button id="menu" type="button" aria-expanded="false" aria-controls="nav">Menu</button>
+<a class="brand" href="index.html">Jabr</a>
+<div class="find"><input id="q" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off"><div id="hits" hidden></div></div>
+<a class="top" href="playground/index.html">Playground</a><a class="top" href="https://github.com/mortuzacreative/jabr">GitHub</a>
+</header>
+<div class="cols">
+<nav id="nav" aria-label="Pages"><h2>Start here</h2><ul><li><a href="index.html" aria-current=page>Overview</a></li><li><a href="install.html">Install Jabr</a></li><li><a href="tour.html">A tour of Jabr</a></li></ul><h2>The language</h2><ul><li><a href="values.html">Values and variables</a></li><li><a href="functions.html">Functions</a></li><li><a href="types.html">Types</a></li><li><a href="collections.html">Lists, maps and tuples</a></li><li><a href="pipelines.html">Pipelines</a></li><li><a href="control-flow.html">Conditions and loops</a></li><li><a href="matching.html">Pattern matching</a></li><li><a href="errors.html">Missing values and errors</a></li></ul><h2>Safe by design</h2><ul><li><a href="effects.html">Effects</a></li><li><a href="contracts.html">Contracts</a></li><li><a href="testing.html">Testing</a></li></ul><h2>Projects and tools</h2><ul><li><a href="modules.html">Modules</a></li><li><a href="packages.html">Packages</a></li><li><a href="cli.html">Command line</a></li><li><a href="building.html">Building programs</a></li><li><a href="editors.html">Editors</a></li><li><a href="ai.html">Jabr with AI agents</a></li></ul><h2>Reference</h2><ul><li><a href="stdlib.html">Standard library</a></li><li><a href="error-codes.html">Error codes</a></li><li><a href="syntax.html">Syntax summary</a></li><li><a href="examples.html">Example programs</a></li><li><a href="performance.html">Performance</a></li><li><a href="limits.html">Limits</a></li></ul></nav>
+<main id="main">
+<div class="hero">
+<h1>Code that checks its own work</h1>
+<p>Jabr is a small language with short syntax and strict checks. You state what a function needs and what it promises, and Jabr looks for a way to break it, often before the program runs.</p>
+<div class="go"><a href="tour.html">Take the tour</a><a href="playground/index.html">Try it in your browser</a></div>
+</div>
+<h2 id="a-mistake-caught-before-running"><a class="hash" href="#a-mistake-caught-before-running" aria-label="Link to this section">#</a>A mistake, caught before running</h2>
+<p><code>pay</code> can overdraw the account. Nobody wrote a test for that. Jabr's prover found an input that breaks the rule, without running the program:</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>type</i> <i class=typ>Pos</i> = <i class=typ>int</i> <i class=kw>where</i> it &gt; <i class=num>0</i>
+<i class=kw>type</i> <i class=typ>Account</i> = {owner: <i class=typ>str</i>, balance: <i class=typ>int</i>}
+
+<i class=kw>fn</i> withdraw(acct: <i class=typ>Account</i>, amt: <i class=typ>Pos</i>) <i class=pun>-&gt;</i> <i class=typ>Account</i>
+  <i class=kw>requires</i> amt &lt;= acct.balance
+  <i class=kw>ensures</i> result.balance == acct.balance - amt
+  = acct <i class=kw>with</i> balance: acct.balance - amt
+
+<i class=kw>fn</i> pay(acct: <i class=typ>Account</i>, bill: <i class=typ>Pos</i>) <i class=pun>-&gt;</i> <i class=typ>Account</i> = withdraw(acct, bill)</code></pre><div class="acts"><button type="button" class="copy">Copy</button></div><div class="res"><b>jabr prove</b><pre>PROVEN   main.jabr:6  fn withdraw: ensures result.balance == acct.balance - amt
+PROVEN   main.jabr:9  argument 'amt' of withdraw: Pos needs it &gt; 0
+FAILS    main.jabr:9  call to withdraw: requires amt &lt;= acct.balance
+
+
+2 proven, 1 failing, 0 left to runtime checks</pre></div><div class="res bad"><b>Error</b><pre>main.jabr:9:55: error[E0301]: requires failed for fn withdraw: amt &lt;= acct.balance
+  9 | fn pay(acct: Account, bill: Pos) -&gt; Account = withdraw(acct, bill)
+    |                                                       ^
+  values: acct = Account(owner: ?, balance: 0), amt = 1
+  found_by: proof (Z3), before running
+  fix: the caller must make sure `amt &lt;= acct.balance` holds, e.g. check it with an `if` first</pre></div></div>
+<h2 id="what-you-get"><a class="hash" href="#what-you-get" aria-label="Link to this section">#</a>What you get</h2>
+<ul><li><b>Short code.</b> Types are inferred inside functions, data work reads left to right in <a href="pipelines.html">pipelines</a>, and there are no classes, semicolons or braces.</li><li><b>Honest signatures.</b> A function that reads files or uses the network <a href="effects.html">says so in its first line</a>. Everything else is pure.</li><li><b>No null, no exceptions.</b> A value that may be missing is <code>T?</code>, and an operation that may fail returns <code>T ! E</code>. The checker makes you <a href="errors.html">handle both</a>.</li><li><b>Contracts.</b> <code>requires</code>, <code>ensures</code> and types like <code>int where it &gt; 0</code> are <a href="contracts.html">proven, tested or checked while running</a>.</li><li><b>Native speed.</b> Programs compile to machine code, a standalone <code>.exe</code>, or <a href="building.html">WebAssembly</a>.</li><li><b>Errors that tools can read.</b> Every error has a stable code, usually a suggested fix, and a <a href="ai.html">JSON form</a> for editors and AI agents.</li></ul>
+<h2 id="a-first-look"><a class="hash" href="#a-first-look" aria-label="Link to this section">#</a>A first look</h2>
+<div class="ex"><pre><code class="jabr"><i class=kw>type</i> <i class=typ>User</i> = {name: <i class=typ>str</i>, email: <i class=typ>str</i>, active: <i class=typ>bool</i>}
+
+<i class=kw>fn</i> active_emails(users: [<i class=typ>User</i>]) <i class=pun>-&gt;</i> [<i class=typ>str</i>] =
+  users <i class=pun>|</i> <i class=kw>where</i> .active <i class=pun>|</i> map .email.lower <i class=pun>|</i> sort
+
+<i class=kw>let</i> users = [
+  <i class=typ>User</i>(<i class=str>"Cy"</i>, <i class=str>"Cy@Example.com"</i>, <i class=lit>true</i>),
+  <i class=typ>User</i>(<i class=str>"Bob"</i>, <i class=str>"bob@example.com"</i>, <i class=lit>false</i>),
+  <i class=typ>User</i>(<i class=str>"Ada"</i>, <i class=str>"ADA@Example.com"</i>, <i class=lit>true</i>),
+]
+print(active_emails(users))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>["ada@example.com", "cy@example.com"]</pre></div></div>
+<p>Every example in these pages is run by the interpreter and by the native compiler each time the site is built. The output you see is what they printed, and the build fails if the two differ.</p>
+<h2 id="where-to-go-next"><a class="hash" href="#where-to-go-next" aria-label="Link to this section">#</a>Where to go next</h2>
+<div class="tw"><table class="two"><thead><tr><th>If you want to</th><th>Read</th></tr></thead><tbody><tr><td data-l="If you want to">See the whole language in twenty minutes</td><td data-l="Read"><a href="tour.html">A tour of Jabr</a></td></tr><tr><td data-l="If you want to">Set it up on your computer</td><td data-l="Read"><a href="install.html">Install Jabr</a></td></tr><tr><td data-l="If you want to">Look up a function</td><td data-l="Read"><a href="stdlib.html">Standard library</a></td></tr><tr><td data-l="If you want to">Understand an error message</td><td data-l="Read"><a href="error-codes.html">Error codes</a></td></tr><tr><td data-l="If you want to">Have an AI write Jabr for you</td><td data-l="Read"><a href="ai.html">Jabr with AI agents</a></td></tr></tbody></table></div>
+<aside class="note"><p>Jabr is young: this is version 0.1. The language works and is heavily tested, but details may still change. <a href="limits.html">Limits</a> lists what's missing.</p></aside>
+<h2 id="the-name"><a class="hash" href="#the-name" aria-label="Link to this section">#</a>The name</h2>
+<p>Jabr is named after <em>al-jabr</em>, from the title of the book by Muhammad ibn Musa al-Khwarizmi (about 820 CE) that gave us the word "algebra". It means "restoring" or "completing".</p>
+<div class="move"><a class="next" href="install.html"><span>Next</span>Install Jabr</a></div><p class="edit"><a href="https://github.com/mortuzacreative/jabr/blob/main/website/pages/index.md">Suggest a change to this page</a></p></main>
+<aside class="toc" aria-label="On this page"></aside>
+</div>
+<script src="site.js"></script>
+</body>
+</html>

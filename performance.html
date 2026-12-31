@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Performance - Jabr</title>
+<meta name="description" content="How fast programs run, how that was measured, and what to know when speed matters.">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;600;800&amp;family=JetBrains+Mono:wght@400;600&amp;display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="doc">
+<a class="skip" href="#main">Skip to the text</a>
+<header class="bar">
+<button id="menu" type="button" aria-expanded="false" aria-controls="nav">Menu</button>
+<a class="brand" href="index.html">Jabr</a>
+<div class="find"><input id="q" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off"><div id="hits" hidden></div></div>
+<a class="top" href="playground/index.html">Playground</a><a class="top" href="https://github.com/mortuzacreative/jabr">GitHub</a>
+</header>
+<div class="cols">
+<nav id="nav" aria-label="Pages"><h2>Start here</h2><ul><li><a href="index.html">Overview</a></li><li><a href="install.html">Install Jabr</a></li><li><a href="tour.html">A tour of Jabr</a></li></ul><h2>The language</h2><ul><li><a href="values.html">Values and variables</a></li><li><a href="functions.html">Functions</a></li><li><a href="types.html">Types</a></li><li><a href="collections.html">Lists, maps and tuples</a></li><li><a href="pipelines.html">Pipelines</a></li><li><a href="control-flow.html">Conditions and loops</a></li><li><a href="matching.html">Pattern matching</a></li><li><a href="errors.html">Missing values and errors</a></li></ul><h2>Safe by design</h2><ul><li><a href="effects.html">Effects</a></li><li><a href="contracts.html">Contracts</a></li><li><a href="testing.html">Testing</a></li></ul><h2>Projects and tools</h2><ul><li><a href="modules.html">Modules</a></li><li><a href="packages.html">Packages</a></li><li><a href="cli.html">Command line</a></li><li><a href="building.html">Building programs</a></li><li><a href="editors.html">Editors</a></li><li><a href="ai.html">Jabr with AI agents</a></li></ul><h2>Reference</h2><ul><li><a href="stdlib.html">Standard library</a></li><li><a href="error-codes.html">Error codes</a></li><li><a href="syntax.html">Syntax summary</a></li><li><a href="examples.html">Example programs</a></li><li><a href="performance.html" aria-current=page>Performance</a></li><li><a href="limits.html">Limits</a></li></ul></nav>
+<main id="main"><h1>Performance</h1><p class=lead>How fast programs run, how that was measured, and what to know when speed matters.</p>
+<h2 id="measurements"><a class="hash" href="#measurements" aria-label="Link to this section">#</a>Measurements</h2>
+<p>Milliseconds, lower is better. Median of three runs on one Windows 11 computer, December 2026.</p>
+<div class="tw"><table class="wide"><thead><tr><th>Language</th><th><code>fib(32)</code>, recursive</th><th>Primes up to 10,000,000</th></tr></thead><tbody><tr><td data-l="Language">Java 17</td><td data-l="fib(32), recursive">11</td><td data-l="Primes up to 10,000,000">38</td></tr><tr><td data-l="Language"><b>Jabr, native</b></td><td data-l="fib(32), recursive"><b>32</b></td><td data-l="Primes up to 10,000,000"><b>86</b></td></tr><tr><td data-l="Language">JavaScript (Node 24)</td><td data-l="fib(32), recursive">41</td><td data-l="Primes up to 10,000,000">48</td></tr><tr><td data-l="Language">Python 3.12</td><td data-l="fib(32), recursive">589</td><td data-l="Primes up to 10,000,000">2039</td></tr></tbody></table></div>
+<p>The first is all function calls, and the second is loops and list access. These are two small tests, not a verdict on whole programs. The other languages were warmed up first. The code and notes are in <a href="https://github.com/mortuzacreative/jabr/tree/main/bench">bench</a>.</p>
+<p>Jabr's times include all its safety checks: overflow, list positions and call depth.</p>
+<p>The interpreter is far slower. It takes about 3.2 seconds for <code>fib(25)</code>, which native code does in 2 ms. Use it to learn or to check, not for heavy work.</p>
+<p>WebAssembly in Node.js is close to native speed on both tests. In a browser, a single very long loop can run a few times slower.</p>
+<h2 id="starting-up"><a class="hash" href="#starting-up" aria-label="Link to this section">#</a>Starting up</h2>
+<p>A built <code>.exe</code> starts and finishes a small program in about 17 ms. <code>jabr run</code> compiles first, which takes a few milliseconds more for a small program.</p>
+<h2 id="writing-fast-programs"><a class="hash" href="#writing-fast-programs" aria-label="Link to this section">#</a>Writing fast programs</h2>
+<p>Most programs need no care. If one spot is slow:</p>
+<ul><li><b>Use pipelines freely.</b> They compile to plain loops.</li><li><b>Lists of <code>bool</code> are compact,</b> with one byte for each item.</li><li><b>Changing one item of a list in a <code>var</code> is cheap,</b> unless another name still holds the same list. Then the first change copies it.</li><li><b>Build text with <code>join</code>.</b> Adding to a string in a long loop copies it each time: collect the parts in a list, then <code>parts | join</code>.</li><li><b>Use a map for lookups.</b> <code>x in map</code> takes the same time however large the map is; <code>x in list</code> looks at each item.</li></ul>
+<div class="move"><a class="prev" href="examples.html"><span>Previous</span>Example programs</a><a class="next" href="limits.html"><span>Next</span>Limits</a></div><p class="edit"><a href="https://github.com/mortuzacreative/jabr/blob/main/website/pages/performance.md">Suggest a change to this page</a></p></main>
+<aside class="toc" aria-label="On this page"><h2>On this page</h2><ul><li class="l2"><a href="#measurements">Measurements</a></li><li class="l2"><a href="#starting-up">Starting up</a></li><li class="l2"><a href="#writing-fast-programs">Writing fast programs</a></li></ul></aside>
+</div>
+<script src="site.js"></script>
+</body>
+</html>

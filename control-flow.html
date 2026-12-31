@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Conditions and loops - Jabr</title>
+<meta name="description" content="if, for and while.">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;600;800&amp;family=JetBrains+Mono:wght@400;600&amp;display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="doc">
+<a class="skip" href="#main">Skip to the text</a>
+<header class="bar">
+<button id="menu" type="button" aria-expanded="false" aria-controls="nav">Menu</button>
+<a class="brand" href="index.html">Jabr</a>
+<div class="find"><input id="q" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off"><div id="hits" hidden></div></div>
+<a class="top" href="playground/index.html">Playground</a><a class="top" href="https://github.com/mortuzacreative/jabr">GitHub</a>
+</header>
+<div class="cols">
+<nav id="nav" aria-label="Pages"><h2>Start here</h2><ul><li><a href="index.html">Overview</a></li><li><a href="install.html">Install Jabr</a></li><li><a href="tour.html">A tour of Jabr</a></li></ul><h2>The language</h2><ul><li><a href="values.html">Values and variables</a></li><li><a href="functions.html">Functions</a></li><li><a href="types.html">Types</a></li><li><a href="collections.html">Lists, maps and tuples</a></li><li><a href="pipelines.html">Pipelines</a></li><li><a href="control-flow.html" aria-current=page>Conditions and loops</a></li><li><a href="matching.html">Pattern matching</a></li><li><a href="errors.html">Missing values and errors</a></li></ul><h2>Safe by design</h2><ul><li><a href="effects.html">Effects</a></li><li><a href="contracts.html">Contracts</a></li><li><a href="testing.html">Testing</a></li></ul><h2>Projects and tools</h2><ul><li><a href="modules.html">Modules</a></li><li><a href="packages.html">Packages</a></li><li><a href="cli.html">Command line</a></li><li><a href="building.html">Building programs</a></li><li><a href="editors.html">Editors</a></li><li><a href="ai.html">Jabr with AI agents</a></li></ul><h2>Reference</h2><ul><li><a href="stdlib.html">Standard library</a></li><li><a href="error-codes.html">Error codes</a></li><li><a href="syntax.html">Syntax summary</a></li><li><a href="examples.html">Example programs</a></li><li><a href="performance.html">Performance</a></li><li><a href="limits.html">Limits</a></li></ul></nav>
+<main id="main"><h1>Conditions and loops</h1><p class=lead><code>if</code>, <code>for</code> and <code>while</code>.</p>
+<h2 id="if"><a class="hash" href="#if" aria-label="Link to this section">#</a>if</h2>
+<p><code>if</code> gives a value, so there's no separate <code>? :</code> operator:</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>let</i> temp = <i class=num>31</i>
+<i class=kw>let</i> word = <i class=kw>if</i> temp &gt; <i class=num>30</i> <i class=kw>then</i> <i class=str>"hot"</i> <i class=kw>else</i> <i class=kw>if</i> temp &gt; <i class=num>15</i> <i class=kw>then</i> <i class=str>"fine"</i> <i class=kw>else</i> <i class=str>"cold"</i>
+print(word)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>hot</pre></div></div>
+<p>With blocks, leave out <code>then</code>:</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>let</i> stock = <i class=num>0</i>
+<i class=kw>if</i> stock == <i class=num>0</i>
+  print(<i class=str>"sold out"</i>)
+  print(<i class=str>"order more"</i>)
+<i class=kw>else</i> <i class=kw>if</i> stock &lt; <i class=num>5</i>
+  print(<i class=str>"almost gone"</i>)
+<i class=kw>else</i>
+  print(<i class=str>"plenty"</i>)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>sold out
+order more</pre></div></div>
+<p>The condition must be a <code>bool</code>. Write <code>len(xs) &gt; 0</code>, not <code>xs</code>. When the value is used, both branches need the same type, and there has to be an <code>else</code>.</p>
+<h2 id="for"><a class="hash" href="#for" aria-label="Link to this section">#</a>for</h2>
+<div class="ex"><pre><code class="jabr"><i class=kw>for</i> name <i class=kw>in</i> [<i class=str>"Ada"</i>, <i class=str>"Bob"</i>]
+  print(<i class=str>"hi <i class=in>{name}</i>"</i>)
+
+<i class=kw>for</i> i <i class=kw>in</i> range(<i class=num>3</i>)
+  print(i, i * i)
+
+<i class=kw>for</i> (i, name) <i class=kw>in</i> [<i class=str>"Ada"</i>, <i class=str>"Bob"</i>] <i class=pun>|</i> enumerate
+  print(i, name)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>hi Ada
+hi Bob
+0 0
+1 1
+2 4
+0 Ada
+1 Bob</pre></div></div>
+<p><code>for</code> goes over a list, a map (as <code>(key, value)</code> pairs) or the characters of a string. The names on the left can take a tuple apart.</p>
+<h2 id="while"><a class="hash" href="#while" aria-label="Link to this section">#</a>while</h2>
+<div class="ex"><pre><code class="jabr"><i class=kw>var</i> n = <i class=num>27</i>
+<i class=kw>var</i> steps = <i class=num>0</i>
+<i class=kw>while</i> n != <i class=num>1</i>
+  n = <i class=kw>if</i> n % <i class=num>2</i> == <i class=num>0</i> <i class=kw>then</i> div(n, <i class=num>2</i>) <i class=kw>else</i> <i class=num>3</i> * n + <i class=num>1</i>
+  steps += <i class=num>1</i>
+print(steps)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>111</pre></div></div>
+<p>There's no <code>break</code> or <code>continue</code>. Use the condition, or put the loop in a function and <code>return</code> from it:</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>fn</i> first_square_over(limit: <i class=typ>int</i>) <i class=pun>-&gt;</i> <i class=typ>int</i>
+  <i class=kw>var</i> i = <i class=num>0</i>
+  <i class=kw>while</i> <i class=lit>true</i>
+    i += <i class=num>1</i>
+    <i class=kw>if</i> i * i &gt; limit
+      <i class=kw>return</i> i * i
+  <i class=num>0</i>
+
+print(first_square_over(<i class=num>50</i>))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>64</pre></div></div>
+<h2 id="loop-or-pipeline"><a class="hash" href="#loop-or-pipeline" aria-label="Link to this section">#</a>Loop or pipeline?</h2>
+<p>If a loop only builds a list or adds something up, a <a href="pipelines.html">pipeline</a> is shorter and has nothing to get wrong. Use a loop when each round does something, such as printing, or when it depends on what earlier rounds changed.</p>
+<h2 id="blocks"><a class="hash" href="#blocks" aria-label="Link to this section">#</a>Blocks</h2>
+<p>Blocks are indented with two spaces. Tabs aren't allowed. Inside <code>( )</code>, <code>[ ]</code> and <code>{ }</code>, line breaks don't matter, so long calls and lists can be laid out freely. <a href="cli.html#jabr-fmt"><code>jabr fmt</code></a> puts any file in the standard layout.</p>
+<div class="move"><a class="prev" href="pipelines.html"><span>Previous</span>Pipelines</a><a class="next" href="matching.html"><span>Next</span>Pattern matching</a></div><p class="edit"><a href="https://github.com/mortuzacreative/jabr/blob/main/website/pages/control-flow.md">Suggest a change to this page</a></p></main>
+<aside class="toc" aria-label="On this page"><h2>On this page</h2><ul><li class="l2"><a href="#if">if</a></li><li class="l2"><a href="#for">for</a></li><li class="l2"><a href="#while">while</a></li><li class="l2"><a href="#loop-or-pipeline">Loop or pipeline?</a></li><li class="l2"><a href="#blocks">Blocks</a></li></ul></aside>
+</div>
+<script src="site.js"></script>
+</body>
+</html>

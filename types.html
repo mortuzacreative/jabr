@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Types - Jabr</title>
+<meta name="description" content="Records, sum types, types with a rule, and how inference works.">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;600;800&amp;family=JetBrains+Mono:wght@400;600&amp;display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="doc">
+<a class="skip" href="#main">Skip to the text</a>
+<header class="bar">
+<button id="menu" type="button" aria-expanded="false" aria-controls="nav">Menu</button>
+<a class="brand" href="index.html">Jabr</a>
+<div class="find"><input id="q" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off"><div id="hits" hidden></div></div>
+<a class="top" href="playground/index.html">Playground</a><a class="top" href="https://github.com/mortuzacreative/jabr">GitHub</a>
+</header>
+<div class="cols">
+<nav id="nav" aria-label="Pages"><h2>Start here</h2><ul><li><a href="index.html">Overview</a></li><li><a href="install.html">Install Jabr</a></li><li><a href="tour.html">A tour of Jabr</a></li></ul><h2>The language</h2><ul><li><a href="values.html">Values and variables</a></li><li><a href="functions.html">Functions</a></li><li><a href="types.html" aria-current=page>Types</a></li><li><a href="collections.html">Lists, maps and tuples</a></li><li><a href="pipelines.html">Pipelines</a></li><li><a href="control-flow.html">Conditions and loops</a></li><li><a href="matching.html">Pattern matching</a></li><li><a href="errors.html">Missing values and errors</a></li></ul><h2>Safe by design</h2><ul><li><a href="effects.html">Effects</a></li><li><a href="contracts.html">Contracts</a></li><li><a href="testing.html">Testing</a></li></ul><h2>Projects and tools</h2><ul><li><a href="modules.html">Modules</a></li><li><a href="packages.html">Packages</a></li><li><a href="cli.html">Command line</a></li><li><a href="building.html">Building programs</a></li><li><a href="editors.html">Editors</a></li><li><a href="ai.html">Jabr with AI agents</a></li></ul><h2>Reference</h2><ul><li><a href="stdlib.html">Standard library</a></li><li><a href="error-codes.html">Error codes</a></li><li><a href="syntax.html">Syntax summary</a></li><li><a href="examples.html">Example programs</a></li><li><a href="performance.html">Performance</a></li><li><a href="limits.html">Limits</a></li></ul></nav>
+<main id="main"><h1>Types</h1><p class=lead>Records, sum types, types with a rule, and how inference works.</p>
+<h2 id="all-the-types"><a class="hash" href="#all-the-types" aria-label="Link to this section">#</a>All the types</h2>
+<div class="tw"><table class="two"><thead><tr><th>Type</th><th>Meaning</th></tr></thead><tbody><tr><td data-l="Type"><code>int</code>, <code>float</code>, <code>bool</code>, <code>str</code></td><td data-l="Meaning"><a href="values.html">simple values</a></td></tr><tr><td data-l="Type"><code>[T]</code></td><td data-l="Meaning"><a href="collections.html">list</a> of <code>T</code></td></tr><tr><td data-l="Type"><code>{K: V}</code></td><td data-l="Meaning"><a href="collections.html#maps">map</a> from <code>K</code> to <code>V</code></td></tr><tr><td data-l="Type"><code>(A, B)</code></td><td data-l="Meaning"><a href="collections.html#tuples">tuple</a></td></tr><tr><td data-l="Type"><code>T?</code></td><td data-l="Meaning"><a href="errors.html#values-that-may-be-missing">a <code>T</code>, or <code>none</code></a></td></tr><tr><td data-l="Type"><code>T ! E</code></td><td data-l="Meaning"><a href="errors.html#operations-that-may-fail">a <code>T</code>, or an error <code>E</code></a></td></tr><tr><td data-l="Type"><code>A -&gt; B</code></td><td data-l="Meaning"><a href="functions.html#functions-as-values">function</a></td></tr><tr><td data-l="Type"><code>none</code></td><td data-l="Meaning">nothing; what a function returns when it has no result</td></tr><tr><td data-l="Type"><code>User</code>, <code>Shape</code>...</td><td data-l="Meaning">records and sum types you define</td></tr></tbody></table></div>
+<p><code>bytes</code> is reserved for later. <code>any</code> turns checks off for a value; native code can't compile it, so avoid it.</p>
+<h2 id="records"><a class="hash" href="#records" aria-label="Link to this section">#</a>Records</h2>
+<p>A record groups named values.</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>type</i> <i class=typ>User</i> = {name: <i class=typ>str</i>, email: <i class=typ>str</i>, active: <i class=typ>bool</i>}
+
+<i class=kw>let</i> ada = <i class=typ>User</i>(<i class=str>"Ada"</i>, <i class=str>"ada@x.com"</i>, <i class=lit>true</i>)
+<i class=kw>let</i> bob = <i class=typ>User</i>(name: <i class=str>"Bob"</i>, email: <i class=str>"bob@x.com"</i>, active: <i class=lit>false</i>)
+print(ada.name, bob.active)
+print(ada <i class=kw>with</i> active: <i class=lit>false</i>, email: <i class=str>"new@x.com"</i>)
+print(ada)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>Ada false
+User(name: "Ada", email: "new@x.com", active: false)
+User(name: "Ada", email: "ada@x.com", active: true)</pre></div></div>
+<p><code>with</code> makes a copy with some fields changed; the original stays as it was. If the record is in a <code>var</code>, you can also set a field directly:</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>type</i> <i class=typ>Point</i> = {x: <i class=typ>int</i>, y: <i class=typ>int</i>}
+
+<i class=kw>var</i> p = <i class=typ>Point</i>(<i class=num>1</i>, <i class=num>2</i>)
+p.x = <i class=num>5</i>
+print(p, p == <i class=typ>Point</i>(<i class=num>5</i>, <i class=num>2</i>))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>Point(x: 5, y: 2) true</pre></div></div>
+<p>Two records are equal when all their fields are.</p>
+<h2 id="sum-types"><a class="hash" href="#sum-types" aria-label="Link to this section">#</a>Sum types</h2>
+<p>A value of a sum type is exactly one of its variants. Each variant can carry its own fields.</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>type</i> <i class=typ>Shape</i> =
+  <i class=typ>Circle</i>(r: <i class=typ>float</i>)
+  <i class=typ>Rect</i>(w: <i class=typ>float</i>, h: <i class=typ>float</i>)
+
+<i class=kw>type</i> <i class=typ>Level</i> = <i class=typ>Low</i> <i class=pun>|</i> <i class=typ>Medium</i> <i class=pun>|</i> <i class=typ>High</i>
+
+<i class=kw>fn</i> area(s: <i class=typ>Shape</i>) <i class=pun>-&gt;</i> <i class=typ>float</i> =
+  <i class=kw>match</i> s
+    <i class=typ>Circle</i>(r) <i class=pun>-&gt;</i> <i class=num>3.14159</i> * r * r
+    <i class=typ>Rect</i>(w, h) <i class=pun>-&gt;</i> w * h
+
+print([<i class=typ>Circle</i>(<i class=num>1.0</i>), <i class=typ>Rect</i>(<i class=num>2.0</i>, <i class=num>3.0</i>)] <i class=pun>|</i> map area, <i class=typ>High</i>)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>[3.14159, 6.0] High</pre></div></div>
+<p>Write the variants on one line with <code>|</code>, or one to a line. Use a sum type wherever you'd otherwise have a string with a few allowed values, or a record where some fields only sometimes make sense. <a href="matching.html"><code>match</code></a> then makes sure you handle each one.</p>
+<p>A type can contain itself:</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>type</i> <i class=typ>Tree</i> = <i class=typ>Leaf</i> <i class=pun>|</i> <i class=typ>Node</i>(left: <i class=typ>Tree</i>, value: <i class=typ>int</i>, right: <i class=typ>Tree</i>)
+
+<i class=kw>fn</i> insert(t: <i class=typ>Tree</i>, v: <i class=typ>int</i>) <i class=pun>-&gt;</i> <i class=typ>Tree</i> =
+  <i class=kw>match</i> t
+    <i class=typ>Leaf</i> <i class=pun>-&gt;</i> <i class=typ>Node</i>(<i class=typ>Leaf</i>, v, <i class=typ>Leaf</i>)
+    <i class=typ>Node</i>(l, x, r) <i class=kw>if</i> v &lt; x <i class=pun>-&gt;</i> <i class=typ>Node</i>(insert(l, v), x, r)
+    <i class=typ>Node</i>(l, x, r) <i class=pun>-&gt;</i> <i class=typ>Node</i>(l, x, insert(r, v))
+
+<i class=kw>fn</i> to_list(t: <i class=typ>Tree</i>) <i class=pun>-&gt;</i> [<i class=typ>int</i>] =
+  <i class=kw>match</i> t
+    <i class=typ>Leaf</i> <i class=pun>-&gt;</i> []
+    <i class=typ>Node</i>(l, x, r) <i class=pun>-&gt;</i> to_list(l) + [x] + to_list(r)
+
+print([<i class=num>5</i>, <i class=num>2</i>, <i class=num>8</i>, <i class=num>1</i>] <i class=pun>|</i> reduce <i class=typ>Leaf</i> insert <i class=pun>|</i> to_list)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>[1, 2, 5, 8]</pre></div></div>
+<h2 id="types-with-a-rule"><a class="hash" href="#types-with-a-rule" aria-label="Link to this section">#</a>Types with a rule</h2>
+<p><code>where</code> adds a rule to a type. <code>it</code> is the value.</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>type</i> <i class=typ>Percent</i> = <i class=typ>float</i> <i class=kw>where</i> <i class=num>0.0</i> &lt;= it <i class=kw>and</i> it &lt;= <i class=num>100.0</i>
+<i class=kw>type</i> <i class=typ>Email</i> = <i class=typ>str</i> <i class=kw>where</i> it.contains(<i class=str>"@"</i>)
+
+<i class=kw>fn</i> discount(price: <i class=typ>float</i>, off: <i class=typ>Percent</i>) <i class=pun>-&gt;</i> <i class=typ>float</i> = price * (<i class=num>1.0</i> - off / <i class=num>100.0</i>)
+
+<i class=kw>let</i> to: <i class=typ>Email</i> = <i class=str>"ada@x.com"</i>
+print(discount(<i class=num>80.0</i>, <i class=num>25.0</i>), to)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>60.0 ada@x.com</pre></div></div>
+<p>The rule is checked wherever a value gets that type: an argument, a result, a field, or a <code>let</code> with the type written out.</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>type</i> <i class=typ>Percent</i> = <i class=typ>float</i> <i class=kw>where</i> <i class=num>0.0</i> &lt;= it <i class=kw>and</i> it &lt;= <i class=num>100.0</i>
+
+<i class=kw>fn</i> discount(price: <i class=typ>float</i>, off: <i class=typ>Percent</i>) <i class=pun>-&gt;</i> <i class=typ>float</i> = price * (<i class=num>1.0</i> - off / <i class=num>100.0</i>)
+
+print(discount(<i class=num>80.0</i>, <i class=num>250.0</i>))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res bad"><b>Error</b><pre>main.jabr:5:15: error[E0303]: argument 'off' of discount: 250.0 is not a valid Percent (needs `0.0 &lt;= it and it &lt;= 100.0`)
+  5 | print(discount(80.0, 250.0))
+    |               ^
+  fix: Percent is defined as `float where 0.0 &lt;= it and it &lt;= 100.0`</pre></div></div>
+<p>These are the smallest kind of <a href="contracts.html">contract</a>. Putting the rule in the type means every function that takes a <code>Percent</code> is covered.</p>
+<p>Without <code>where</code>, <code>type Name = str</code> just gives a type a second name.</p>
+<h2 id="inference"><a class="hash" href="#inference" aria-label="Link to this section">#</a>Inference</h2>
+<p>Inside functions, Jabr works types out. You write them for parameters, results and fields, where people read them.</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>fn</i> labels(ages: {<i class=typ>str</i>: <i class=typ>int</i>}) <i class=pun>-&gt;</i> [<i class=typ>str</i>] =
+  ages.items <i class=pun>|</i> map ((name, age) <i class=pun>-&gt;</i> age + <i class=num>1</i>)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res bad"><b>Error</b><pre>main.jabr:2:14: error[E0401]: return value of fn labels: expected [str], got [int]
+  2 |   ages.items | map ((name, age) -&gt; age + 1)
+    |              ^</pre></div></div>
+<p>The checker finds this before anything runs. All of a list's items must have one type; for a mix, use a tuple or a sum type.</p>
+<h2 id="converting"><a class="hash" href="#converting" aria-label="Link to this section">#</a>Converting</h2>
+<p>Nothing converts by itself, except an <code>int</code> where a <code>float</code> is expected. These functions convert:</p>
+<div class="ex"><pre><code class="jabr">print(str(<i class=num>42</i>), int(<i class=str>"42"</i>) + <i class=num>1</i>, float(<i class=str>"2.5"</i>), int(<i class=num>2.9</i>), float(<i class=num>3</i>))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>42 43 2.5 2 3.0</pre></div></div>
+<p><code>int</code> and <code>float</code> stop the program on text that isn't a number. To handle that case, check first with <code>is_digits</code>, or see <a href="errors.html#operations-that-may-fail">parsing input</a>.</p>
+<p><code>type_of(x)</code> gives the name of a value's type as text.</p>
+<div class="move"><a class="prev" href="functions.html"><span>Previous</span>Functions</a><a class="next" href="collections.html"><span>Next</span>Lists, maps and tuples</a></div><p class="edit"><a href="https://github.com/mortuzacreative/jabr/blob/main/website/pages/types.md">Suggest a change to this page</a></p></main>
+<aside class="toc" aria-label="On this page"><h2>On this page</h2><ul><li class="l2"><a href="#all-the-types">All the types</a></li><li class="l2"><a href="#records">Records</a></li><li class="l2"><a href="#sum-types">Sum types</a></li><li class="l2"><a href="#types-with-a-rule">Types with a rule</a></li><li class="l2"><a href="#inference">Inference</a></li><li class="l2"><a href="#converting">Converting</a></li></ul></aside>
+</div>
+<script src="site.js"></script>
+</body>
+</html>

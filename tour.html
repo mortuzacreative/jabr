@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A tour of Jabr - Jabr</title>
+<meta name="description" content="The whole language in about twenty minutes. Each section links to the page with the details.">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;600;800&amp;family=JetBrains+Mono:wght@400;600&amp;display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="doc">
+<a class="skip" href="#main">Skip to the text</a>
+<header class="bar">
+<button id="menu" type="button" aria-expanded="false" aria-controls="nav">Menu</button>
+<a class="brand" href="index.html">Jabr</a>
+<div class="find"><input id="q" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off"><div id="hits" hidden></div></div>
+<a class="top" href="playground/index.html">Playground</a><a class="top" href="https://github.com/mortuzacreative/jabr">GitHub</a>
+</header>
+<div class="cols">
+<nav id="nav" aria-label="Pages"><h2>Start here</h2><ul><li><a href="index.html">Overview</a></li><li><a href="install.html">Install Jabr</a></li><li><a href="tour.html" aria-current=page>A tour of Jabr</a></li></ul><h2>The language</h2><ul><li><a href="values.html">Values and variables</a></li><li><a href="functions.html">Functions</a></li><li><a href="types.html">Types</a></li><li><a href="collections.html">Lists, maps and tuples</a></li><li><a href="pipelines.html">Pipelines</a></li><li><a href="control-flow.html">Conditions and loops</a></li><li><a href="matching.html">Pattern matching</a></li><li><a href="errors.html">Missing values and errors</a></li></ul><h2>Safe by design</h2><ul><li><a href="effects.html">Effects</a></li><li><a href="contracts.html">Contracts</a></li><li><a href="testing.html">Testing</a></li></ul><h2>Projects and tools</h2><ul><li><a href="modules.html">Modules</a></li><li><a href="packages.html">Packages</a></li><li><a href="cli.html">Command line</a></li><li><a href="building.html">Building programs</a></li><li><a href="editors.html">Editors</a></li><li><a href="ai.html">Jabr with AI agents</a></li></ul><h2>Reference</h2><ul><li><a href="stdlib.html">Standard library</a></li><li><a href="error-codes.html">Error codes</a></li><li><a href="syntax.html">Syntax summary</a></li><li><a href="examples.html">Example programs</a></li><li><a href="performance.html">Performance</a></li><li><a href="limits.html">Limits</a></li></ul></nav>
+<main id="main"><h1>A tour of Jabr</h1><p class=lead>The whole language in about twenty minutes. Each section links to the page with the details.</p>
+<h2 id="values-and-names"><a class="hash" href="#values-and-names" aria-label="Link to this section">#</a>Values and names</h2>
+<div class="ex"><pre><code class="jabr"><i class=kw>let</i> name = <i class=str>"Ada"</i>
+<i class=kw>var</i> count = <i class=num>0</i>
+count += <i class=num>1</i>
+print(<i class=str>"hello <i class=in>{name}</i>, count is <i class=in>{count}</i>"</i>)
+print(<i class=num>7</i> / <i class=num>2</i>, div(<i class=num>7</i>, <i class=num>2</i>), <i class=num>2</i> + <i class=num>3</i> * <i class=num>4</i>, <i class=str>"ab"</i> + <i class=str>"cd"</i>, [<i class=num>1</i>, <i class=num>2</i>] + [<i class=num>3</i>])</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>hello Ada, count is 1
+3.5 3 14 abcd [1, 2, 3]</pre></div></div>
+<ul><li><code>let</code> names can't change. <code>var</code> names can.</li><li>Anything in <code>{...}</code> inside a string is evaluated.</li><li><code>/</code> always gives a float. <code>div</code> divides whole numbers.</li><li>Blocks are indented with two spaces.</li></ul>
+<p>More: <a href="values.html">Values and variables</a>.</p>
+<h2 id="functions-and-types"><a class="hash" href="#functions-and-types" aria-label="Link to this section">#</a>Functions and types</h2>
+<div class="ex"><pre><code class="jabr"><i class=kw>type</i> <i class=typ>User</i> = {name: <i class=typ>str</i>, age: <i class=typ>int</i>}
+<i class=kw>type</i> <i class=typ>Shape</i> = <i class=typ>Circle</i>(r: <i class=typ>float</i>) <i class=pun>|</i> <i class=typ>Rect</i>(w: <i class=typ>float</i>, h: <i class=typ>float</i>)
+
+<i class=kw>fn</i> area(s: <i class=typ>Shape</i>) <i class=pun>-&gt;</i> <i class=typ>float</i> =
+  <i class=kw>match</i> s
+    <i class=typ>Circle</i>(r) <i class=pun>-&gt;</i> <i class=num>3.14159</i> * r * r
+    <i class=typ>Rect</i>(w, h) <i class=pun>-&gt;</i> w * h
+
+<i class=kw>fn</i> birthday(u: <i class=typ>User</i>) <i class=pun>-&gt;</i> <i class=typ>User</i> = u <i class=kw>with</i> age: u.age + <i class=num>1</i>
+
+<i class=kw>let</i> ada = <i class=typ>User</i>(<i class=str>"Ada"</i>, <i class=num>36</i>)
+print(birthday(ada), area(<i class=typ>Rect</i>(<i class=num>2.0</i>, <i class=num>3.0</i>)), ada.name)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>User(name: "Ada", age: 37) 6.0 Ada</pre></div></div>
+<ul><li>A function that is one expression uses <code>=</code>. A longer body is an indented block without <code>=</code>, and its last line is the result.</li><li><code>User</code> is a record. <code>Shape</code> is a sum type: a value is one of its variants.</li><li><code>with</code> makes a changed copy.</li><li>Parameters and results always have written types. Inside functions, types are inferred.</li></ul>
+<p>More: <a href="functions.html">Functions</a>, <a href="types.html">Types</a>.</p>
+<h2 id="lists-and-pipelines"><a class="hash" href="#lists-and-pipelines" aria-label="Link to this section">#</a>Lists and pipelines</h2>
+<div class="ex"><pre><code class="jabr"><i class=kw>let</i> scores = [<i class=num>70</i>, <i class=num>95</i>, <i class=num>82</i>, <i class=num>60</i>, <i class=num>88</i>]
+print(scores <i class=pun>|</i> <i class=kw>where</i> (s <i class=pun>-&gt;</i> s &gt;= <i class=num>80</i>) <i class=pun>|</i> map (s <i class=pun>-&gt;</i> s + <i class=num>5</i>) <i class=pun>|</i> sort)
+print(scores <i class=pun>|</i> sum, scores <i class=pun>|</i> max, len(scores), scores[<i class=num>0</i>], scores[-<i class=num>1</i>])
+
+<i class=kw>let</i> words = <i class=str>"the cat and the hat"</i>
+print(words.split <i class=pun>|</i> count_by, words.split <i class=pun>|</i> sort <i class=pun>|</i> unique)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>[87, 93, 100]
+395 95 5 70 88
+{"the": 2, "cat": 1, "and": 1, "hat": 1} ["and", "cat", "hat", "the"]</pre></div></div>
+<ul><li><code>xs | f a</code> means <code>f(xs, a)</code>, so steps read from left to right.</li><li><code>xs.f</code> also calls <code>f(xs)</code>, so <code>words.split</code> is <code>split(words)</code>.</li><li><code>.name</code> alone is short for <code>x -&gt; x.name</code>.</li></ul>
+<p>More: <a href="collections.html">Lists, maps and tuples</a>, <a href="pipelines.html">Pipelines</a>.</p>
+<h2 id="pattern-matching"><a class="hash" href="#pattern-matching" aria-label="Link to this section">#</a>Pattern matching</h2>
+<div class="ex"><pre><code class="jabr"><i class=kw>fn</i> describe(xs: [<i class=typ>int</i>]) <i class=pun>-&gt;</i> <i class=typ>str</i> =
+  <i class=kw>match</i> xs
+    [] <i class=pun>-&gt;</i> <i class=str>"empty"</i>
+    [x] <i class=pun>-&gt;</i> <i class=str>"just <i class=in>{x}</i>"</i>
+    [a, b] <i class=kw>if</i> a &gt; b <i class=pun>-&gt;</i> <i class=str>"two, going down"</i>
+    [first, ..rest] <i class=pun>-&gt;</i> <i class=str>"<i class=in>{first}</i> and <i class=in>{len(rest)}</i> more"</i>
+
+<i class=kw>for</i> xs <i class=kw>in</i> [[], [<i class=num>5</i>], [<i class=num>3</i>, <i class=num>1</i>], [<i class=num>1</i>, <i class=num>2</i>, <i class=num>3</i>]]
+  print(describe(xs))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>empty
+just 5
+two, going down
+1 and 2 more</pre></div></div>
+<p>A <code>match</code> must handle every case. If one is missing, you're told which, before the program runs:</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>type</i> <i class=typ>Light</i> = <i class=typ>Red</i> <i class=pun>|</i> <i class=typ>Yellow</i> <i class=pun>|</i> <i class=typ>Green</i>
+
+<i class=kw>fn</i> next(l: <i class=typ>Light</i>) <i class=pun>-&gt;</i> <i class=typ>Light</i> =
+  <i class=kw>match</i> l
+    <i class=typ>Red</i> <i class=pun>-&gt;</i> <i class=typ>Green</i>
+    <i class=typ>Green</i> <i class=pun>-&gt;</i> <i class=typ>Yellow</i></code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res bad"><b>Error</b><pre>main.jabr:4:3: error[E0705]: this match doesn't handle Yellow
+  4 |   match l
+    |   ^
+  fix: add arms for these cases, or `_ -&gt; ...` as the last arm</pre></div></div>
+<p>More: <a href="matching.html">Pattern matching</a>.</p>
+<h2 id="missing-values-and-errors"><a class="hash" href="#missing-values-and-errors" aria-label="Link to this section">#</a>Missing values and errors</h2>
+<p>There's no null and there are no exceptions. A value that may be missing has type <code>T?</code>. An operation that may fail returns <code>T ! E</code>.</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>type</i> <i class=typ>ParseErr</i> = <i class=typ>Empty</i> <i class=pun>|</i> <i class=typ>NotANumber</i>(text: <i class=typ>str</i>)
+
+<i class=kw>fn</i> parse_age(text: <i class=typ>str</i>) <i class=pun>-&gt;</i> <i class=typ>int</i> ! <i class=typ>ParseErr</i> =
+  <i class=kw>if</i> text == <i class=str>""</i> <i class=kw>then</i> <i class=typ>Empty</i>
+  <i class=kw>else</i> <i class=kw>if</i> text.is_digits <i class=kw>then</i> int(text)
+  <i class=kw>else</i> <i class=typ>NotANumber</i>(text)
+
+<i class=kw>fn</i> total_age(a: <i class=typ>str</i>, b: <i class=typ>str</i>) <i class=pun>-&gt;</i> <i class=typ>int</i> ! <i class=typ>ParseErr</i> =
+  parse_age(a)? + parse_age(b)?
+
+<i class=kw>for</i> (a, b) <i class=kw>in</i> [(<i class=str>"30"</i>, <i class=str>"12"</i>), (<i class=str>"30"</i>, <i class=str>""</i>), (<i class=str>"x"</i>, <i class=str>"1"</i>)]
+  <i class=kw>match</i> total_age(a, b)
+    <i class=typ>Ok</i>(n) <i class=pun>-&gt;</i> print(<i class=str>"total <i class=in>{n}</i>"</i>)
+    <i class=typ>Err</i>(<i class=typ>Empty</i>) <i class=pun>-&gt;</i> print(<i class=str>"an age is missing"</i>)
+    <i class=typ>Err</i>(<i class=typ>NotANumber</i>(t)) <i class=pun>-&gt;</i> print(<i class=str>"not a number: <i class=in>{t}</i>"</i>)
+
+print(get({<i class=str>"a"</i>: <i class=num>1</i>}, <i class=str>"b"</i>), unwrap_or(get({<i class=str>"a"</i>: <i class=num>1</i>}, <i class=str>"b"</i>), <i class=num>0</i>))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>total 42
+an age is missing
+not a number: x
+none 0</pre></div></div>
+<ul><li>Returning a <code>ParseErr</code> from this function makes an error. Anything else is a success.</li><li><code>?</code> passes an error up to the caller.</li></ul>
+<p>More: <a href="errors.html">Missing values and errors</a>.</p>
+<h2 id="contracts"><a class="hash" href="#contracts" aria-label="Link to this section">#</a>Contracts</h2>
+<div class="ex"><pre><code class="jabr"><i class=kw>type</i> <i class=typ>Pos</i> = <i class=typ>int</i> <i class=kw>where</i> it &gt; <i class=num>0</i>
+<i class=kw>type</i> <i class=typ>Account</i> = {owner: <i class=typ>str</i>, balance: <i class=typ>int</i>}
+
+<i class=kw>fn</i> withdraw(acct: <i class=typ>Account</i>, amt: <i class=typ>Pos</i>) <i class=pun>-&gt;</i> <i class=typ>Account</i>
+  <i class=kw>requires</i> amt &lt;= acct.balance
+  <i class=kw>ensures</i> result.balance == acct.balance - amt
+  = acct <i class=kw>with</i> balance: acct.balance - amt
+
+print(withdraw(<i class=typ>Account</i>(<i class=str>"ada"</i>, <i class=num>100</i>), <i class=num>30</i>))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>Account(owner: "ada", balance: 70)</pre></div></div>
+<p><code>requires</code> is what the caller must provide, <code>ensures</code> is what the function promises, and <code>Pos</code> is a type with a rule. Jabr proves these where it can and checks the rest while the program runs. More: <a href="contracts.html">Contracts</a>.</p>
+<h2 id="tests"><a class="hash" href="#tests" aria-label="Link to this section">#</a>Tests</h2>
+<div class="ex"><pre><code class="jabr"><i class=kw>fn</i> slug(title: <i class=typ>str</i>) <i class=pun>-&gt;</i> <i class=typ>str</i> = title.lower.split <i class=pun>|</i> join <i class=str>"-"</i>
+
+<i class=kw>test</i> <i class=str>"spaces become dashes"</i>
+  slug(<i class=str>"Hello big World"</i>) == <i class=str>"hello-big-world"</i>
+
+<i class=kw>test</i> <i class=str>"no words, no dashes"</i>
+  slug(<i class=str>"  "</i>) == <i class=str>""</i></code></pre><div class="acts"><button type="button" class="copy">Copy</button></div><div class="res"><b>jabr test</b><pre>PASS  spaces become dashes
+PASS  no words, no dashes
+
+2 passed, 0 failed</pre></div></div>
+<p>Tests sit beside the code. A test passes when its last line is <code>true</code>. More: <a href="testing.html">Testing</a>.</p>
+<h2 id="effects"><a class="hash" href="#effects" aria-label="Link to this section">#</a>Effects</h2>
+<div class="ex"><pre><code class="jabr"><i class=kw>fn</i> report(path: <i class=typ>str</i>) <i class=pun>-&gt;</i> <i class=lit>none</i> <i class=kw>uses</i> fs, io =
+  <i class=kw>match</i> read_file(path)
+    <i class=typ>Ok</i>(text) <i class=pun>-&gt;</i> print(<i class=str>"<i class=in>{len(text.lines)}</i> lines"</i>)
+    <i class=typ>Err</i>(e) <i class=pun>-&gt;</i> print(<i class=str>"can't read <i class=in>{path}</i>: <i class=in>{e}</i>"</i>)
+
+report(<i class=str>"does_not_exist.txt"</i>)</code></pre><div class="acts"><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>can't read does_not_exist.txt: NotFound(path: "does_not_exist.txt")</pre></div></div>
+<p><code>uses fs, io</code> says this function touches files and prints. Leaving it out is an error, so you can trust a signature that doesn't have it. More: <a href="effects.html">Effects</a>.</p>
+<h2 id="a-small-program"><a class="hash" href="#a-small-program" aria-label="Link to this section">#</a>A small program</h2>
+<p>Files, JSON and arguments, together:</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>type</i> <i class=typ>Task</i> = {text: <i class=typ>str</i>, done: <i class=typ>bool</i>}
+
+<i class=kw>fn</i> to_task(j: <i class=typ>Json</i>) <i class=pun>-&gt;</i> <i class=typ>Task</i>? =
+  <i class=kw>match</i> (json_get(j, <i class=str>"text"</i>), json_get(j, <i class=str>"done"</i>))
+    (<i class=typ>JStr</i>(t), <i class=typ>JBool</i>(d)) <i class=pun>-&gt;</i> <i class=typ>Task</i>(t, d)
+    _ <i class=pun>-&gt;</i> <i class=lit>none</i>
+
+<i class=kw>fn</i> main() <i class=pun>-&gt;</i> <i class=lit>none</i> <i class=kw>uses</i> io
+  <i class=kw>let</i> text = <i class=str>r""</i><i class=str>"[{"</i>text<i class=str>": "</i>write docs<i class=str>", "</i>done<i class=str>": true}, {"</i>text<i class=str>": "</i>ship<i class=str>", "</i>done<i class=str>": false}]"</i><i class=str>""</i>
+  <i class=kw>match</i> parse_json(text)
+    <i class=typ>Ok</i>(<i class=typ>JList</i>(items)) <i class=pun>-&gt;</i>
+      <i class=kw>for</i> t <i class=kw>in</i> items <i class=pun>|</i> map to_task <i class=pun>|</i> somes
+        print(<i class=str>"[{if t.done then "</i>x<i class=str>" else "</i> <i class=str>"}] <i class=in>{t.text}</i>"</i>)
+    _ <i class=pun>-&gt;</i> print(<i class=str>"not the JSON I expected"</i>)</code></pre><div class="acts"><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>[x] write docs
+[ ] ship</pre></div></div>
+<p><code>main</code> runs after the file's top-level code. There are complete programs on the <a href="examples.html">Example programs</a> page.</p>
+<div class="move"><a class="prev" href="install.html"><span>Previous</span>Install Jabr</a><a class="next" href="values.html"><span>Next</span>Values and variables</a></div><p class="edit"><a href="https://github.com/mortuzacreative/jabr/blob/main/website/pages/tour.md">Suggest a change to this page</a></p></main>
+<aside class="toc" aria-label="On this page"><h2>On this page</h2><ul><li class="l2"><a href="#values-and-names">Values and names</a></li><li class="l2"><a href="#functions-and-types">Functions and types</a></li><li class="l2"><a href="#lists-and-pipelines">Lists and pipelines</a></li><li class="l2"><a href="#pattern-matching">Pattern matching</a></li><li class="l2"><a href="#missing-values-and-errors">Missing values and errors</a></li><li class="l2"><a href="#contracts">Contracts</a></li><li class="l2"><a href="#tests">Tests</a></li><li class="l2"><a href="#effects">Effects</a></li><li class="l2"><a href="#a-small-program">A small program</a></li></ul></aside>
+</div>
+<script src="site.js"></script>
+</body>
+</html>

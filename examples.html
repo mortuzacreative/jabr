@@ -1,0 +1,313 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Example programs - Jabr</title>
+<meta name="description" content="Complete programs to read, run and change. They&#x27;re all in the repository&#x27;s [examples](https://github.com/mortuzacreative/jabr/tree/main/examples) folder.">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;600;800&amp;family=JetBrains+Mono:wght@400;600&amp;display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="doc">
+<a class="skip" href="#main">Skip to the text</a>
+<header class="bar">
+<button id="menu" type="button" aria-expanded="false" aria-controls="nav">Menu</button>
+<a class="brand" href="index.html">Jabr</a>
+<div class="find"><input id="q" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off"><div id="hits" hidden></div></div>
+<a class="top" href="playground/index.html">Playground</a><a class="top" href="https://github.com/mortuzacreative/jabr">GitHub</a>
+</header>
+<div class="cols">
+<nav id="nav" aria-label="Pages"><h2>Start here</h2><ul><li><a href="index.html">Overview</a></li><li><a href="install.html">Install Jabr</a></li><li><a href="tour.html">A tour of Jabr</a></li></ul><h2>The language</h2><ul><li><a href="values.html">Values and variables</a></li><li><a href="functions.html">Functions</a></li><li><a href="types.html">Types</a></li><li><a href="collections.html">Lists, maps and tuples</a></li><li><a href="pipelines.html">Pipelines</a></li><li><a href="control-flow.html">Conditions and loops</a></li><li><a href="matching.html">Pattern matching</a></li><li><a href="errors.html">Missing values and errors</a></li></ul><h2>Safe by design</h2><ul><li><a href="effects.html">Effects</a></li><li><a href="contracts.html">Contracts</a></li><li><a href="testing.html">Testing</a></li></ul><h2>Projects and tools</h2><ul><li><a href="modules.html">Modules</a></li><li><a href="packages.html">Packages</a></li><li><a href="cli.html">Command line</a></li><li><a href="building.html">Building programs</a></li><li><a href="editors.html">Editors</a></li><li><a href="ai.html">Jabr with AI agents</a></li></ul><h2>Reference</h2><ul><li><a href="stdlib.html">Standard library</a></li><li><a href="error-codes.html">Error codes</a></li><li><a href="syntax.html">Syntax summary</a></li><li><a href="examples.html" aria-current=page>Example programs</a></li><li><a href="performance.html">Performance</a></li><li><a href="limits.html">Limits</a></li></ul></nav>
+<main id="main"><h1>Example programs</h1><p class=lead>Complete programs to read, run and change. They're all in the repository's <a href="https://github.com/mortuzacreative/jabr/tree/main/examples">examples</a> folder.</p>
+<h2 id="bank-account"><a class="hash" href="#bank-account" aria-label="Link to this section">#</a>Bank account</h2>
+<p>Contracts and types with rules, on the smallest useful example.</p>
+<div class="ex"><pre><code class="jabr"><i class=com># Contracts (requires / ensures) and refinement types.</i>
+<i class=kw>type</i> <i class=typ>Pos</i> = <i class=typ>int</i> <i class=kw>where</i> it &gt; <i class=num>0</i>
+<i class=kw>type</i> <i class=typ>Account</i> = {owner: <i class=typ>str</i>, balance: <i class=typ>int</i>}
+
+<i class=kw>fn</i> deposit(acct: <i class=typ>Account</i>, amt: <i class=typ>Pos</i>) <i class=pun>-&gt;</i> <i class=typ>Account</i>
+  <i class=kw>ensures</i> result.balance == acct.balance + amt
+  = acct <i class=kw>with</i> balance: acct.balance + amt
+
+<i class=kw>fn</i> withdraw(acct: <i class=typ>Account</i>, amt: <i class=typ>Pos</i>) <i class=pun>-&gt;</i> <i class=typ>Account</i>
+  <i class=kw>requires</i> amt &lt;= acct.balance
+  <i class=kw>ensures</i> result.balance == acct.balance - amt
+  = acct <i class=kw>with</i> balance: acct.balance - amt
+
+<i class=kw>let</i> start = <i class=typ>Account</i>(<i class=str>"ada"</i>, <i class=num>100</i>)
+<i class=kw>let</i> after = start <i class=pun>|</i> deposit <i class=num>50</i> <i class=pun>|</i> withdraw <i class=num>30</i>
+print(<i class=str>"<i class=in>{after.owner}</i> has <i class=in>{after.balance}</i> (started with <i class=in>{start.balance}</i>)"</i>)
+
+<i class=com># Remove the # on one of these lines to see a contract error:</i>
+<i class=com># withdraw(after, 500)</i>
+<i class=com># deposit(after, -5)</i>
+
+<i class=kw>test</i> <i class=str>"withdraw lowers the balance"</i>
+  withdraw(<i class=typ>Account</i>(<i class=str>"x"</i>, <i class=num>10</i>), <i class=num>4</i>).balance == <i class=num>6</i>
+
+<i class=kw>test</i> <i class=str>"deposit then withdraw is a round trip"</i>
+  <i class=kw>let</i> a = <i class=typ>Account</i>(<i class=str>"x"</i>, <i class=num>10</i>)
+  (a <i class=pun>|</i> deposit <i class=num>7</i> <i class=pun>|</i> withdraw <i class=num>7</i>) == a</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>ada has 120 (started with 100)</pre></div></div>
+<p>Its contracts can be proven, and it has tests:</p>
+<div class="ex"><pre><code class="jabr"><i class=com># Contracts (requires / ensures) and refinement types.</i>
+<i class=kw>type</i> <i class=typ>Pos</i> = <i class=typ>int</i> <i class=kw>where</i> it &gt; <i class=num>0</i>
+<i class=kw>type</i> <i class=typ>Account</i> = {owner: <i class=typ>str</i>, balance: <i class=typ>int</i>}
+
+<i class=kw>fn</i> deposit(acct: <i class=typ>Account</i>, amt: <i class=typ>Pos</i>) <i class=pun>-&gt;</i> <i class=typ>Account</i>
+  <i class=kw>ensures</i> result.balance == acct.balance + amt
+  = acct <i class=kw>with</i> balance: acct.balance + amt
+
+<i class=kw>fn</i> withdraw(acct: <i class=typ>Account</i>, amt: <i class=typ>Pos</i>) <i class=pun>-&gt;</i> <i class=typ>Account</i>
+  <i class=kw>requires</i> amt &lt;= acct.balance
+  <i class=kw>ensures</i> result.balance == acct.balance - amt
+  = acct <i class=kw>with</i> balance: acct.balance - amt
+
+<i class=kw>let</i> start = <i class=typ>Account</i>(<i class=str>"ada"</i>, <i class=num>100</i>)
+<i class=kw>let</i> after = start <i class=pun>|</i> deposit <i class=num>50</i> <i class=pun>|</i> withdraw <i class=num>30</i>
+print(<i class=str>"<i class=in>{after.owner}</i> has <i class=in>{after.balance}</i> (started with <i class=in>{start.balance}</i>)"</i>)
+
+<i class=com># Remove the # on one of these lines to see a contract error:</i>
+<i class=com># withdraw(after, 500)</i>
+<i class=com># deposit(after, -5)</i>
+
+<i class=kw>test</i> <i class=str>"withdraw lowers the balance"</i>
+  withdraw(<i class=typ>Account</i>(<i class=str>"x"</i>, <i class=num>10</i>), <i class=num>4</i>).balance == <i class=num>6</i>
+
+<i class=kw>test</i> <i class=str>"deposit then withdraw is a round trip"</i>
+  <i class=kw>let</i> a = <i class=typ>Account</i>(<i class=str>"x"</i>, <i class=num>10</i>)
+  (a <i class=pun>|</i> deposit <i class=num>7</i> <i class=pun>|</i> withdraw <i class=num>7</i>) == a</code></pre><div class="acts"><button type="button" class="copy">Copy</button></div><div class="res"><b>jabr prove</b><pre>PROVEN   main.jabr:6  fn deposit: ensures result.balance == acct.balance + amt
+PROVEN   main.jabr:11  fn withdraw: ensures result.balance == acct.balance - amt
+PROVEN   main.jabr:15  argument 'amt' of deposit: Pos needs it &gt; 0
+PROVEN   main.jabr:15  argument 'amt' of withdraw: Pos needs it &gt; 0
+PROVEN   main.jabr:15  call to withdraw: requires amt &lt;= acct.balance
+PROVEN   main.jabr:23  argument 'amt' of withdraw: Pos needs it &gt; 0
+PROVEN   main.jabr:23  call to withdraw: requires amt &lt;= acct.balance
+PROVEN   main.jabr:27  argument 'amt' of deposit: Pos needs it &gt; 0
+PROVEN   main.jabr:27  argument 'amt' of withdraw: Pos needs it &gt; 0
+PROVEN   main.jabr:27  call to withdraw: requires amt &lt;= acct.balance
+
+10 proven, 0 failing, 0 left to runtime checks</pre></div></div>
+<h2 id="unpaid-orders"><a class="hash" href="#unpaid-orders" aria-label="Link to this section">#</a>Unpaid orders</h2>
+<p>Records inside records, and a pipeline that filters, computes and sorts.</p>
+<div class="ex"><pre><code class="jabr"><i class=com># The full example from SPEC.md section 17 (without the network call).</i>
+<i class=kw>type</i> <i class=typ>Pos</i> = <i class=typ>int</i> <i class=kw>where</i> it &gt; <i class=num>0</i>
+<i class=kw>type</i> <i class=typ>Price</i> = <i class=typ>float</i> <i class=kw>where</i> it &gt;= <i class=num>0.0</i>
+<i class=kw>type</i> <i class=typ>Item</i> = {name: <i class=typ>str</i>, price: <i class=typ>Price</i>, qty: <i class=typ>Pos</i>}
+<i class=kw>type</i> <i class=typ>Order</i> = {id: <i class=typ>int</i>, items: [<i class=typ>Item</i>], paid: <i class=typ>bool</i>}
+
+<i class=kw>fn</i> total(o: <i class=typ>Order</i>) <i class=pun>-&gt;</i> <i class=typ>float</i>
+  <i class=kw>ensures</i> result &gt;= <i class=num>0.0</i>
+  = o.items <i class=pun>|</i> map (i <i class=pun>-&gt;</i> i.price * i.qty) <i class=pun>|</i> sum
+
+<i class=kw>fn</i> unpaid_totals(orders: [<i class=typ>Order</i>]) <i class=pun>-&gt;</i> [(<i class=typ>int</i>, <i class=typ>float</i>)] =
+  orders <i class=pun>|</i> <i class=kw>where</i> <i class=kw>not</i> .paid <i class=pun>|</i> map (o <i class=pun>-&gt;</i> (o.id, total(o))) <i class=pun>|</i> sort_by .<i class=num>1</i>
+
+<i class=kw>let</i> orders = [
+  <i class=typ>Order</i>(<i class=num>1</i>, [<i class=typ>Item</i>(<i class=str>"pen"</i>, <i class=num>2.0</i>, <i class=num>3</i>), <i class=typ>Item</i>(<i class=str>"pad"</i>, <i class=num>5.0</i>, <i class=num>1</i>)], <i class=lit>false</i>),
+  <i class=typ>Order</i>(<i class=num>2</i>, [<i class=typ>Item</i>(<i class=str>"ink"</i>, <i class=num>9.5</i>, <i class=num>2</i>)], <i class=lit>true</i>),
+  <i class=typ>Order</i>(<i class=num>3</i>, [<i class=typ>Item</i>(<i class=str>"cap"</i>, <i class=num>1.25</i>, <i class=num>4</i>)], <i class=lit>false</i>),
+]
+
+<i class=kw>for</i> (id, amount) <i class=kw>in</i> unpaid_totals(orders)
+  print(<i class=str>"order <i class=in>{id}</i>: <i class=in>{amount}</i>"</i>)
+
+<i class=kw>test</i> <i class=str>"total sums items"</i>
+  <i class=kw>let</i> o = <i class=typ>Order</i>(<i class=num>1</i>, [<i class=typ>Item</i>(<i class=str>"pen"</i>, <i class=num>2.0</i>, <i class=num>3</i>), <i class=typ>Item</i>(<i class=str>"pad"</i>, <i class=num>5.0</i>, <i class=num>1</i>)], <i class=lit>false</i>)
+  total(o) == <i class=num>11.0</i>
+
+<i class=kw>test</i> <i class=str>"unpaid orders, cheapest first"</i>
+  unpaid_totals(orders) == [(<i class=num>3</i>, <i class=num>5.0</i>), (<i class=num>1</i>, <i class=num>11.0</i>)]</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>order 3: 5.0
+order 1: 11.0</pre></div></div>
+<h2 id="reading-settings"><a class="hash" href="#reading-settings" aria-label="Link to this section">#</a>Reading settings</h2>
+<p>Errors as values: three ways an input can go wrong, all handled.</p>
+<div class="ex"><pre><code class="jabr"><i class=com># Errors are values: a fn returning `T ! E` gives Ok(value) or Err(error).</i>
+<i class=kw>type</i> <i class=typ>ConfigErr</i> = <i class=typ>Missing</i>(key: <i class=typ>str</i>) <i class=pun>|</i> <i class=typ>Bad</i>(key: <i class=typ>str</i>, value: <i class=typ>str</i>)
+
+<i class=kw>fn</i> parse_port(text: <i class=typ>str</i>) <i class=pun>-&gt;</i> <i class=typ>int</i> ! <i class=typ>ConfigErr</i> =
+  <i class=kw>if</i> text == <i class=str>""</i> <i class=kw>then</i> <i class=typ>Missing</i>(<i class=str>"port"</i>)
+  <i class=kw>else</i> <i class=kw>if</i> text.chars <i class=pun>|</i> all (c <i class=pun>-&gt;</i> <i class=str>"0123456789"</i>.contains(c)) <i class=kw>then</i> int(text)
+  <i class=kw>else</i> <i class=typ>Bad</i>(<i class=str>"port"</i>, text)
+
+<i class=kw>fn</i> double_port(text: <i class=typ>str</i>) <i class=pun>-&gt;</i> <i class=typ>int</i> ! <i class=typ>ConfigErr</i> =
+  parse_port(text)? * <i class=num>2</i>
+
+<i class=kw>fn</i> describe(text: <i class=typ>str</i>) <i class=pun>-&gt;</i> <i class=typ>str</i> =
+  <i class=kw>match</i> parse_port(text)
+    <i class=typ>Ok</i>(p) <i class=pun>-&gt;</i> <i class=str>"port <i class=in>{p}</i>"</i>
+    <i class=typ>Err</i>(<i class=typ>Missing</i>(k)) <i class=pun>-&gt;</i> <i class=str>"missing <i class=in>{k}</i>"</i>
+    <i class=typ>Err</i>(<i class=typ>Bad</i>(k, v)) <i class=pun>-&gt;</i> <i class=str>"bad <i class=in>{k}</i>: <i class=in>{v}</i>"</i>
+
+<i class=kw>fn</i> load(path: <i class=typ>str</i>) <i class=pun>-&gt;</i> <i class=typ>str</i> ! <i class=typ>IoErr</i> <i class=kw>uses</i> fs =
+  read_file(path)?
+
+<i class=kw>for</i> t <i class=kw>in</i> [<i class=str>"8080"</i>, <i class=str>""</i>, <i class=str>"80x"</i>]
+  print(describe(t))
+
+print(double_port(<i class=str>"21"</i>))
+print(double_port(<i class=str>"abc"</i>))
+print(unwrap_or(double_port(<i class=str>"abc"</i>), <i class=num>0</i>))
+
+<i class=kw>match</i> load(<i class=str>"no_such_file.txt"</i>)
+  <i class=typ>Ok</i>(text) <i class=pun>-&gt;</i> print(text)
+  <i class=typ>Err</i>(e) <i class=pun>-&gt;</i> print(<i class=str>"could not read: <i class=in>{e}</i>"</i>)
+
+<i class=kw>test</i> <i class=str>"good port"</i>
+  parse_port(<i class=str>"80"</i>) == <i class=typ>Ok</i>(<i class=num>80</i>)
+
+<i class=kw>test</i> <i class=str>"? passes the error up"</i>
+  double_port(<i class=str>""</i>) == <i class=typ>Err</i>(<i class=typ>Missing</i>(<i class=str>"port"</i>))</code></pre><div class="acts"><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>port 8080
+missing port
+bad port: 80x
+Ok(42)
+Err(Bad(key: "port", value: "abc"))
+0
+could not read: NotFound(path: "no_such_file.txt")</pre></div></div>
+<h2 id="to-do-list"><a class="hash" href="#to-do-list" aria-label="Link to this section">#</a>To-do list</h2>
+<p>A command-line tool that keeps its list in a JSON file. It reads its arguments with list patterns, and only the functions that touch the file say <code>uses fs</code>.</p>
+<div class="ex"><pre><code class="jabr"><i class=com># A small to-do list kept in a JSON file: a real program using args, files and JSON.</i>
+<i class=com>#   jabr run examples/todo.jabr add "buy milk"</i>
+<i class=com>#   jabr run examples/todo.jabr list</i>
+<i class=com>#   jabr run examples/todo.jabr done 1</i>
+<i class=com>#   jabr run examples/todo.jabr clear</i>
+<i class=kw>type</i> <i class=typ>Task</i> = {id: <i class=typ>int</i>, text: <i class=typ>str</i>, done: <i class=typ>bool</i>}
+
+<i class=kw>fn</i> path() <i class=pun>-&gt;</i> <i class=typ>str</i> <i class=kw>uses</i> io = unwrap_or(env(<i class=str>"TODO_FILE"</i>), <i class=str>"todo.json"</i>)
+
+<i class=kw>fn</i> to_json_task(t: <i class=typ>Task</i>) <i class=pun>-&gt;</i> <i class=typ>Json</i> =
+  <i class=typ>JObj</i>({<i class=str>"id"</i>: <i class=typ>JNum</i>(float(t.id)), <i class=str>"text"</i>: <i class=typ>JStr</i>(t.text), <i class=str>"done"</i>: <i class=typ>JBool</i>(t.done)})
+
+<i class=kw>fn</i> from_json_task(j: <i class=typ>Json</i>) <i class=pun>-&gt;</i> <i class=typ>Task</i>? =
+  <i class=kw>match</i> (json_get(j, <i class=str>"id"</i>), json_get(j, <i class=str>"text"</i>), json_get(j, <i class=str>"done"</i>))
+    (<i class=typ>JNum</i>(id), <i class=typ>JStr</i>(text), <i class=typ>JBool</i>(done)) <i class=pun>-&gt;</i> <i class=typ>Task</i>(int(id), text, done)
+    _ <i class=pun>-&gt;</i> <i class=lit>none</i>
+
+<i class=kw>fn</i> load(file: <i class=typ>str</i>) <i class=pun>-&gt;</i> [<i class=typ>Task</i>] <i class=kw>uses</i> fs =
+  <i class=kw>match</i> read_file(file)
+    <i class=typ>Err</i>(_) <i class=pun>-&gt;</i> []
+    <i class=typ>Ok</i>(text) <i class=pun>-&gt;</i> <i class=kw>match</i> parse_json(text)
+      <i class=typ>Ok</i>(<i class=typ>JList</i>(items)) <i class=pun>-&gt;</i> items <i class=pun>|</i> map from_json_task <i class=pun>|</i> somes
+      _ <i class=pun>-&gt;</i> []
+
+<i class=kw>fn</i> save(file: <i class=typ>str</i>, tasks: [<i class=typ>Task</i>]) <i class=pun>-&gt;</i> <i class=lit>none</i> ! <i class=typ>IoErr</i> <i class=kw>uses</i> fs =
+  write_file(file, to_json(<i class=typ>JList</i>(tasks <i class=pun>|</i> map to_json_task)))
+
+<i class=kw>fn</i> show(t: <i class=typ>Task</i>) <i class=pun>-&gt;</i> <i class=typ>str</i>
+  <i class=kw>let</i> mark = <i class=kw>if</i> t.done <i class=kw>then</i> <i class=str>"x"</i> <i class=kw>else</i> <i class=str>" "</i>
+  <i class=str>"[<i class=in>{mark}</i>] <i class=in>{t.id}</i>. <i class=in>{t.text}</i>"</i>
+
+<i class=kw>fn</i> next_id(tasks: [<i class=typ>Task</i>]) <i class=pun>-&gt;</i> <i class=typ>int</i> =
+  <i class=kw>if</i> tasks.is_empty <i class=kw>then</i> <i class=num>1</i> <i class=kw>else</i> (tasks <i class=pun>|</i> map .id <i class=pun>|</i> max) + <i class=num>1</i>
+
+<i class=kw>fn</i> finish(tasks: [<i class=typ>Task</i>], id: <i class=typ>int</i>) <i class=pun>-&gt;</i> [<i class=typ>Task</i>] =
+  tasks <i class=pun>|</i> map (t <i class=pun>-&gt;</i> <i class=kw>if</i> t.id == id <i class=kw>then</i> t <i class=kw>with</i> done: <i class=lit>true</i> <i class=kw>else</i> t)
+
+<i class=kw>fn</i> add(tasks: [<i class=typ>Task</i>], text: <i class=typ>str</i>, file: <i class=typ>str</i>) <i class=pun>-&gt;</i> <i class=typ>str</i> ! <i class=typ>IoErr</i> <i class=kw>uses</i> fs
+  <i class=kw>let</i> t = <i class=typ>Task</i>(next_id(tasks), text, <i class=lit>false</i>)
+  save(file, tasks + [t])?
+  <i class=str>"added <i class=in>{show(t)}</i>"</i>
+
+<i class=kw>fn</i> done(tasks: [<i class=typ>Task</i>], n: <i class=typ>str</i>, file: <i class=typ>str</i>) <i class=pun>-&gt;</i> <i class=typ>str</i> ! <i class=typ>IoErr</i> <i class=kw>uses</i> fs
+  <i class=kw>if</i> <i class=kw>not</i> is_digits(n) <i class=kw>or</i> <i class=kw>not</i> (tasks <i class=pun>|</i> <i class=typ>any</i> (t <i class=pun>-&gt;</i> t.id == int(n)))
+    <i class=kw>return</i> <i class=str>"no task <i class=in>{n}</i>"</i>
+  save(file, finish(tasks, int(n)))?
+  <i class=str>"done <i class=in>{n}</i>"</i>
+
+<i class=kw>fn</i> clear(tasks: [<i class=typ>Task</i>], file: <i class=typ>str</i>) <i class=pun>-&gt;</i> <i class=typ>str</i> ! <i class=typ>IoErr</i> <i class=kw>uses</i> fs
+  save(file, tasks <i class=pun>|</i> <i class=kw>where</i> (t <i class=pun>-&gt;</i> <i class=kw>not</i> t.done))?
+  <i class=str>"cleared <i class=in>{tasks | count .done}</i> done task(s)"</i>
+
+<i class=kw>fn</i> list(tasks: [<i class=typ>Task</i>]) <i class=pun>-&gt;</i> <i class=typ>str</i> =
+  <i class=kw>if</i> tasks.is_empty <i class=kw>then</i> <i class=str>"nothing to do"</i> <i class=kw>else</i> tasks <i class=pun>|</i> map show <i class=pun>|</i> join(<i class=str>"\n"</i>)
+
+<i class=kw>fn</i> run(cmd: [<i class=typ>str</i>], file: <i class=typ>str</i>) <i class=pun>-&gt;</i> <i class=typ>str</i> ! <i class=typ>IoErr</i> <i class=kw>uses</i> fs
+  <i class=kw>let</i> tasks = load(file)
+  <i class=kw>match</i> cmd
+    [<i class=str>"add"</i>, ..words] <i class=kw>if</i> len(words) &gt; <i class=num>0</i> <i class=pun>-&gt;</i> add(tasks, words <i class=pun>|</i> join(<i class=str>" "</i>), file)
+    [<i class=str>"add"</i>] <i class=pun>-&gt;</i> <i class=typ>Ok</i>(<i class=str>"add what?"</i>)
+    [<i class=str>"done"</i>, n] <i class=pun>-&gt;</i> done(tasks, n, file)
+    [<i class=str>"list"</i>] <i class=pun>-&gt;</i> <i class=typ>Ok</i>(list(tasks))
+    [<i class=str>"clear"</i>] <i class=pun>-&gt;</i> clear(tasks, file)
+    _ <i class=pun>-&gt;</i> <i class=typ>Ok</i>(<i class=str>"usage: todo add TEXT | done ID | list | clear"</i>)
+
+<i class=kw>fn</i> main() <i class=pun>-&gt;</i> <i class=lit>none</i> <i class=kw>uses</i> fs, io
+  <i class=kw>match</i> run(args(), path())
+    <i class=typ>Ok</i>(text) <i class=pun>-&gt;</i> print(text)
+    <i class=typ>Err</i>(e) <i class=pun>-&gt;</i> print(<i class=str>"can't save the list: <i class=in>{e}</i>"</i>)</code></pre><div class="acts"><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>usage: todo add TEXT | done ID | list | clear</pre></div></div>
+<p>Try it:</p>
+<div class="ex cmd"><pre><code>jabr run examples/todo.jabr add "buy milk"</code></pre></div>
+<div class="ex cmd"><pre><code>jabr run examples/todo.jabr list</code></pre></div>
+<h2 id="log-summary"><a class="hash" href="#log-summary" aria-label="Link to this section">#</a>Log summary</h2>
+<p>Reads a log file, skips lines it doesn't understand, and counts what's left by level, component and message.</p>
+<div class="ex"><pre><code class="jabr"><i class=com># Summarize a log file: counts by level and component, and the most common errors.</i>
+<i class=com>#   jabr run examples/logstat.jabr                    (reads examples/app.log)</i>
+<i class=com>#   jabr run examples/logstat.jabr -- examples/app.log --json   (the summary as JSON; after</i>
+<i class=com>#                                                                `--`, --json goes to the program)</i>
+<i class=kw>type</i> <i class=typ>Level</i> = <i class=typ>Info</i> <i class=pun>|</i> <i class=typ>Warn</i> <i class=pun>|</i> <i class=typ>Error</i>
+<i class=kw>type</i> <i class=typ>Entry</i> = {time: <i class=typ>str</i>, level: <i class=typ>Level</i>, part: <i class=typ>str</i>, text: <i class=typ>str</i>}
+
+<i class=kw>fn</i> level_of(word: <i class=typ>str</i>) <i class=pun>-&gt;</i> <i class=typ>Level</i>? =
+  <i class=kw>match</i> word
+    <i class=str>"INFO"</i> <i class=pun>-&gt;</i> <i class=typ>Info</i>
+    <i class=str>"WARN"</i> <i class=pun>-&gt;</i> <i class=typ>Warn</i>
+    <i class=str>"ERROR"</i> <i class=pun>-&gt;</i> <i class=typ>Error</i>
+    _ <i class=pun>-&gt;</i> <i class=lit>none</i>
+
+<i class=kw>fn</i> parse(line: <i class=typ>str</i>) <i class=pun>-&gt;</i> <i class=typ>Entry</i>? =
+  <i class=kw>match</i> line.split
+    [date, clock, word, part, ..words] <i class=kw>if</i> part.ends_with(<i class=str>":"</i>) <i class=pun>-&gt;</i>
+      <i class=kw>match</i> level_of(word)
+        <i class=lit>none</i> <i class=pun>-&gt;</i> <i class=lit>none</i>
+        level <i class=pun>-&gt;</i> <i class=typ>Entry</i>(<i class=str>"<i class=in>{date}</i> <i class=in>{clock}</i>"</i>, level, part.replace(<i class=str>":"</i>, <i class=str>""</i>), words <i class=pun>|</i> join(<i class=str>" "</i>))
+    _ <i class=pun>-&gt;</i> <i class=lit>none</i>
+
+<i class=kw>fn</i> level_name(l: <i class=typ>Level</i>) <i class=pun>-&gt;</i> <i class=typ>str</i> =
+  <i class=kw>match</i> l
+    <i class=typ>Info</i> <i class=pun>-&gt;</i> <i class=str>"info"</i>
+    <i class=typ>Warn</i> <i class=pun>-&gt;</i> <i class=str>"warn"</i>
+    <i class=typ>Error</i> <i class=pun>-&gt;</i> <i class=str>"error"</i>
+
+<i class=kw>fn</i> top(counts: {<i class=typ>str</i>: <i class=typ>int</i>}, n: <i class=typ>int</i>) <i class=pun>-&gt;</i> [(<i class=typ>str</i>, <i class=typ>int</i>)] =
+  items(counts) <i class=pun>|</i> sort_desc_by (kv <i class=pun>-&gt;</i> kv.<i class=num>1</i>) <i class=pun>|</i> take n
+
+<i class=kw>fn</i> report(entries: [<i class=typ>Entry</i>], skipped: <i class=typ>int</i>) <i class=pun>-&gt;</i> <i class=typ>str</i>
+  <i class=kw>let</i> levels = entries <i class=pun>|</i> map (e <i class=pun>-&gt;</i> level_name(e.level)) <i class=pun>|</i> count_by
+  <i class=kw>let</i> parts = entries <i class=pun>|</i> map .part <i class=pun>|</i> count_by
+  <i class=kw>let</i> errors = entries <i class=pun>|</i> <i class=kw>where</i> (e <i class=pun>-&gt;</i> e.level == <i class=typ>Error</i>) <i class=pun>|</i> map .text <i class=pun>|</i> count_by
+  <i class=kw>let</i> lines = [
+    <i class=str>"<i class=in>{len(entries)}</i> entries (<i class=in>{skipped}</i> lines skipped), from <i class=in>{entries[0].time}</i> to <i class=in>{entries[len(entries) - 1].time}</i>"</i>,
+    <i class=str>"by level: "</i> + (items(levels) <i class=pun>|</i> map (kv <i class=pun>-&gt;</i> <i class=str>"<i class=in>{kv.0}</i> <i class=in>{kv.1}</i>"</i>) <i class=pun>|</i> join(<i class=str>", "</i>)),
+    <i class=str>"by part:  "</i> + (top(parts, <i class=num>3</i>) <i class=pun>|</i> map (kv <i class=pun>-&gt;</i> <i class=str>"<i class=in>{kv.0}</i> <i class=in>{kv.1}</i>"</i>) <i class=pun>|</i> join(<i class=str>", "</i>)),
+    <i class=str>"top errors:"</i>,
+  ]
+  lines + (top(errors, <i class=num>3</i>) <i class=pun>|</i> map (kv <i class=pun>-&gt;</i> <i class=str>"  <i class=in>{kv.1}</i> x <i class=in>{kv.0}</i>"</i>)) <i class=pun>|</i> join(<i class=str>"\n"</i>)
+
+<i class=kw>fn</i> as_json(entries: [<i class=typ>Entry</i>], skipped: <i class=typ>int</i>) <i class=pun>-&gt;</i> <i class=typ>str</i>
+  <i class=kw>let</i> counts: {<i class=typ>str</i>: <i class=typ>int</i>} <i class=pun>-&gt;</i> <i class=typ>Json</i> = m <i class=pun>-&gt;</i> <i class=typ>JObj</i>(items(m) <i class=pun>|</i> map (kv <i class=pun>-&gt;</i> (kv.<i class=num>0</i>, <i class=typ>JNum</i>(float(kv.<i class=num>1</i>)))) <i class=pun>|</i> to_map)
+  <i class=kw>let</i> levels = entries <i class=pun>|</i> map (e <i class=pun>-&gt;</i> level_name(e.level)) <i class=pun>|</i> count_by
+  to_json(<i class=typ>JObj</i>({<i class=str>"entries"</i>: <i class=typ>JNum</i>(float(len(entries))), <i class=str>"skipped"</i>: <i class=typ>JNum</i>(float(skipped)), <i class=str>"levels"</i>: counts(levels)}))
+
+<i class=kw>fn</i> main() <i class=pun>-&gt;</i> <i class=lit>none</i> <i class=kw>uses</i> fs, io
+  <i class=kw>let</i> (path, json) = <i class=kw>match</i> args()
+    [] <i class=pun>-&gt;</i> (<i class=str>"examples/app.log"</i>, <i class=lit>false</i>)
+    [p] <i class=pun>-&gt;</i> (p, <i class=lit>false</i>)
+    [p, <i class=str>"--json"</i>] <i class=pun>-&gt;</i> (p, <i class=lit>true</i>)
+    _ <i class=pun>-&gt;</i> (<i class=str>""</i>, <i class=lit>false</i>)
+  <i class=kw>match</i> read_file(path)
+    <i class=typ>Err</i>(e) <i class=pun>-&gt;</i> print(<i class=str>"can't read <i class=in>{path}</i>: <i class=in>{e}</i>"</i>)
+    <i class=typ>Ok</i>(text) <i class=pun>-&gt;</i>
+      <i class=kw>let</i> entries = text.lines <i class=pun>|</i> map parse <i class=pun>|</i> somes
+      <i class=kw>let</i> skipped = len(text.lines) - len(entries)
+      <i class=kw>if</i> entries.is_empty
+        print(<i class=str>"no log entries in <i class=in>{path}</i>"</i>)
+      <i class=kw>else</i> <i class=kw>if</i> json
+        print(as_json(entries, skipped))
+      <i class=kw>else</i>
+        print(report(entries, skipped))</code></pre><div class="acts"><button type="button" class="copy">Copy</button></div></div>
+<div class="move"><a class="prev" href="syntax.html"><span>Previous</span>Syntax summary</a><a class="next" href="performance.html"><span>Next</span>Performance</a></div><p class="edit"><a href="https://github.com/mortuzacreative/jabr/blob/main/website/pages/examples.md">Suggest a change to this page</a></p></main>
+<aside class="toc" aria-label="On this page"><h2>On this page</h2><ul><li class="l2"><a href="#bank-account">Bank account</a></li><li class="l2"><a href="#unpaid-orders">Unpaid orders</a></li><li class="l2"><a href="#reading-settings">Reading settings</a></li><li class="l2"><a href="#to-do-list">To-do list</a></li><li class="l2"><a href="#log-summary">Log summary</a></li></ul></aside>
+</div>
+<script src="site.js"></script>
+</body>
+</html>

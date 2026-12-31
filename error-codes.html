@@ -1,0 +1,354 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Error codes - Jabr</title>
+<meta name="description" content="What each error means, how to fix it, and a small program that causes it.">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;600;800&amp;family=JetBrains+Mono:wght@400;600&amp;display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="doc">
+<a class="skip" href="#main">Skip to the text</a>
+<header class="bar">
+<button id="menu" type="button" aria-expanded="false" aria-controls="nav">Menu</button>
+<a class="brand" href="index.html">Jabr</a>
+<div class="find"><input id="q" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off"><div id="hits" hidden></div></div>
+<a class="top" href="playground/index.html">Playground</a><a class="top" href="https://github.com/mortuzacreative/jabr">GitHub</a>
+</header>
+<div class="cols">
+<nav id="nav" aria-label="Pages"><h2>Start here</h2><ul><li><a href="index.html">Overview</a></li><li><a href="install.html">Install Jabr</a></li><li><a href="tour.html">A tour of Jabr</a></li></ul><h2>The language</h2><ul><li><a href="values.html">Values and variables</a></li><li><a href="functions.html">Functions</a></li><li><a href="types.html">Types</a></li><li><a href="collections.html">Lists, maps and tuples</a></li><li><a href="pipelines.html">Pipelines</a></li><li><a href="control-flow.html">Conditions and loops</a></li><li><a href="matching.html">Pattern matching</a></li><li><a href="errors.html">Missing values and errors</a></li></ul><h2>Safe by design</h2><ul><li><a href="effects.html">Effects</a></li><li><a href="contracts.html">Contracts</a></li><li><a href="testing.html">Testing</a></li></ul><h2>Projects and tools</h2><ul><li><a href="modules.html">Modules</a></li><li><a href="packages.html">Packages</a></li><li><a href="cli.html">Command line</a></li><li><a href="building.html">Building programs</a></li><li><a href="editors.html">Editors</a></li><li><a href="ai.html">Jabr with AI agents</a></li></ul><h2>Reference</h2><ul><li><a href="stdlib.html">Standard library</a></li><li><a href="error-codes.html" aria-current=page>Error codes</a></li><li><a href="syntax.html">Syntax summary</a></li><li><a href="examples.html">Example programs</a></li><li><a href="performance.html">Performance</a></li><li><a href="limits.html">Limits</a></li></ul></nav>
+<main id="main"><h1>Error codes</h1><p class=lead>What each error means, how to fix it, and a small program that causes it.</p>
+<p>An error shows its place, its code, and often a fix:</p>
+<div class="ex"><pre><code>app.jabr:4:9: error[E0602]: User has no field or function 'emial'
+  4 | print(u.emial)
+    |         ^
+  fix: did you mean 'email'?</code></pre></div>
+<p>The first two digits after the E give the kind. Search for a code with the box at the top of the page. The codes don't change between versions.</p>
+<h2 id="reading-the-file-e01-e02"><a class="hash" href="#reading-the-file-e01-e02" aria-label="Link to this section">#</a>Reading the file (E01, E02)</h2>
+<h3 id="e0102-tab-used-for-indentation"><a class="hash" href="#e0102-tab-used-for-indentation" aria-label="Link to this section">#</a>E0102: Tab used for indentation</h3>
+<p>Blocks are indented with spaces, two for each level. Set your editor to insert spaces.</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>if</i> <i class=lit>true</i>
+	print(<i class=str>"hi"</i>)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res bad"><b>Error</b><pre>main.jabr:2:1: error[E0102]: tabs are not allowed for indentation; use 2 spaces
+  2 | 	print("hi")
+    | ^</pre></div></div>
+<h3 id="e0103-first-line-is-indented"><a class="hash" href="#e0103-first-line-is-indented" aria-label="Link to this section">#</a>E0103: First line is indented</h3>
+<p>The first line of a file can't be indented.</p>
+<div class="ex"><pre><code class="jabr">  print(<i class=str>"hi"</i>)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res bad"><b>Error</b><pre>main.jabr:1:3: error[E0103]: unexpected indentation at the start of the file
+  1 |   print("hi")
+    |   ^</pre></div></div>
+<h3 id="e0104-indentation-doesn-t-match"><a class="hash" href="#e0104-indentation-doesn-t-match" aria-label="Link to this section">#</a>E0104: Indentation doesn't match</h3>
+<p>A line goes back to a level that no block above it has. Line it up with the block it belongs to.</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>if</i> <i class=lit>true</i>
+    print(<i class=str>"a"</i>)
+  print(<i class=str>"b"</i>)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res bad"><b>Error</b><pre>main.jabr:3:3: error[E0104]: this line's indentation doesn't match any outer block
+  3 |   print("b")
+    |   ^</pre></div></div>
+<h3 id="e0105-bracket-without-its-partner"><a class="hash" href="#e0105-bracket-without-its-partner" aria-label="Link to this section">#</a>E0105: Bracket without its partner</h3>
+<p>A <code>(</code>, <code>[</code> or <code>{</code> is never closed, or a closing one has no opening.</p>
+<div class="ex"><pre><code class="jabr">print([<i class=num>1</i>, <i class=num>2</i>)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res bad"><b>Error</b><pre>main.jabr:2:1: error[E0105]: a bracket was opened but never closed
+  2 | 
+    | ^</pre></div></div>
+<h3 id="e0106-unexpected-character"><a class="hash" href="#e0106-unexpected-character" aria-label="Link to this section">#</a>E0106: Unexpected character</h3>
+<p>The character isn't used in Jabr. Coming from another language, write <code>and</code>, <code>or</code> and <code>not</code> for <code>&amp;&amp;</code>, <code>||</code> and <code>!</code>.</p>
+<div class="ex"><pre><code class="jabr">print(<i class=lit>true</i> &amp;&amp; <i class=lit>false</i>)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res bad"><b>Error</b><pre>main.jabr:1:12: error[E0106]: unexpected '&amp;': Jabr writes `and` instead of `&amp;&amp;`
+  1 | print(true &amp;&amp; false)
+    |            ^</pre></div></div>
+<h3 id="e0107-string-without-an-end"><a class="hash" href="#e0107-string-without-an-end" aria-label="Link to this section">#</a>E0107: String without an end</h3>
+<p>The closing quote is missing. For text over several lines, use <code>"""</code>.</p>
+<div class="ex"><pre><code class="jabr">print("hello)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res bad"><b>Error</b><pre>main.jabr:1:7: error[E0107]: unterminated string (use """ for multi-line strings)
+  1 | print("hello)
+    |       ^</pre></div></div>
+<h3 id="e0108-unknown-escape"><a class="hash" href="#e0108-unknown-escape" aria-label="Link to this section">#</a>E0108: Unknown escape</h3>
+<p>After <code>\</code> in a string, only <code>n</code>, <code>t</code>, <code>r</code>, <code>0</code>, <code>"</code>, <code>\</code>, <code>{</code> and <code>}</code> have a meaning. For a plain backslash, write <code>\\</code>, or use a raw string: <code>r"C:\data"</code>.</p>
+<div class="ex"><pre><code class="jabr">print(<i class=str>"C:\data"</i>)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res bad"><b>Error</b><pre>main.jabr:1:10: error[E0108]: unknown escape '\d'
+  1 | print("C:\data")
+    |          ^</pre></div></div>
+<h3 id="e0109-bad-in-a-string"><a class="hash" href="#e0109-bad-in-a-string" aria-label="Link to this section">#</a>E0109: Bad {...} in a string</h3>
+<p>A <code>{</code> in a string starts an expression, so it needs one, and a <code>}</code>. For a plain brace, write <code>\{</code>.</p>
+<div class="ex"><pre><code class="jabr">print(<i class=str>"set: <i class=in>{}</i>"</i>)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res bad"><b>Error</b><pre>main.jabr:1:14: error[E0109]: empty {} in string; write \{ for a literal brace
+  1 | print("set: {}")
+    |              ^</pre></div></div>
+<h3 id="e0110-bad-number"><a class="hash" href="#e0110-bad-number" aria-label="Link to this section">#</a>E0110: Bad number</h3>
+<p>The number isn't written in a way Jabr knows.</p>
+<div class="ex"><pre><code class="jabr">print(0xZZ)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res bad"><b>Error</b><pre>main.jabr:1:7: error[E0110]: invalid hex number
+  1 | print(0xZZ)
+    |       ^</pre></div></div>
+<h3 id="e0201-syntax-error"><a class="hash" href="#e0201-syntax-error" aria-label="Link to this section">#</a>E0201: Syntax error</h3>
+<p>The parser expected something else here. The message says what. Common causes are a missing <code>=</code>, a missing bracket, or a word that's a keyword.</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>fn</i> double(x: <i class=typ>int</i>) = <i class=pun>-&gt;</i> x * <i class=num>2</i></code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res bad"><b>Error</b><pre>main.jabr:1:21: error[E0201]: expected an expression, found '-&gt;'
+  1 | fn double(x: int) = -&gt; x * 2
+    |                     ^</pre></div></div>
+<h2 id="contracts-e03"><a class="hash" href="#contracts-e03" aria-label="Link to this section">#</a>Contracts (E03)</h2>
+<h3 id="e0301-requires-failed"><a class="hash" href="#e0301-requires-failed" aria-label="Link to this section">#</a>E0301: requires failed</h3>
+<p>The function was called with arguments it doesn't accept. Fix the caller, or handle the case before calling. See <a href="contracts.html">Contracts</a>.</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>fn</i> half(n: <i class=typ>int</i>) <i class=pun>-&gt;</i> <i class=typ>int</i>
+  <i class=kw>requires</i> n % <i class=num>2</i> == <i class=num>0</i>
+  = div(n, <i class=num>2</i>)
+
+print(half(<i class=num>7</i>))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res bad"><b>Error</b><pre>main.jabr:5:11: error[E0301]: requires failed for fn half: n % 2 == 0
+  5 | print(half(7))
+    |           ^
+  values: n = 7
+  fix: the caller must pass values where `n % 2 == 0` is true
+  in fn half</pre></div></div>
+<h3 id="e0302-ensures-failed"><a class="hash" href="#e0302-ensures-failed" aria-label="Link to this section">#</a>E0302: ensures failed</h3>
+<p>The function gave a result that breaks its own promise. The function is at fault, not the caller.</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>fn</i> biggest(xs: [<i class=typ>int</i>]) <i class=pun>-&gt;</i> <i class=typ>int</i>
+  <i class=kw>ensures</i> xs <i class=pun>|</i> all (x <i class=pun>-&gt;</i> x &lt;= result)
+  = xs[<i class=num>0</i>]
+
+print(biggest([<i class=num>1</i>, <i class=num>5</i>, <i class=num>2</i>]))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res bad"><b>Error</b><pre>main.jabr:2:14: error[E0302]: ensures failed for fn biggest: xs | all (x -&gt; x &lt;= result)
+  2 |   ensures xs | all (x -&gt; x &lt;= result)
+    |              ^
+  values: xs = [1, 5, 2], result = 1
+  fix: fn biggest returned a value that breaks `xs | all (x -&gt; x &lt;= result)`; fix the body or the contract
+  in fn biggest</pre></div></div>
+<h3 id="e0303-value-breaks-its-type-s-rule"><a class="hash" href="#e0303-value-breaks-its-type-s-rule" aria-label="Link to this section">#</a>E0303: Value breaks its type's rule</h3>
+<p>The type has a <code>where</code> rule, and the value doesn't fit it. Check the value before giving it this type.</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>type</i> <i class=typ>Percent</i> = <i class=typ>int</i> <i class=kw>where</i> it &gt;= <i class=num>0</i> <i class=kw>and</i> it &lt;= <i class=num>100</i>
+
+<i class=kw>let</i> p: <i class=typ>Percent</i> = <i class=num>120</i></code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res bad"><b>Error</b><pre>main.jabr:3:1: error[E0303]: let p: 120 is not a valid Percent (needs `it &gt;= 0 and it &lt;= 100`)
+  3 | let p: Percent = 120
+    | ^
+  fix: Percent is defined as `int where it &gt;= 0 and it &lt;= 100`</pre></div></div>
+<h3 id="e0304-contract-isn-t-a-bool"><a class="hash" href="#e0304-contract-isn-t-a-bool" aria-label="Link to this section">#</a>E0304: Contract isn't a bool</h3>
+<p>A <code>requires</code>, <code>ensures</code> or <code>where</code> must be true or false.</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>fn</i> half(n: <i class=typ>int</i>) <i class=pun>-&gt;</i> <i class=typ>int</i>
+  <i class=kw>requires</i> n
+  = div(n, <i class=num>2</i>)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res bad"><b>Error</b><pre>main.jabr:2:12: error[E0304]: requires must be a bool, got int
+  2 |   requires n
+    |            ^</pre></div></div>
+<h2 id="types-e04"><a class="hash" href="#types-e04" aria-label="Link to this section">#</a>Types (E04)</h2>
+<h3 id="e0401-wrong-type"><a class="hash" href="#e0401-wrong-type" aria-label="Link to this section">#</a>E0401: Wrong type</h3>
+<p>A value has a different type than the place it's used in. The message gives both types. If the value may be <code>none</code>, see <a href="errors.html#values-that-may-be-missing">Missing values</a>.</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>fn</i> greet(name: <i class=typ>str</i>) <i class=pun>-&gt;</i> <i class=typ>str</i> = <i class=str>"hi <i class=in>{name}</i>"</i>
+
+print(greet(<i class=num>42</i>))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res bad"><b>Error</b><pre>main.jabr:3:13: error[E0401]: argument 'name' of greet: expected str, got int
+  3 | print(greet(42))
+    |             ^</pre></div></div>
+<h3 id="e0402-can-t-compare-these"><a class="hash" href="#e0402-can-t-compare-these" aria-label="Link to this section">#</a>E0402: Can't compare these</h3>
+<p>The two sides have different types, or a type that has no order. Convert one side first.</p>
+<div class="ex"><pre><code class="jabr">print(<i class=str>"10"</i> == <i class=num>10</i>)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res bad"><b>Error</b><pre>main.jabr:1:12: error[E0402]: can't compare str with int
+  1 | print("10" == 10)
+    |            ^
+  fix: convert one side first, e.g. str(x) or int(x)</pre></div></div>
+<h3 id="e0403-operator-doesn-t-fit"><a class="hash" href="#e0403-operator-doesn-t-fit" aria-label="Link to this section">#</a>E0403: Operator doesn't fit</h3>
+<p>The operator doesn't work on these types. To put a number in text, write <code>"{n}"</code>.</p>
+<div class="ex"><pre><code class="jabr">print(<i class=str>"total: "</i> + <i class=num>3</i>)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res bad"><b>Error</b><pre>main.jabr:1:17: error[E0403]: can't add str and int
+  1 | print("total: " + 3)
+    |                 ^
+  fix: use interpolation instead: "{a}{b}"</pre></div></div>
+<h3 id="e0404-unknown-type"><a class="hash" href="#e0404-unknown-type" aria-label="Link to this section">#</a>E0404: Unknown type</h3>
+<p>There's no type with this name. Check the spelling, or import it with <code>use</code>.</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>fn</i> age(u: <i class=typ>Usr</i>) <i class=pun>-&gt;</i> <i class=typ>int</i> = <i class=num>3</i></code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res bad"><b>Error</b><pre>main.jabr:1:11: error[E0404]: unknown type 'Usr'
+  1 | fn age(u: Usr) -&gt; int = 3
+    |           ^</pre></div></div>
+<h3 id="e0405-assigning-a-different-type"><a class="hash" href="#e0405-assigning-a-different-type" aria-label="Link to this section">#</a>E0405: Assigning a different type</h3>
+<p>A variable keeps the type it started with.</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>var</i> count = <i class=num>0</i>
+count = <i class=str>"many"</i></code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res bad"><b>Error</b><pre>main.jabr:2:7: error[E0405]: 'count' holds a int, can't assign a str
+  2 | count = "many"
+    |       ^</pre></div></div>
+<h3 id="e0406-can-t-loop-over-this"><a class="hash" href="#e0406-can-t-loop-over-this" aria-label="Link to this section">#</a>E0406: Can't loop over this</h3>
+<p><code>for</code> goes over a list, a map or a string. To count, use <code>range(n)</code>.</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>for</i> i <i class=kw>in</i> <i class=num>5</i>
+  print(i)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res bad"><b>Error</b><pre>main.jabr:1:10: error[E0406]: can't loop over int
+  1 | for i in 5
+    |          ^
+  fix: loop over a list, map, string, or range(n)</pre></div></div>
+<h3 id="e0407-condition-isn-t-a-bool"><a class="hash" href="#e0407-condition-isn-t-a-bool" aria-label="Link to this section">#</a>E0407: Condition isn't a bool</h3>
+<p><code>if</code>, <code>while</code> and match guards need <code>true</code> or <code>false</code>. Write the comparison: <code>n != 0</code>, <code>len(xs) &gt; 0</code>.</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>let</i> n = <i class=num>3</i>
+<i class=kw>if</i> n
+  print(<i class=str>"some"</i>)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res bad"><b>Error</b><pre>main.jabr:2:4: error[E0407]: an if condition must be a bool, got int
+  2 | if n
+    |    ^
+  fix: compare explicitly, e.g. `len(xs) &gt; 0`</pre></div></div>
+<h3 id="e0410-wrong-arguments"><a class="hash" href="#e0410-wrong-arguments" aria-label="Link to this section">#</a>E0410: Wrong arguments</h3>
+<p>Too many or too few arguments, or a name the function doesn't have.</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>fn</i> area(w: <i class=typ>float</i>, h: <i class=typ>float</i>) <i class=pun>-&gt;</i> <i class=typ>float</i> = w * h
+
+print(area(<i class=num>2.0</i>))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res bad"><b>Error</b><pre>main.jabr:3:11: error[E0410]: fn area is missing argument(s): h
+  3 | print(area(2.0))
+    |           ^</pre></div></div>
+<h3 id="e0411-not-a-function"><a class="hash" href="#e0411-not-a-function" aria-label="Link to this section">#</a>E0411: Not a function</h3>
+<p>Something that isn't a function was called.</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>let</i> total = <i class=num>5</i>
+print(total(<i class=num>3</i>))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res bad"><b>Error</b><pre>main.jabr:2:12: error[E0411]: can't call a int value
+  2 | print(total(3))
+    |            ^</pre></div></div>
+<h3 id="e0412-can-t-be-a-map-key"><a class="hash" href="#e0412-can-t-be-a-map-key" aria-label="Link to this section">#</a>E0412: Can't be a map key</h3>
+<p>Lists and maps can't be keys, or be inside a tuple that is one. Use a tuple or a record.</p>
+<div class="ex"><pre><code class="jabr">print({[<i class=num>1</i>, <i class=num>2</i>]: <i class=str>"a"</i>})</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res bad"><b>Error</b><pre>main.jabr:1:8: error[E0412]: a map key can't be or hold a list or a map, got [int]
+  1 | print({[1, 2]: "a"})
+    |        ^
+  fix: use int, float, str, bool, a tuple of those or a record as the key</pre></div></div>
+<h3 id="e0420-bad-argument-to-a-built-in-function"><a class="hash" href="#e0420-bad-argument-to-a-built-in-function" aria-label="Link to this section">#</a>E0420: Bad argument to a built-in function</h3>
+<p>The type is right, but the function can't use this value: the largest of nothing, the root of a negative number, and so on.</p>
+<div class="ex"><pre><code class="jabr">print(max([]))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res bad"><b>Error</b><pre>main.jabr:1:10: error[E0420]: max of an empty list
+  1 | print(max([]))
+    |          ^
+  fix: check `xs.is_empty` before calling max</pre></div></div>
+<h2 id="effects-e05"><a class="hash" href="#effects-e05" aria-label="Link to this section">#</a>Effects (E05)</h2>
+<h3 id="e0501-effect-not-declared"><a class="hash" href="#e0501-effect-not-declared" aria-label="Link to this section">#</a>E0501: Effect not declared</h3>
+<p>The function does something its signature doesn't mention, or calls a function that does. Add <code>uses</code>, or move that part out. See <a href="effects.html">Effects</a>.</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>fn</i> hello() <i class=pun>-&gt;</i> <i class=lit>none</i> =
+  print(<i class=str>"hi"</i>)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res bad"><b>Error</b><pre>main.jabr:2:8: error[E0501]: fn hello uses io (via print) but doesn't declare it
+  2 |   print("hi")
+    |        ^
+  fix: add `uses io` to fn hello</pre></div></div>
+<h3 id="e0502-unknown-effect"><a class="hash" href="#e0502-unknown-effect" aria-label="Link to this section">#</a>E0502: Unknown effect</h3>
+<p>The effects are <code>io</code>, <code>fs</code>, <code>net</code> and <code>db</code>.</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>fn</i> hello() <i class=pun>-&gt;</i> <i class=lit>none</i> <i class=kw>uses</i> screen =
+  <i class=lit>none</i></code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res bad"><b>Error</b><pre>main.jabr:1:1: error[E0502]: unknown effect 'screen' on fn hello
+  1 | fn hello() -&gt; none uses screen =
+    | ^
+  fix: the effects are: fs, net, io, db</pre></div></div>
+<h2 id="names-and-modules-e06"><a class="hash" href="#names-and-modules-e06" aria-label="Link to this section">#</a>Names and modules (E06)</h2>
+<h3 id="e0601-unknown-name"><a class="hash" href="#e0601-unknown-name" aria-label="Link to this section">#</a>E0601: Unknown name</h3>
+<p>Nothing with this name can be reached from here. It may be misspelled, defined later, or defined inside another block.</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>let</i> count = <i class=num>1</i>
+print(cuont)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res bad"><b>Error</b><pre>main.jabr:2:7: error[E0601]: unknown name 'cuont'
+  2 | print(cuont)
+    |       ^
+  fix: did you mean 'count'?</pre></div></div>
+<h3 id="e0602-no-such-field-or-function"><a class="hash" href="#e0602-no-such-field-or-function" aria-label="Link to this section">#</a>E0602: No such field or function</h3>
+<p>The record has no field with this name, and there's no function with it either.</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>type</i> <i class=typ>User</i> = {name: <i class=typ>str</i>}
+
+print(<i class=typ>User</i>(<i class=str>"Ada"</i>).nmae)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res bad"><b>Error</b><pre>main.jabr:3:19: error[E0602]: User has no field or function 'nmae'
+  3 | print(User("Ada").nmae)
+    |                   ^
+  fix: did you mean 'name'?</pre></div></div>
+<h3 id="e0603-name-defined-twice-in-a-block"><a class="hash" href="#e0603-name-defined-twice-in-a-block" aria-label="Link to this section">#</a>E0603: Name defined twice in a block</h3>
+<p>To change a value, use <code>var</code> and assign without <code>let</code>.</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>let</i> x = <i class=num>1</i>
+<i class=kw>let</i> x = <i class=num>2</i></code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res bad"><b>Error</b><pre>main.jabr:2:5: error[E0603]: 'x' is already defined in this block
+  2 | let x = 2
+    |     ^
+  fix: pick a new name, or declare it once with `var` and assign with `x = ...`</pre></div></div>
+<h3 id="e0604-changing-a-let"><a class="hash" href="#e0604-changing-a-let" aria-label="Link to this section">#</a>E0604: Changing a let</h3>
+<p>Only <code>var</code> names can change.</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>let</i> x = <i class=num>1</i>
+x = <i class=num>2</i></code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res bad"><b>Error</b><pre>main.jabr:2:3: error[E0604]: can't assign to 'x': it was declared with `let`
+  2 | x = 2
+    |   ^
+  fix: declare it with `var x = ...` if it needs to change</pre></div></div>
+<h3 id="e0605-defined-twice-in-a-file"><a class="hash" href="#e0605-defined-twice-in-a-file" aria-label="Link to this section">#</a>E0605: Defined twice in a file</h3>
+<p>Two functions or types in one file have the same name.</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>fn</i> f() <i class=pun>-&gt;</i> <i class=typ>int</i> = <i class=num>1</i>
+<i class=kw>fn</i> f() <i class=pun>-&gt;</i> <i class=typ>int</i> = <i class=num>2</i></code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res bad"><b>Error</b><pre>main.jabr:2:1: error[E0605]: 'f' is defined twice in this module
+  2 | fn f() -&gt; int = 2
+    | ^</pre></div></div>
+<h3 id="e0606-module-isn-t-available"><a class="hash" href="#e0606-module-isn-t-available" aria-label="Link to this section">#</a>E0606: Module isn't available</h3>
+<p>Modules that start with <code>std</code> are planned, but don't exist yet. The <a href="stdlib.html">built-in functions</a> need no <code>use</code>.</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>use</i> std.http</code></pre><div class="acts"><button type="button" class="copy">Copy</button></div><div class="res bad"><b>Error</b><pre>main.jabr:1:1: error[E0606]: module 'std.http' isn't available in this prototype yet
+  1 | use std.http
+    | ^</pre></div></div>
+<h3 id="e0607-module-not-found"><a class="hash" href="#e0607-module-not-found" aria-label="Link to this section">#</a>E0607: Module not found</h3>
+<p>There's no such file. <code>use a.b</code> looks for <code>a/b.jabr</code>, from the folder of this file, or in the package <code>a</code>. For a package, run <code>jabr deps</code>.</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>use</i> helpers</code></pre><div class="acts"><button type="button" class="copy">Copy</button></div><div class="res bad"><b>Error</b><pre>main.jabr:1:1: error[E0607]: can't find module 'helpers' (looked for C:\Users\Mortuza\AppData\Local\Temp\tmpo6n7gx9q\helpers.jabr)
+  1 | use helpers
+    | ^</pre></div></div>
+<h3 id="e0608-not-public"><a class="hash" href="#e0608-not-public" aria-label="Link to this section">#</a>E0608: Not public</h3>
+<p>The module has no such item, or the item isn't marked <code>pub</code>.</p>
+<div class="ex"><div class="fn">lib.jabr</div><pre><code class="jabr"><i class=kw>pub</i> <i class=kw>fn</i> shown() <i class=pun>-&gt;</i> <i class=typ>int</i> = hidden()
+
+<i class=kw>fn</i> hidden() <i class=pun>-&gt;</i> <i class=typ>int</i> = <i class=num>1</i></code></pre><div class="acts"><button type="button" class="copy">Copy</button></div></div>
+<div class="ex"><pre><code class="jabr"><i class=kw>use</i> lib
+
+print(lib.hidden())</code></pre><div class="acts"><button type="button" class="copy">Copy</button></div><div class="res bad"><b>Error</b><pre>main.jabr:3:11: error[E0608]: module 'lib' has no pub item 'hidden'
+  3 | print(lib.hidden())
+    |           ^</pre></div></div>
+<h3 id="e0609-circular-import"><a class="hash" href="#e0609-circular-import" aria-label="Link to this section">#</a>E0609: Circular import</h3>
+<p>Two modules use each other, directly or through others. Move what they share into a third.</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>use</i> main</code></pre><div class="acts"><button type="button" class="copy">Copy</button></div><div class="res bad"><b>Error</b><pre>C:\Users\Mortuza\AppData\Local\Temp\tmpumuaertw\main.jabr:1:1: error[E0609]: circular import of module 'main'
+  1 | use main
+    | ^</pre></div></div>
+<h2 id="while-running-e07"><a class="hash" href="#while-running-e07" aria-label="Link to this section">#</a>While running (E07)</h2>
+<p>These are found when the program runs, except for E0702, E0704, E0705 and E0713, which the checker finds first.</p>
+<h3 id="e0702-where-it-can-t-pass-anything-up"><a class="hash" href="#e0702-where-it-can-t-pass-anything-up" aria-label="Link to this section">#</a>E0702: ? where it can't pass anything up</h3>
+<p><code>?</code> returns early from the function around it. So that function must return a result with the same error type, or an optional. At the top level, use <code>match</code> or <code>unwrap_or</code>.</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>fn</i> first_word(text: <i class=typ>str</i>) <i class=pun>-&gt;</i> <i class=typ>str</i> = first(text.split)?</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res bad"><b>Error</b><pre>main.jabr:1:52: error[E0702]: `?` passes none up, but fn first_word doesn't return an optional `T?`
+  1 | fn first_word(text: str) -&gt; str = first(text.split)?
+    |                                                    ^
+  fix: change the return type to `T?`, or handle none with `match` or unwrap_or</pre></div></div>
+<h3 id="e0703-integer-overflow"><a class="hash" href="#e0703-integer-overflow" aria-label="Link to this section">#</a>E0703: Integer overflow</h3>
+<p>The result doesn't fit in 64 bits. Use <code>float</code> if you need larger, less exact numbers.</p>
+<div class="ex"><pre><code class="jabr">print(pow(<i class=num>10</i>, <i class=num>30</i>))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res bad"><b>Error</b><pre>main.jabr:1:10: error[E0703]: integer overflow (result doesn't fit in 64 bits)
+  1 | print(pow(10, 30))
+    |          ^</pre></div></div>
+<h3 id="e0704-pattern-doesn-t-fit"><a class="hash" href="#e0704-pattern-doesn-t-fit" aria-label="Link to this section">#</a>E0704: Pattern doesn't fit</h3>
+<p>The pattern can never match a value of this type, or lists the wrong number of fields.</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>type</i> <i class=typ>Shape</i> = <i class=typ>Circle</i>(r: <i class=typ>float</i>) <i class=pun>|</i> <i class=typ>Rect</i>(w: <i class=typ>float</i>, h: <i class=typ>float</i>)
+
+<i class=kw>fn</i> width(s: <i class=typ>Shape</i>) <i class=pun>-&gt;</i> <i class=typ>float</i> =
+  <i class=kw>match</i> s
+    <i class=typ>Circle</i>(r) <i class=pun>-&gt;</i> r * <i class=num>2.0</i>
+    <i class=typ>Rect</i>(w) <i class=pun>-&gt;</i> w</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res bad"><b>Error</b><pre>main.jabr:6:5: error[E0704]: Rect has 2 field(s), but the pattern lists 1
+  6 |     Rect(w) -&gt; w
+    |     ^</pre></div></div>
+<h3 id="e0705-case-not-handled"><a class="hash" href="#e0705-case-not-handled" aria-label="Link to this section">#</a>E0705: Case not handled</h3>
+<p>A <code>match</code> misses a possible value. Add the arms it names, or a <code>_</code> arm.</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>fn</i> text(on: <i class=typ>bool</i>) <i class=pun>-&gt;</i> <i class=typ>str</i> =
+  <i class=kw>match</i> on
+    <i class=lit>true</i> <i class=pun>-&gt;</i> <i class=str>"on"</i></code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res bad"><b>Error</b><pre>main.jabr:2:3: error[E0705]: this match doesn't handle false
+  2 |   match on
+    |   ^
+  fix: add arms for these cases, or `_ -&gt; ...` as the last arm</pre></div></div>
+<h3 id="e0706-assertion-failed"><a class="hash" href="#e0706-assertion-failed" aria-label="Link to this section">#</a>E0706: Assertion failed</h3>
+<p>An <code>assert</code> was false.</p>
+<div class="ex"><pre><code class="jabr">assert(<i class=num>1</i> &gt; <i class=num>2</i>, <i class=str>"one isn't more than two"</i>)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res bad"><b>Error</b><pre>main.jabr:1:7: error[E0706]: one isn't more than two
+  1 | assert(1 &gt; 2, "one isn't more than two")
+    |       ^</pre></div></div>
+<h3 id="e0707-division-by-zero"><a class="hash" href="#e0707-division-by-zero" aria-label="Link to this section">#</a>E0707: Division by zero</h3>
+<p>With <code>/</code>, <code>%</code> or <code>div</code>. Check for 0 first, or require it: <code>requires n != 0</code>.</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>let</i> n = <i class=num>0</i>
+print(<i class=num>10</i> / n)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res bad"><b>Error</b><pre>main.jabr:2:10: error[E0707]: division by zero
+  2 | print(10 / n)
+    |          ^</pre></div></div>
+<h3 id="e0708-position-or-key-doesn-t-exist"><a class="hash" href="#e0708-position-or-key-doesn-t-exist" aria-label="Link to this section">#</a>E0708: Position or key doesn't exist</h3>
+<p>The list is shorter, or the map doesn't have the key. <code>get</code> gives <code>none</code> instead of stopping.</p>
+<div class="ex"><pre><code class="jabr">print({<i class=str>"a"</i>: <i class=num>1</i>}[<i class=str>"b"</i>])</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res bad"><b>Error</b><pre>main.jabr:1:15: error[E0708]: key "b" is not in the map
+  1 | print({"a": 1}["b"])
+    |               ^
+  fix: use get(m, key), which returns none for a missing key</pre></div></div>
+<h3 id="e0709-can-t-convert"><a class="hash" href="#e0709-can-t-convert" aria-label="Link to this section">#</a>E0709: Can't convert</h3>
+<p>The text isn't a number. Check with <code>is_digits</code> first.</p>
+<div class="ex"><pre><code class="jabr">print(int(<i class=str>"12 apples"</i>))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res bad"><b>Error</b><pre>main.jabr:1:10: error[E0709]: can't convert "12 apples" to int
+  1 | print(int("12 apples"))
+    |          ^
+  fix: check the text is a whole number first</pre></div></div>
+<h3 id="e0710-program-gave-up"><a class="hash" href="#e0710-program-gave-up" aria-label="Link to this section">#</a>E0710: Program gave up</h3>
+<p>From <code>panic</code>, or from <code>unwrap</code> on an error or <code>none</code>.</p>
+<div class="ex"><pre><code class="jabr">print(unwrap(first([])))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res bad"><b>Error</b><pre>main.jabr:1:13: error[E0710]: unwrap on none
+  1 | print(unwrap(first([])))
+    |             ^
+  fix: handle none with `match`, or use unwrap_or</pre></div></div>
+<h3 id="e0711-stack-overflow"><a class="hash" href="#e0711-stack-overflow" aria-label="Link to this section">#</a>E0711: Stack overflow</h3>
+<p>Too many calls inside each other, nearly always because a function that calls itself never stops. Check that each call gets closer to the case that ends it.</p>
+<div class="ex"><pre><code>main.jabr:1:24: error[E0711]: stack overflow: more than 100000 nested calls (in fn f)
+  1 | fn f(n: int) -&gt; int = f(n + 1)
+    |                        ^</code></pre></div>
+<h3 id="e0713-return-outside-a-function"><a class="hash" href="#e0713-return-outside-a-function" aria-label="Link to this section">#</a>E0713: return outside a function</h3>
+<p><code>return</code> only works inside a function.</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>return</i> <i class=num>5</i></code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res bad"><b>Error</b><pre>main.jabr:1:1: error[E0713]: `return` used outside a function
+  1 | return 5
+    | ^</pre></div></div>
+<h2 id="compiling-e08"><a class="hash" href="#compiling-e08" aria-label="Link to this section">#</a>Compiling (E08)</h2>
+<p>Only the native toolchain and WebAssembly give these.</p>
+<h3 id="e0801-not-supported-when-compiling"><a class="hash" href="#e0801-not-supported-when-compiling" aria-label="Link to this section">#</a>E0801: Not supported when compiling</h3>
+<p>The program is correct, but the compiler can't translate this part yet. The interpreter can run it: <code>python -m jabr run FILE</code>. <a href="limits.html#differences-between-the-versions">Limits</a> lists the cases and what to write instead.</p>
+<h3 id="e0802-internal-compiler-error"><a class="hash" href="#e0802-internal-compiler-error" aria-label="Link to this section">#</a>E0802: Internal compiler error</h3>
+<p>A bug in Jabr, not in your program. Please <a href="https://github.com/mortuzacreative/jabr/issues">report it</a> with the program that caused it.</p>
+<h3 id="e0803-formatting-would-change-the-program"><a class="hash" href="#e0803-formatting-would-change-the-program" aria-label="Link to this section">#</a>E0803: Formatting would change the program</h3>
+<p><code>jabr fmt</code> checks its own work. If the formatted file wouldn't mean the same, it leaves the file as it was and gives this error. That's a bug in Jabr: please <a href="https://github.com/mortuzacreative/jabr/issues">report it</a> with the file.</p>
+<div class="move"><a class="prev" href="stdlib.html"><span>Previous</span>Standard library</a><a class="next" href="syntax.html"><span>Next</span>Syntax summary</a></div><p class="edit"><a href="https://github.com/mortuzacreative/jabr/blob/main/website/pages/error-codes.md">Suggest a change to this page</a></p></main>
+<aside class="toc" aria-label="On this page"><h2>On this page</h2><ul><li class="l2"><a href="#reading-the-file-e01-e02">Reading the file (E01, E02)</a></li><li class="l2"><a href="#contracts-e03">Contracts (E03)</a></li><li class="l2"><a href="#types-e04">Types (E04)</a></li><li class="l2"><a href="#effects-e05">Effects (E05)</a></li><li class="l2"><a href="#names-and-modules-e06">Names and modules (E06)</a></li><li class="l2"><a href="#while-running-e07">While running (E07)</a></li><li class="l2"><a href="#compiling-e08">Compiling (E08)</a></li></ul></aside>
+</div>
+<script src="site.js"></script>
+</body>
+</html>

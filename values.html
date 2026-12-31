@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Values and variables - Jabr</title>
+<meta name="description" content="Numbers, text, booleans, the operators on them, and names that hold them.">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;600;800&amp;family=JetBrains+Mono:wght@400;600&amp;display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="doc">
+<a class="skip" href="#main">Skip to the text</a>
+<header class="bar">
+<button id="menu" type="button" aria-expanded="false" aria-controls="nav">Menu</button>
+<a class="brand" href="index.html">Jabr</a>
+<div class="find"><input id="q" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off"><div id="hits" hidden></div></div>
+<a class="top" href="playground/index.html">Playground</a><a class="top" href="https://github.com/mortuzacreative/jabr">GitHub</a>
+</header>
+<div class="cols">
+<nav id="nav" aria-label="Pages"><h2>Start here</h2><ul><li><a href="index.html">Overview</a></li><li><a href="install.html">Install Jabr</a></li><li><a href="tour.html">A tour of Jabr</a></li></ul><h2>The language</h2><ul><li><a href="values.html" aria-current=page>Values and variables</a></li><li><a href="functions.html">Functions</a></li><li><a href="types.html">Types</a></li><li><a href="collections.html">Lists, maps and tuples</a></li><li><a href="pipelines.html">Pipelines</a></li><li><a href="control-flow.html">Conditions and loops</a></li><li><a href="matching.html">Pattern matching</a></li><li><a href="errors.html">Missing values and errors</a></li></ul><h2>Safe by design</h2><ul><li><a href="effects.html">Effects</a></li><li><a href="contracts.html">Contracts</a></li><li><a href="testing.html">Testing</a></li></ul><h2>Projects and tools</h2><ul><li><a href="modules.html">Modules</a></li><li><a href="packages.html">Packages</a></li><li><a href="cli.html">Command line</a></li><li><a href="building.html">Building programs</a></li><li><a href="editors.html">Editors</a></li><li><a href="ai.html">Jabr with AI agents</a></li></ul><h2>Reference</h2><ul><li><a href="stdlib.html">Standard library</a></li><li><a href="error-codes.html">Error codes</a></li><li><a href="syntax.html">Syntax summary</a></li><li><a href="examples.html">Example programs</a></li><li><a href="performance.html">Performance</a></li><li><a href="limits.html">Limits</a></li></ul></nav>
+<main id="main"><h1>Values and variables</h1><p class=lead>Numbers, text, booleans, the operators on them, and names that hold them.</p>
+<h2 id="names"><a class="hash" href="#names" aria-label="Link to this section">#</a>Names</h2>
+<div class="ex"><pre><code class="jabr"><i class=kw>let</i> limit = <i class=num>10</i>
+<i class=kw>var</i> total = <i class=num>0</i>
+total += limit
+total *= <i class=num>2</i>
+print(limit, total)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>10 20</pre></div></div>
+<p><code>let</code> makes a name that can't change, and <code>var</code> one that can. Use <code>let</code> unless you need to change it. The assignment operators are <code>=</code>, <code>+=</code>, <code>-=</code>, <code>*=</code> and <code>/=</code>.</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>let</i> limit = <i class=num>10</i>
+limit = <i class=num>20</i></code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res bad"><b>Error</b><pre>main.jabr:2:7: error[E0604]: can't assign to 'limit': it was declared with `let`
+  2 | limit = 20
+    |       ^
+  fix: declare it with `var limit = ...` if it needs to change</pre></div></div>
+<p>A name can't be defined twice in the same block. An inner block can use the same name again for a new variable:</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>let</i> x = <i class=num>1</i>
+<i class=kw>if</i> <i class=lit>true</i>
+  <i class=kw>let</i> x = <i class=num>2</i>
+  print(<i class=str>"inside"</i>, x)
+print(<i class=str>"outside"</i>, x)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>inside 2
+outside 1</pre></div></div>
+<p>A type can be written after the name. You rarely need to, except to ask for a <a href="types.html#types-with-a-rule">type with a rule</a> or to give an empty list its item type:</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>let</i> names: [<i class=typ>str</i>] = []
+<i class=kw>let</i> ratio: <i class=typ>float</i> = <i class=num>2</i>
+print(names, ratio)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>[] 2.0</pre></div></div>
+<h3 id="naming-rules"><a class="hash" href="#naming-rules" aria-label="Link to this section">#</a>Naming rules</h3>
+<p>Names of values and functions start with a lowercase letter, and names of types and variants with a capital. The usual style is <code>snake_case</code> and <code>PascalCase</code>.</p>
+<h2 id="values-are-independent"><a class="hash" href="#values-are-independent" aria-label="Link to this section">#</a>Values are independent</h2>
+<p><code>let b = a</code> behaves like a copy, for every type. Changing one never changes the other, so a function can't change a list you passed to it.</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>var</i> xs = [<i class=num>1</i>, <i class=num>2</i>]
+<i class=kw>let</i> before = xs
+xs[<i class=num>0</i>] = <i class=num>9</i>
+xs += [<i class=num>3</i>]
+print(xs, before)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>[9, 2, 3] [1, 2]</pre></div></div>
+<p>This doesn't cost a copy each time: the data is shared until someone changes it.</p>
+<h2 id="numbers"><a class="hash" href="#numbers" aria-label="Link to this section">#</a>Numbers</h2>
+<div class="tw"><table class="wide"><thead><tr><th>Type</th><th>What it holds</th><th>Written</th></tr></thead><tbody><tr><td data-l="Type"><code>int</code></td><td data-l="What it holds">whole numbers, 64 bits</td><td data-l="Written"><code>42</code>, <code>-7</code>, <code>1_000_000</code>, <code>0xff</code></td></tr><tr><td data-l="Type"><code>float</code></td><td data-l="What it holds">decimal numbers, 64 bits</td><td data-l="Written"><code>3.14</code>, <code>2.0</code>, <code>1e-7</code></td></tr></tbody></table></div>
+<div class="ex"><pre><code class="jabr">print(<i class=num>7</i> + <i class=num>2</i>, <i class=num>7</i> - <i class=num>2</i>, <i class=num>7</i> * <i class=num>2</i>, <i class=num>7</i> / <i class=num>2</i>, <i class=num>7</i> % <i class=num>2</i>)
+print(div(<i class=num>7</i>, <i class=num>2</i>), div(-<i class=num>7</i>, <i class=num>2</i>), -<i class=num>7</i> % <i class=num>2</i>)
+print(<i class=num>1</i> + <i class=num>2.5</i>, <i class=num>0.1</i> + <i class=num>0.2</i>, <i class=num>1e20</i>)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>9 5 14 3.5 1
+3 -4 1
+3.5 0.30000000000000004 1e+20</pre></div></div>
+<ul><li><code>/</code> always gives a <code>float</code>, even when both sides are whole. Use <code>div(a, b)</code> for whole numbers.</li><li><code>div</code> rounds down, and <code>%</code> has the sign of the right side, as in Python.</li><li>An <code>int</code> is accepted where a <code>float</code> is expected. No other type converts by itself.</li><li>To get an <code>int</code> from a <code>float</code>, choose how: <code>int</code> cuts off the fraction, and <code>round</code>, <code>floor</code> and <code>ceil</code> do what they say.</li></ul>
+<p>A result that doesn't fit in 64 bits stops the program instead of giving a wrong number:</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>let</i> big = <i class=num>9223372036854775807</i>
+print(big + <i class=num>1</i>)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res bad"><b>Error</b><pre>main.jabr:2:11: error[E0703]: integer overflow (result doesn't fit in 64 bits)
+  2 | print(big + 1)
+    |           ^</pre></div></div>
+<h2 id="text"><a class="hash" href="#text" aria-label="Link to this section">#</a>Text</h2>
+<div class="ex"><pre><code class="jabr"><i class=kw>let</i> who = <i class=str>"Ada"</i>
+print(<i class=str>"Hello <i class=in>{who}</i>, that's <i class=in>{len(who)}</i> letters and <i class=in>{1 + 1}</i> is two"</i>)
+print(<i class=str>"a quote \" a brace \{ a tab\tend"</i>)
+print(<i class=str>r"raw: \n and {who} stay as they are"</i>)
+print(<i class=str>"""several
+lines"""</i>)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>Hello Ada, that's 3 letters and 2 is two
+a quote " a brace { a tab	end
+raw: \n and {who} stay as they are
+several
+lines</pre></div></div>
+<div class="tw"><table class="two"><thead><tr><th>Written</th><th>Means</th></tr></thead><tbody><tr><td data-l="Written"><code>"..."</code></td><td data-l="Means">text; <code>{expression}</code> is replaced by its value</td></tr><tr><td data-l="Written"><code>r"..."</code></td><td data-l="Means">raw text: no escapes and no <code>{...}</code></td></tr><tr><td data-l="Written"><code>"""..."""</code></td><td data-l="Means">text over several lines</td></tr><tr><td data-l="Written"><code>\n</code>, <code>\t</code>, <code>\r</code>, <code>\0</code></td><td data-l="Means">new line, tab, carriage return, zero character</td></tr><tr><td data-l="Written"><code>\"</code>, <code>\\</code>, <code>\{</code>, <code>\}</code></td><td data-l="Means">the character itself</td></tr></tbody></table></div>
+<p>Text is Unicode. Its length and positions count characters, not bytes:</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>let</i> s = <i class=str>"héllo 😀"</i>
+print(len(s), s[<i class=num>1</i>], s[-<i class=num>1</i>], s.upper, s <i class=pun>|</i> reverse)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>7 é 😀 HÉLLO 😀 😀 olléh</pre></div></div>
+<p><code>+</code> joins two strings, but doesn't convert: <code>"n: " + 3</code> is an error. Write <code>"n: {3}"</code>. The <a href="stdlib.html#text">string functions</a> include <code>split</code>, <code>join</code>, <code>trim</code>, <code>replace</code> and more.</p>
+<h2 id="booleans"><a class="hash" href="#booleans" aria-label="Link to this section">#</a>Booleans</h2>
+<p><code>true</code> and <code>false</code>, combined with the words <code>and</code>, <code>or</code> and <code>not</code>. <code>and</code> and <code>or</code> skip the right side when the left side decides.</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>let</i> age = <i class=num>30</i>
+print(age &gt; <i class=num>18</i> <i class=kw>and</i> age &lt; <i class=num>65</i>, <i class=kw>not</i> <i class=lit>true</i> <i class=kw>or</i> <i class=lit>false</i>)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>true false</pre></div></div>
+<p>Conditions must be real booleans. There's no "truthiness", so an empty list or <code>0</code> isn't false:</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>let</i> xs = [<i class=num>1</i>, <i class=num>2</i>]
+<i class=kw>if</i> xs
+  print(<i class=str>"not empty"</i>)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res bad"><b>Error</b><pre>main.jabr:2:4: error[E0407]: an if condition must be a bool, got [int]
+  2 | if xs
+    |    ^
+  fix: compare explicitly, e.g. `len(xs) &gt; 0`</pre></div></div>
+<h2 id="comparing"><a class="hash" href="#comparing" aria-label="Link to this section">#</a>Comparing</h2>
+<p><code>==</code> and <code>!=</code> compare by content, for every type: lists, records and maps too. <code>&lt;</code>, <code>&lt;=</code>, <code>&gt;</code> and <code>&gt;=</code> work on numbers, on text, and on tuples item by item.</p>
+<div class="ex"><pre><code class="jabr">print([<i class=num>1</i>, <i class=num>2</i>] == [<i class=num>1</i>, <i class=num>2</i>], (<i class=num>2</i>, <i class=str>"a"</i>) &lt; (<i class=num>2</i>, <i class=str>"b"</i>), <i class=str>"apple"</i> &lt; <i class=str>"pear"</i>)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>true true true</pre></div></div>
+<p>Comparing different types is a mistake, not <code>false</code>, and comparisons can't be chained:</p>
+<div class="ex"><pre><code class="jabr">print(<i class=num>1</i> == <i class=str>"1"</i>)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res bad"><b>Error</b><pre>main.jabr:1:9: error[E0402]: can't compare int with str
+  1 | print(1 == "1")
+    |         ^
+  fix: convert one side first, e.g. str(x) or int(x)</pre></div></div>
+<div class="ex"><pre><code class="jabr">print(<i class=num>1</i> &lt; <i class=num>2</i> &lt; <i class=num>3</i>)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res bad"><b>Error</b><pre>main.jabr:1:13: error[E0201]: comparisons can't be chained
+  1 | print(1 &lt; 2 &lt; 3)
+    |             ^
+  fix: write `a &lt; b and b &lt; c`</pre></div></div>
+<p><code>x in xs</code> checks a list, a map's keys, or part of a string:</p>
+<div class="ex"><pre><code class="jabr">print(<i class=num>2</i> <i class=kw>in</i> [<i class=num>1</i>, <i class=num>2</i>], <i class=str>"a"</i> <i class=kw>in</i> {<i class=str>"a"</i>: <i class=num>1</i>}, <i class=str>"ell"</i> <i class=kw>in</i> <i class=str>"hello"</i>)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>true true true</pre></div></div>
+<h2 id="comments"><a class="hash" href="#comments" aria-label="Link to this section">#</a>Comments</h2>
+<p>A comment starts with <code>#</code> and goes to the end of the line.</p>
+<h2 id="order-of-operations"><a class="hash" href="#order-of-operations" aria-label="Link to this section">#</a>Order of operations</h2>
+<p>From tightest to loosest:</p>
+<div class="tw"><table class="two"><thead><tr><th>Operators</th><th></th></tr></thead><tbody><tr><td data-l="Operators"><code>f(x)</code>, <code>xs[i]</code>, <code>x.name</code>, <code>x?</code></td><td data-l="">calls, items, fields, passing errors up</td></tr><tr><td data-l="Operators"><code>-x</code></td><td data-l="">minus sign</td></tr><tr><td data-l="Operators"><code>*</code>, <code>/</code>, <code>%</code></td><td data-l=""></td></tr><tr><td data-l="Operators"><code>+</code>, <code>-</code></td><td data-l=""></td></tr><tr><td data-l="Operators"><code>|</code></td><td data-l="">pipeline steps</td></tr><tr><td data-l="Operators"><code>==</code>, <code>!=</code>, <code>&lt;</code>, <code>&lt;=</code>, <code>&gt;</code>, <code>&gt;=</code>, <code>in</code></td><td data-l="">comparisons</td></tr><tr><td data-l="Operators"><code>not</code></td><td data-l=""></td></tr><tr><td data-l="Operators"><code>and</code></td><td data-l=""></td></tr><tr><td data-l="Operators"><code>or</code></td><td data-l=""></td></tr></tbody></table></div>
+<p>Everything is evaluated in the order it's written, from left to right.</p>
+<div class="move"><a class="prev" href="tour.html"><span>Previous</span>A tour of Jabr</a><a class="next" href="functions.html"><span>Next</span>Functions</a></div><p class="edit"><a href="https://github.com/mortuzacreative/jabr/blob/main/website/pages/values.md">Suggest a change to this page</a></p></main>
+<aside class="toc" aria-label="On this page"><h2>On this page</h2><ul><li class="l2"><a href="#names">Names</a></li><li class="l3"><a href="#naming-rules">Naming rules</a></li><li class="l2"><a href="#values-are-independent">Values are independent</a></li><li class="l2"><a href="#numbers">Numbers</a></li><li class="l2"><a href="#text">Text</a></li><li class="l2"><a href="#booleans">Booleans</a></li><li class="l2"><a href="#comparing">Comparing</a></li><li class="l2"><a href="#comments">Comments</a></li><li class="l2"><a href="#order-of-operations">Order of operations</a></li></ul></aside>
+</div>
+<script src="site.js"></script>
+</body>
+</html>

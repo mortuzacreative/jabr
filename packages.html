@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Packages - Jabr</title>
+<meta name="description" content="Start a project, add packages from the registry or from git, and publish your own.">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;600;800&amp;family=JetBrains+Mono:wght@400;600&amp;display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="doc">
+<a class="skip" href="#main">Skip to the text</a>
+<header class="bar">
+<button id="menu" type="button" aria-expanded="false" aria-controls="nav">Menu</button>
+<a class="brand" href="index.html">Jabr</a>
+<div class="find"><input id="q" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off"><div id="hits" hidden></div></div>
+<a class="top" href="playground/index.html">Playground</a><a class="top" href="https://github.com/mortuzacreative/jabr">GitHub</a>
+</header>
+<div class="cols">
+<nav id="nav" aria-label="Pages"><h2>Start here</h2><ul><li><a href="index.html">Overview</a></li><li><a href="install.html">Install Jabr</a></li><li><a href="tour.html">A tour of Jabr</a></li></ul><h2>The language</h2><ul><li><a href="values.html">Values and variables</a></li><li><a href="functions.html">Functions</a></li><li><a href="types.html">Types</a></li><li><a href="collections.html">Lists, maps and tuples</a></li><li><a href="pipelines.html">Pipelines</a></li><li><a href="control-flow.html">Conditions and loops</a></li><li><a href="matching.html">Pattern matching</a></li><li><a href="errors.html">Missing values and errors</a></li></ul><h2>Safe by design</h2><ul><li><a href="effects.html">Effects</a></li><li><a href="contracts.html">Contracts</a></li><li><a href="testing.html">Testing</a></li></ul><h2>Projects and tools</h2><ul><li><a href="modules.html">Modules</a></li><li><a href="packages.html" aria-current=page>Packages</a></li><li><a href="cli.html">Command line</a></li><li><a href="building.html">Building programs</a></li><li><a href="editors.html">Editors</a></li><li><a href="ai.html">Jabr with AI agents</a></li></ul><h2>Reference</h2><ul><li><a href="stdlib.html">Standard library</a></li><li><a href="error-codes.html">Error codes</a></li><li><a href="syntax.html">Syntax summary</a></li><li><a href="examples.html">Example programs</a></li><li><a href="performance.html">Performance</a></li><li><a href="limits.html">Limits</a></li></ul></nav>
+<main id="main"><h1>Packages</h1><p class=lead>Start a project, add packages from the registry or from git, and publish your own.</p>
+<h2 id="start-a-project"><a class="hash" href="#start-a-project" aria-label="Link to this section">#</a>Start a project</h2>
+<div class="ex cmd"><pre><code>jabr new shop</code></pre></div>
+<p>This makes a folder <code>shop</code> with a <code>main.jabr</code> and a <code>jabr.toml</code>:</p>
+<div class="ex"><pre><code>[package]
+name = "shop"
+version = "0.1.0"
+
+[dependencies]</code></pre></div>
+<p>Package commands need the <a href="install.html#the-native-toolchain">native toolchain</a> and <code>git</code>. Programs that use packages also run in the interpreter.</p>
+<h2 id="add-a-package"><a class="hash" href="#add-a-package" aria-label="Link to this section">#</a>Add a package</h2>
+<p>In the project's folder:</p>
+<div class="ex cmd"><pre><code>jabr add text</code></pre></div>
+<p>It adds <code>text = "^1.0.0"</code> to <code>jabr.toml</code> and downloads the package. Then <code>use text</code> works in every file of the project:</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>use</i> text
+
+print(text.slug(<i class=str>"Hello, World!"</i>))
+print(text.table([[<i class=str>"name"</i>, <i class=str>"qty"</i>], [<i class=str>"pen"</i>, <i class=str>"3"</i>]]))</code></pre><div class="acts"><button type="button" class="copy">Copy</button></div></div>
+<p><code>jabr search</code> lists the packages in the registry, and <code>jabr search csv</code> looks for a word.</p>
+<h2 id="available-packages"><a class="hash" href="#available-packages" aria-label="Link to this section">#</a>Available packages</h2>
+<div class="tw"><table class="wide"><thead><tr><th>Package</th><th>For</th><th>Main functions</th></tr></thead><tbody><tr><td data-l="Package"><code>text</code></td><td data-l="For">laying out text</td><td data-l="Main functions"><code>table</code>, <code>wrap</code>, <code>pad_left</code>, <code>pad_right</code>, <code>center</code>, <code>truncate</code>, <code>slug</code>, <code>title</code>, <code>indent</code></td></tr><tr><td data-l="Package"><code>csv</code></td><td data-l="For">reading and writing CSV</td><td data-l="Main functions"><code>parse</code>, <code>records</code>, <code>format</code>, <code>format_records</code></td></tr><tr><td data-l="Package"><code>dates</code></td><td data-l="For">calendar dates</td><td data-l="Main functions"><code>parse</code>, <code>date</code>, <code>iso</code>, <code>long</code>, <code>add_days</code>, <code>add_months</code>, <code>days_between</code>, <code>weekday</code>, <code>today</code></td></tr></tbody></table></div>
+<p>Their source, with comments, contracts and tests, is in <a href="https://github.com/mortuzacreative/jabr/tree/main/packages">packages</a>.</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>use</i> csv
+<i class=kw>use</i> dates
+
+<i class=kw>fn</i> main() <i class=pun>-&gt;</i> <i class=lit>none</i> <i class=kw>uses</i> io
+  <i class=kw>match</i> csv.records(<i class=str>"name,born\nAda,1815-12-10\n"</i>)
+    <i class=typ>Ok</i>(rows) <i class=pun>-&gt;</i>
+      <i class=kw>for</i> r <i class=kw>in</i> rows
+        <i class=kw>match</i> dates.parse(r[<i class=str>"born"</i>])
+          <i class=typ>Ok</i>(d) <i class=pun>-&gt;</i> print(<i class=str>"{r["</i>name<i class=str>"]} was born on a <i class=in>{dates.weekday(d)}</i>"</i>)
+          <i class=typ>Err</i>(e) <i class=pun>-&gt;</i> print(<i class=str>"bad date: <i class=in>{e}</i>"</i>)
+    <i class=typ>Err</i>(e) <i class=pun>-&gt;</i> print(<i class=str>"bad CSV: <i class=in>{e}</i>"</i>)</code></pre><div class="acts"><button type="button" class="copy">Copy</button></div></div>
+<h2 id="where-packages-come-from"><a class="hash" href="#where-packages-come-from" aria-label="Link to this section">#</a>Where packages come from</h2>
+<div class="ex"><pre><code>[dependencies]
+text = "^1.2"                                                        # the registry
+colors = { git = "https://github.com/someone/colors", version = "~0.3" }
+pinned = { git = "https://github.com/someone/pinned", rev = "v1.2" }
+shared = { path = "../shared" }</code></pre></div>
+<div class="tw"><table class="two"><thead><tr><th>Range</th><th>Accepts</th></tr></thead><tbody><tr><td data-l="Range"><code>^1.2</code> or <code>1.2</code></td><td data-l="Accepts">1.2.0 up to, not including, 2.0.0 (for <code>^0.3</code>: below 0.4.0)</td></tr><tr><td data-l="Range"><code>~1.2</code></td><td data-l="Accepts">any 1.2.x</td></tr><tr><td data-l="Range"><code>=1.2.3</code></td><td data-l="Accepts">exactly that</td></tr><tr><td data-l="Range"><code>&gt;=1.0, &lt;1.5</code></td><td data-l="Accepts">both conditions</td></tr><tr><td data-l="Range"><code>*</code></td><td data-l="Accepts">anything</td></tr></tbody></table></div>
+<p>The newest release that fits is used. <code>rev</code> picks a tag, branch or commit instead.</p>
+<h2 id="the-lock-file"><a class="hash" href="#the-lock-file" aria-label="Link to this section">#</a>The lock file</h2>
+<p><code>jabr deps</code> downloads everything in <code>jabr.toml</code> into <code>.jabr/deps</code> and writes the exact commits to <code>jabr.lock</code>. Later runs use those same commits, so everyone gets the same code. Commit <code>jabr.lock</code>, and leave <code>.jabr</code> out of git.</p>
+<p><code>jabr deps --update</code> moves to the newest releases your ranges allow.</p>
+<h2 id="publish-a-package"><a class="hash" href="#publish-a-package" aria-label="Link to this section">#</a>Publish a package</h2>
+<ol><li>Make a git repository with a <code>lib.jabr</code>, which is what <code>use NAME</code> loads. Other files are reached as <code>use NAME.file</code>.</li><li>Mark what others may use as <code>pub</code>.</li><li>Tag a release: <code>v1.0.0</code>.</li><li>Open a pull request that adds a line to <a href="https://github.com/mortuzacreative/jabr/blob/main/registry/index.toml">registry/index.toml</a>:</li></ol>
+<div class="ex"><pre><code>name = { git = "https://github.com/you/name", description = "What it does, in one line" }</code></pre></div>
+<p>A repository can hold several packages. Add <code>dir = "folder/name"</code>, and put the folder's name in front of its tags: <code>name-v1.0.0</code>.</p>
+<p>To use a registry of your own, write <code>[registry]</code> with <code>index = "URL or folder"</code> in <code>jabr.toml</code>, or set the <code>JABR_REGISTRY</code> environment variable.</p>
+<div class="move"><a class="prev" href="modules.html"><span>Previous</span>Modules</a><a class="next" href="cli.html"><span>Next</span>Command line</a></div><p class="edit"><a href="https://github.com/mortuzacreative/jabr/blob/main/website/pages/packages.md">Suggest a change to this page</a></p></main>
+<aside class="toc" aria-label="On this page"><h2>On this page</h2><ul><li class="l2"><a href="#start-a-project">Start a project</a></li><li class="l2"><a href="#add-a-package">Add a package</a></li><li class="l2"><a href="#available-packages">Available packages</a></li><li class="l2"><a href="#where-packages-come-from">Where packages come from</a></li><li class="l2"><a href="#the-lock-file">The lock file</a></li><li class="l2"><a href="#publish-a-package">Publish a package</a></li></ul></aside>
+</div>
+<script src="site.js"></script>
+</body>
+</html>

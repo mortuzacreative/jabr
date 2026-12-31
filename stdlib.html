@@ -1,0 +1,356 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Standard library - Jabr</title>
+<meta name="description" content="Every built-in function, with its types and an example you can run.">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;600;800&amp;family=JetBrains+Mono:wght@400;600&amp;display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="doc">
+<a class="skip" href="#main">Skip to the text</a>
+<header class="bar">
+<button id="menu" type="button" aria-expanded="false" aria-controls="nav">Menu</button>
+<a class="brand" href="index.html">Jabr</a>
+<div class="find"><input id="q" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off"><div id="hits" hidden></div></div>
+<a class="top" href="playground/index.html">Playground</a><a class="top" href="https://github.com/mortuzacreative/jabr">GitHub</a>
+</header>
+<div class="cols">
+<nav id="nav" aria-label="Pages"><h2>Start here</h2><ul><li><a href="index.html">Overview</a></li><li><a href="install.html">Install Jabr</a></li><li><a href="tour.html">A tour of Jabr</a></li></ul><h2>The language</h2><ul><li><a href="values.html">Values and variables</a></li><li><a href="functions.html">Functions</a></li><li><a href="types.html">Types</a></li><li><a href="collections.html">Lists, maps and tuples</a></li><li><a href="pipelines.html">Pipelines</a></li><li><a href="control-flow.html">Conditions and loops</a></li><li><a href="matching.html">Pattern matching</a></li><li><a href="errors.html">Missing values and errors</a></li></ul><h2>Safe by design</h2><ul><li><a href="effects.html">Effects</a></li><li><a href="contracts.html">Contracts</a></li><li><a href="testing.html">Testing</a></li></ul><h2>Projects and tools</h2><ul><li><a href="modules.html">Modules</a></li><li><a href="packages.html">Packages</a></li><li><a href="cli.html">Command line</a></li><li><a href="building.html">Building programs</a></li><li><a href="editors.html">Editors</a></li><li><a href="ai.html">Jabr with AI agents</a></li></ul><h2>Reference</h2><ul><li><a href="stdlib.html" aria-current=page>Standard library</a></li><li><a href="error-codes.html">Error codes</a></li><li><a href="syntax.html">Syntax summary</a></li><li><a href="examples.html">Example programs</a></li><li><a href="performance.html">Performance</a></li><li><a href="limits.html">Limits</a></li></ul></nav>
+<main id="main"><h1>Standard library</h1><p class=lead>Every built-in function, with its types and an example you can run.</p>
+<p>These functions need no <code>use</code>. Each can be called in three ways: <code>lower(s)</code>, <code>s.lower</code> or <code>s | lower</code>.</p>
+<p>In the types below, <code>a</code>, <code>b</code>, <code>k</code> and <code>v</code> stand for any type, and <code>n</code> for <code>int</code> or <code>float</code>. <code>a?</code> is an <a href="errors.html#values-that-may-be-missing">optional</a>, and <code>a ! e</code> a <a href="errors.html#operations-that-may-fail">result</a>. Where a function has several lines, it accepts any of those forms.</p>
+<h2 id="lists"><a class="hash" href="#lists" aria-label="Link to this section">#</a>Lists</h2>
+<p>These take a list first, so they work as <a href="pipelines.html">pipeline</a> steps. None of them changes the list it's given.</p>
+<h3 id="map"><a class="hash" href="#map" aria-label="Link to this section">#</a><code>map</code></h3><div class="sig"><code>map([a], a <i class=pun>-&gt;</i> b) <i class=pun>-&gt;</i> [b]</code></div>
+<p>A new list with the function applied to each item.</p>
+<div class="ex"><pre><code class="jabr">print([<i class=num>1</i>, <i class=num>2</i>, <i class=num>3</i>] <i class=pun>|</i> map (x <i class=pun>-&gt;</i> x * <i class=num>10</i>))
+print([<i class=str>"a"</i>, <i class=str>"b"</i>] <i class=pun>|</i> map .upper)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>[10, 20, 30]
+["A", "B"]</pre></div></div>
+<h3 id="where"><a class="hash" href="#where" aria-label="Link to this section">#</a><code>where</code></h3><div class="sig"><code>where([a], a <i class=pun>-&gt;</i> <i class=typ>bool</i>) <i class=pun>-&gt;</i> [a]</code></div>
+<p>The items for which the function gives <code>true</code>.</p>
+<div class="ex"><pre><code class="jabr">print([<i class=num>5</i>, <i class=num>12</i>, <i class=num>8</i>] <i class=pun>|</i> <i class=kw>where</i> (x <i class=pun>-&gt;</i> x &gt; <i class=num>6</i>))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>[12, 8]</pre></div></div>
+<h3 id="reduce"><a class="hash" href="#reduce" aria-label="Link to this section">#</a><code>reduce</code></h3><div class="sig"><code>reduce([a], b, (b, a) <i class=pun>-&gt;</i> b) <i class=pun>-&gt;</i> b</code></div>
+<p>Combines the items into one value. It starts with the second argument, and calls the function with the value so far and each item.</p>
+<div class="ex"><pre><code class="jabr">print([<i class=num>1</i>, <i class=num>2</i>, <i class=num>3</i>, <i class=num>4</i>] <i class=pun>|</i> reduce <i class=num>1</i> ((product, x) <i class=pun>-&gt;</i> product * x))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>24</pre></div></div>
+<h3 id="sort"><a class="hash" href="#sort" aria-label="Link to this section">#</a><code>sort</code></h3><div class="sig"><code>sort([a]) <i class=pun>-&gt;</i> [a]</code></div>
+<p>The items in order, smallest first. Works on numbers, text and tuples.</p>
+<div class="ex"><pre><code class="jabr">print([<i class=num>3</i>, <i class=num>1</i>, <i class=num>2</i>] <i class=pun>|</i> sort, [<i class=str>"pear"</i>, <i class=str>"fig"</i>] <i class=pun>|</i> sort)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>[1, 2, 3] ["fig", "pear"]</pre></div></div>
+<h3 id="sort-desc"><a class="hash" href="#sort-desc" aria-label="Link to this section">#</a><code>sort_desc</code></h3><div class="sig"><code>sort_desc([a]) <i class=pun>-&gt;</i> [a]</code></div>
+<p>The items in order, largest first.</p>
+<div class="ex"><pre><code class="jabr">print([<i class=num>3</i>, <i class=num>1</i>, <i class=num>2</i>] <i class=pun>|</i> sort_desc)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>[3, 2, 1]</pre></div></div>
+<h3 id="sort-by"><a class="hash" href="#sort-by" aria-label="Link to this section">#</a><code>sort_by</code></h3><div class="sig"><code>sort_by([a], a <i class=pun>-&gt;</i> b) <i class=pun>-&gt;</i> [a]</code></div>
+<p>The items, ordered by what the function gives for each. Items that tie keep their order.</p>
+<div class="ex"><pre><code class="jabr">print([<i class=str>"pear"</i>, <i class=str>"fig"</i>, <i class=str>"apple"</i>] <i class=pun>|</i> sort_by .len)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>["fig", "pear", "apple"]</pre></div></div>
+<h3 id="sort-desc-by"><a class="hash" href="#sort-desc-by" aria-label="Link to this section">#</a><code>sort_desc_by</code></h3><div class="sig"><code>sort_desc_by([a], a <i class=pun>-&gt;</i> b) <i class=pun>-&gt;</i> [a]</code></div>
+<p>Like <code>sort_by</code>, largest first. Items that tie keep their order.</p>
+<div class="ex"><pre><code class="jabr">print([(<i class=str>"a"</i>, <i class=num>1</i>), (<i class=str>"b"</i>, <i class=num>3</i>), (<i class=str>"c"</i>, <i class=num>2</i>)] <i class=pun>|</i> sort_desc_by .<i class=num>1</i>)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>[("b", 3), ("c", 2), ("a", 1)]</pre></div></div>
+<h3 id="take"><a class="hash" href="#take" aria-label="Link to this section">#</a><code>take</code></h3><div class="sig"><code>take([a], <i class=typ>int</i>) <i class=pun>-&gt;</i> [a]</code></div>
+<p>The first items, up to the given number.</p>
+<div class="ex"><pre><code class="jabr">print([<i class=num>1</i>, <i class=num>2</i>, <i class=num>3</i>, <i class=num>4</i>] <i class=pun>|</i> take <i class=num>2</i>, [<i class=num>1</i>] <i class=pun>|</i> take <i class=num>5</i>)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>[1, 2] [1]</pre></div></div>
+<h3 id="skip"><a class="hash" href="#skip" aria-label="Link to this section">#</a><code>skip</code></h3><div class="sig"><code>skip([a], <i class=typ>int</i>) <i class=pun>-&gt;</i> [a]</code></div>
+<p>Everything after the first items.</p>
+<div class="ex"><pre><code class="jabr">print([<i class=num>1</i>, <i class=num>2</i>, <i class=num>3</i>, <i class=num>4</i>] <i class=pun>|</i> skip <i class=num>3</i>)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>[4]</pre></div></div>
+<h3 id="first"><a class="hash" href="#first" aria-label="Link to this section">#</a><code>first</code></h3><div class="sig"><code>first([a]) <i class=pun>-&gt;</i> a?</code></div>
+<p>The first item, or <code>none</code> if the list is empty.</p>
+<div class="ex"><pre><code class="jabr">print(first([<i class=num>7</i>, <i class=num>8</i>]))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>7</pre></div></div>
+<h3 id="last"><a class="hash" href="#last" aria-label="Link to this section">#</a><code>last</code></h3><div class="sig"><code>last([a]) <i class=pun>-&gt;</i> a?</code></div>
+<p>The last item, or <code>none</code> if the list is empty.</p>
+<div class="ex"><pre><code class="jabr">print(last([<i class=num>7</i>, <i class=num>8</i>]))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>8</pre></div></div>
+<h3 id="find"><a class="hash" href="#find" aria-label="Link to this section">#</a><code>find</code></h3><div class="sig"><code>find([a], a <i class=pun>-&gt;</i> <i class=typ>bool</i>) <i class=pun>-&gt;</i> a?</code></div>
+<p>The first item for which the function gives <code>true</code>, or <code>none</code>.</p>
+<div class="ex"><pre><code class="jabr">print([<i class=num>5</i>, <i class=num>12</i>, <i class=num>8</i>] <i class=pun>|</i> find (x <i class=pun>-&gt;</i> x &gt; <i class=num>6</i>))
+print([<i class=num>5</i>, <i class=num>12</i>, <i class=num>8</i>] <i class=pun>|</i> find (x <i class=pun>-&gt;</i> x &gt; <i class=num>50</i>))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>12
+none</pre></div></div>
+<h3 id="any"><a class="hash" href="#any" aria-label="Link to this section">#</a><code>any</code></h3><div class="sig"><code>any([a], a <i class=pun>-&gt;</i> <i class=typ>bool</i>) <i class=pun>-&gt;</i> <i class=typ>bool</i></code></div>
+<p>Whether the function gives <code>true</code> for at least one item. <code>false</code> for an empty list.</p>
+<div class="ex"><pre><code class="jabr">print([<i class=num>1</i>, <i class=num>2</i>] <i class=pun>|</i> <i class=typ>any</i> (x <i class=pun>-&gt;</i> x &gt; <i class=num>1</i>))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>true</pre></div></div>
+<h3 id="all"><a class="hash" href="#all" aria-label="Link to this section">#</a><code>all</code></h3><div class="sig"><code>all([a], a <i class=pun>-&gt;</i> <i class=typ>bool</i>) <i class=pun>-&gt;</i> <i class=typ>bool</i></code></div>
+<p>Whether the function gives <code>true</code> for every item. <code>true</code> for an empty list.</p>
+<div class="ex"><pre><code class="jabr">print([<i class=num>1</i>, <i class=num>2</i>] <i class=pun>|</i> all (x <i class=pun>-&gt;</i> x &gt; <i class=num>1</i>))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>false</pre></div></div>
+<h3 id="count"><a class="hash" href="#count" aria-label="Link to this section">#</a><code>count</code></h3><div class="sig"><code>count([a]) <i class=pun>-&gt;</i> <i class=typ>int</i></code><code>count([a], a <i class=pun>-&gt;</i> <i class=typ>bool</i>) <i class=pun>-&gt;</i> <i class=typ>int</i></code></div>
+<p>How many items there are, or how many the function gives <code>true</code> for.</p>
+<div class="ex"><pre><code class="jabr">print([<i class=num>4</i>, <i class=num>7</i>, <i class=num>9</i>] <i class=pun>|</i> count, [<i class=num>4</i>, <i class=num>7</i>, <i class=num>9</i>] <i class=pun>|</i> count (x <i class=pun>-&gt;</i> x % <i class=num>2</i> == <i class=num>1</i>))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>3 2</pre></div></div>
+<h3 id="sum"><a class="hash" href="#sum" aria-label="Link to this section">#</a><code>sum</code></h3><div class="sig"><code>sum([n]) <i class=pun>-&gt;</i> n</code></div>
+<p>The items added up. 0 for an empty list.</p>
+<div class="ex"><pre><code class="jabr">print([<i class=num>1</i>, <i class=num>2</i>, <i class=num>3</i>] <i class=pun>|</i> sum, [<i class=num>0.5</i>, <i class=num>1.5</i>] <i class=pun>|</i> sum)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>6 2.0</pre></div></div>
+<h3 id="min"><a class="hash" href="#min" aria-label="Link to this section">#</a><code>min</code></h3><div class="sig"><code>min([a]) <i class=pun>-&gt;</i> a</code><code>min(n, n) <i class=pun>-&gt;</i> n</code></div>
+<p>The smallest item, or the smaller of two numbers. An empty list is an error.</p>
+<div class="ex"><pre><code class="jabr">print([<i class=num>3</i>, <i class=num>1</i>, <i class=num>2</i>] <i class=pun>|</i> min, min(<i class=num>4</i>, <i class=num>9</i>))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>1 4</pre></div></div>
+<h3 id="max"><a class="hash" href="#max" aria-label="Link to this section">#</a><code>max</code></h3><div class="sig"><code>max([a]) <i class=pun>-&gt;</i> a</code><code>max(n, n) <i class=pun>-&gt;</i> n</code></div>
+<p>The largest item, or the larger of two numbers. An empty list is an error.</p>
+<div class="ex"><pre><code class="jabr">print([<i class=num>3</i>, <i class=num>1</i>, <i class=num>2</i>] <i class=pun>|</i> max, max(<i class=num>4</i>, <i class=num>9</i>))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>3 9</pre></div></div>
+<h3 id="group-by"><a class="hash" href="#group-by" aria-label="Link to this section">#</a><code>group_by</code></h3><div class="sig"><code>group_by([a], a <i class=pun>-&gt;</i> b) <i class=pun>-&gt;</i> {b: [a]}</code></div>
+<p>A map from what the function gives to the list of items that gave it, in the order first seen.</p>
+<div class="ex"><pre><code class="jabr">print([<i class=str>"ant"</i>, <i class=str>"bee"</i>, <i class=str>"ape"</i>] <i class=pun>|</i> group_by (w <i class=pun>-&gt;</i> w[<i class=num>0</i>]))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>{"a": ["ant", "ape"], "b": ["bee"]}</pre></div></div>
+<h3 id="count-by"><a class="hash" href="#count-by" aria-label="Link to this section">#</a><code>count_by</code></h3><div class="sig"><code>count_by([a]) <i class=pun>-&gt;</i> {a: <i class=typ>int</i>}</code><code>count_by([a], a <i class=pun>-&gt;</i> b) <i class=pun>-&gt;</i> {b: <i class=typ>int</i>}</code></div>
+<p>A map from each item to how often it occurs, or from what the function gives to how many items gave it.</p>
+<div class="ex"><pre><code class="jabr">print(<i class=str>"to be or not to be"</i>.split <i class=pun>|</i> count_by)
+print([<i class=num>1</i>, <i class=num>2</i>, <i class=num>3</i>, <i class=num>4</i>, <i class=num>5</i>] <i class=pun>|</i> count_by (x <i class=pun>-&gt;</i> x % <i class=num>2</i> == <i class=num>0</i>))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>{"to": 2, "be": 2, "or": 1, "not": 1}
+{false: 3, true: 2}</pre></div></div>
+<h3 id="unique"><a class="hash" href="#unique" aria-label="Link to this section">#</a><code>unique</code></h3><div class="sig"><code>unique([a]) <i class=pun>-&gt;</i> [a]</code></div>
+<p>The items without repeats, in the order first seen.</p>
+<div class="ex"><pre><code class="jabr">print([<i class=num>3</i>, <i class=num>1</i>, <i class=num>3</i>, <i class=num>2</i>, <i class=num>1</i>] <i class=pun>|</i> unique)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>[3, 1, 2]</pre></div></div>
+<h3 id="reverse"><a class="hash" href="#reverse" aria-label="Link to this section">#</a><code>reverse</code></h3><div class="sig"><code>reverse(a) <i class=pun>-&gt;</i> a</code></div>
+<p>The list, or a string, backwards.</p>
+<div class="ex"><pre><code class="jabr">print([<i class=num>1</i>, <i class=num>2</i>, <i class=num>3</i>] <i class=pun>|</i> reverse, <i class=str>"abc"</i> <i class=pun>|</i> reverse)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>[3, 2, 1] cba</pre></div></div>
+<h3 id="zip"><a class="hash" href="#zip" aria-label="Link to this section">#</a><code>zip</code></h3><div class="sig"><code>zip([a], [b]) <i class=pun>-&gt;</i> [(a, b)]</code></div>
+<p>Pairs of items from two lists. Stops at the end of the shorter one.</p>
+<div class="ex"><pre><code class="jabr">print(zip([<i class=str>"a"</i>, <i class=str>"b"</i>, <i class=str>"c"</i>], [<i class=num>1</i>, <i class=num>2</i>]))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>[("a", 1), ("b", 2)]</pre></div></div>
+<h3 id="enumerate"><a class="hash" href="#enumerate" aria-label="Link to this section">#</a><code>enumerate</code></h3><div class="sig"><code>enumerate([a]) <i class=pun>-&gt;</i> [(<i class=typ>int</i>, a)]</code></div>
+<p>Pairs of position and item, counting from 0.</p>
+<div class="ex"><pre><code class="jabr">print([<i class=str>"a"</i>, <i class=str>"b"</i>] <i class=pun>|</i> enumerate)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>[(0, "a"), (1, "b")]</pre></div></div>
+<h3 id="flat"><a class="hash" href="#flat" aria-label="Link to this section">#</a><code>flat</code></h3><div class="sig"><code>flat([[a]]) <i class=pun>-&gt;</i> [a]</code></div>
+<p>One list from a list of lists.</p>
+<div class="ex"><pre><code class="jabr">print([[<i class=num>1</i>, <i class=num>2</i>], [], [<i class=num>3</i>]] <i class=pun>|</i> flat)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>[1, 2, 3]</pre></div></div>
+<h3 id="somes"><a class="hash" href="#somes" aria-label="Link to this section">#</a><code>somes</code></h3><div class="sig"><code>somes([a?]) <i class=pun>-&gt;</i> [a]</code></div>
+<p>The values of a list of optionals, without the <code>none</code>s.</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>let</i> answers: [<i class=typ>int</i>?] = [<i class=num>1</i>, <i class=lit>none</i>, <i class=num>3</i>]
+print(answers <i class=pun>|</i> somes)
+
+<i class=kw>fn</i> number(t: <i class=typ>str</i>) <i class=pun>-&gt;</i> <i class=typ>int</i>? = <i class=kw>if</i> t.is_digits <i class=kw>then</i> int(t) <i class=kw>else</i> <i class=lit>none</i>
+
+print([<i class=str>"12"</i>, <i class=str>"x"</i>, <i class=str>"7"</i>] <i class=pun>|</i> map number <i class=pun>|</i> somes)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>[1, 3]
+[12, 7]</pre></div></div>
+<h3 id="range"><a class="hash" href="#range" aria-label="Link to this section">#</a><code>range</code></h3><div class="sig"><code>range(<i class=typ>int</i>) <i class=pun>-&gt;</i> [<i class=typ>int</i>]</code><code>range(<i class=typ>int</i>, <i class=typ>int</i>) <i class=pun>-&gt;</i> [<i class=typ>int</i>]</code><code>range(<i class=typ>int</i>, <i class=typ>int</i>, <i class=typ>int</i>) <i class=pun>-&gt;</i> [<i class=typ>int</i>]</code></div>
+<p>Whole numbers: up to an end, from a start to an end, or with a step. The end isn't included.</p>
+<div class="ex"><pre><code class="jabr">print(range(<i class=num>4</i>), range(<i class=num>2</i>, <i class=num>5</i>), range(<i class=num>10</i>, <i class=num>0</i>, -<i class=num>4</i>))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>[0, 1, 2, 3] [2, 3, 4] [10, 6, 2]</pre></div></div>
+<h2 id="lists-maps-and-text"><a class="hash" href="#lists-maps-and-text" aria-label="Link to this section">#</a>Lists, maps and text</h2>
+<p>These work on more than one kind of value.</p>
+<h3 id="len"><a class="hash" href="#len" aria-label="Link to this section">#</a><code>len</code></h3><div class="sig"><code>len(a) <i class=pun>-&gt;</i> <i class=typ>int</i></code></div>
+<p>How many items a list or map has, or how many characters a string has.</p>
+<div class="ex"><pre><code class="jabr">print(len([<i class=num>1</i>, <i class=num>2</i>]), len({<i class=str>"a"</i>: <i class=num>1</i>}), len(<i class=str>"héllo"</i>))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>2 1 5</pre></div></div>
+<h3 id="is-empty"><a class="hash" href="#is-empty" aria-label="Link to this section">#</a><code>is_empty</code></h3><div class="sig"><code>is_empty(a) <i class=pun>-&gt;</i> <i class=typ>bool</i></code></div>
+<p>Whether there's nothing in it.</p>
+<div class="ex"><pre><code class="jabr">print([<i class=num>1</i>] <i class=pun>|</i> is_empty, <i class=str>""</i>.is_empty)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>false true</pre></div></div>
+<h3 id="contains"><a class="hash" href="#contains" aria-label="Link to this section">#</a><code>contains</code></h3><div class="sig"><code>contains(a, b) <i class=pun>-&gt;</i> <i class=typ>bool</i></code></div>
+<p>Whether a list has an item, a map has a key, or a string has a part. The same as <code>x in xs</code>.</p>
+<div class="ex"><pre><code class="jabr">print([<i class=num>1</i>, <i class=num>2</i>].contains(<i class=num>2</i>), {<i class=str>"a"</i>: <i class=num>1</i>}.contains(<i class=str>"b"</i>), <i class=str>"hello"</i>.contains(<i class=str>"ell"</i>))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>true false true</pre></div></div>
+<h3 id="get"><a class="hash" href="#get" aria-label="Link to this section">#</a><code>get</code></h3><div class="sig"><code>get({k: v}, k) <i class=pun>-&gt;</i> v?</code><code>get([a], <i class=typ>int</i>) <i class=pun>-&gt;</i> a?</code><code>get(<i class=typ>str</i>, <i class=typ>int</i>) <i class=pun>-&gt;</i> <i class=typ>str</i>?</code></div>
+<p>The item at a position or key, or <code>none</code> if there isn't one. Negative positions count from the end.</p>
+<div class="ex"><pre><code class="jabr">print(get([<i class=num>1</i>, <i class=num>2</i>], <i class=num>0</i>), get([<i class=num>1</i>, <i class=num>2</i>], <i class=num>5</i>), get({<i class=str>"a"</i>: <i class=num>1</i>}, <i class=str>"b"</i>), get(<i class=str>"abc"</i>, -<i class=num>1</i>))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>1 none none c</pre></div></div>
+<h2 id="maps"><a class="hash" href="#maps" aria-label="Link to this section">#</a>Maps</h2>
+<p>Maps keep the order in which keys were first added.</p>
+<h3 id="keys"><a class="hash" href="#keys" aria-label="Link to this section">#</a><code>keys</code></h3><div class="sig"><code>keys({k: v}) <i class=pun>-&gt;</i> [k]</code></div>
+<p>The keys, as a list.</p>
+<div class="ex"><pre><code class="jabr">print({<i class=str>"a"</i>: <i class=num>1</i>, <i class=str>"b"</i>: <i class=num>2</i>}.keys)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>["a", "b"]</pre></div></div>
+<h3 id="values"><a class="hash" href="#values" aria-label="Link to this section">#</a><code>values</code></h3><div class="sig"><code>values({k: v}) <i class=pun>-&gt;</i> [v]</code></div>
+<p>The values, as a list.</p>
+<div class="ex"><pre><code class="jabr">print({<i class=str>"a"</i>: <i class=num>1</i>, <i class=str>"b"</i>: <i class=num>2</i>}.values)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>[1, 2]</pre></div></div>
+<h3 id="items"><a class="hash" href="#items" aria-label="Link to this section">#</a><code>items</code></h3><div class="sig"><code>items({k: v}) <i class=pun>-&gt;</i> [(k, v)]</code></div>
+<p>The pairs of key and value, as a list of tuples.</p>
+<div class="ex"><pre><code class="jabr">print({<i class=str>"a"</i>: <i class=num>1</i>, <i class=str>"b"</i>: <i class=num>2</i>}.items)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>[("a", 1), ("b", 2)]</pre></div></div>
+<h3 id="to-map"><a class="hash" href="#to-map" aria-label="Link to this section">#</a><code>to_map</code></h3><div class="sig"><code>to_map([(k, v)]) <i class=pun>-&gt;</i> {k: v}</code></div>
+<p>A map from a list of pairs. If a key is repeated, its last value counts.</p>
+<div class="ex"><pre><code class="jabr">print([(<i class=str>"a"</i>, <i class=num>1</i>), (<i class=str>"b"</i>, <i class=num>2</i>), (<i class=str>"a"</i>, <i class=num>9</i>)] <i class=pun>|</i> to_map)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>{"a": 9, "b": 2}</pre></div></div>
+<h3 id="put"><a class="hash" href="#put" aria-label="Link to this section">#</a><code>put</code></h3><div class="sig"><code>put({k: v}, k, v) <i class=pun>-&gt;</i> {k: v}</code></div>
+<p>A copy of the map with a key added or changed.</p>
+<div class="ex"><pre><code class="jabr">print({<i class=str>"a"</i>: <i class=num>1</i>} <i class=pun>|</i> put <i class=str>"b"</i> <i class=num>2</i>)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>{"a": 1, "b": 2}</pre></div></div>
+<h3 id="remove"><a class="hash" href="#remove" aria-label="Link to this section">#</a><code>remove</code></h3><div class="sig"><code>remove({k: v}, k) <i class=pun>-&gt;</i> {k: v}</code></div>
+<p>A copy of the map without a key. Nothing happens if it isn't there.</p>
+<div class="ex"><pre><code class="jabr">print({<i class=str>"a"</i>: <i class=num>1</i>, <i class=str>"b"</i>: <i class=num>2</i>} <i class=pun>|</i> remove <i class=str>"a"</i>)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>{"b": 2}</pre></div></div>
+<h2 id="text"><a class="hash" href="#text" aria-label="Link to this section">#</a>Text</h2>
+<p>Positions and lengths count characters, not bytes.</p>
+<h3 id="split"><a class="hash" href="#split" aria-label="Link to this section">#</a><code>split</code></h3><div class="sig"><code>split(<i class=typ>str</i>) <i class=pun>-&gt;</i> [<i class=typ>str</i>]</code><code>split(<i class=typ>str</i>, <i class=typ>str</i>) <i class=pun>-&gt;</i> [<i class=typ>str</i>]</code></div>
+<p>The parts between separators. Without a separator, the words: any spaces and line ends separate them.</p>
+<div class="ex"><pre><code class="jabr">print(<i class=str>"a,b,,c"</i>.split(<i class=str>","</i>), <i class=str>"  two  words "</i>.split)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>["a", "b", "", "c"] ["two", "words"]</pre></div></div>
+<h3 id="join"><a class="hash" href="#join" aria-label="Link to this section">#</a><code>join</code></h3><div class="sig"><code>join([<i class=typ>str</i>]) <i class=pun>-&gt;</i> <i class=typ>str</i></code><code>join([<i class=typ>str</i>], <i class=typ>str</i>) <i class=pun>-&gt;</i> <i class=typ>str</i></code></div>
+<p>One string from a list of strings, with a separator between them if you give one.</p>
+<div class="ex"><pre><code class="jabr">print([<i class=str>"a"</i>, <i class=str>"b"</i>] <i class=pun>|</i> join <i class=str>", "</i>, [<i class=str>"a"</i>, <i class=str>"b"</i>] <i class=pun>|</i> join)
+print([<i class=num>1</i>, <i class=num>2</i>] <i class=pun>|</i> map <i class=typ>str</i> <i class=pun>|</i> join <i class=str>"-"</i>)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>a, b ab
+1-2</pre></div></div>
+<h3 id="lines"><a class="hash" href="#lines" aria-label="Link to this section">#</a><code>lines</code></h3><div class="sig"><code>lines(<i class=typ>str</i>) <i class=pun>-&gt;</i> [<i class=typ>str</i>]</code></div>
+<p>The lines of a text, without the line ends.</p>
+<div class="ex"><pre><code class="jabr">print(<i class=str>"one\ntwo"</i>.lines)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>["one", "two"]</pre></div></div>
+<h3 id="chars"><a class="hash" href="#chars" aria-label="Link to this section">#</a><code>chars</code></h3><div class="sig"><code>chars(<i class=typ>str</i>) <i class=pun>-&gt;</i> [<i class=typ>str</i>]</code></div>
+<p>The characters, as a list of strings.</p>
+<div class="ex"><pre><code class="jabr">print(<i class=str>"abc"</i>.chars)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>["a", "b", "c"]</pre></div></div>
+<h3 id="lower"><a class="hash" href="#lower" aria-label="Link to this section">#</a><code>lower</code></h3><div class="sig"><code>lower(<i class=typ>str</i>) <i class=pun>-&gt;</i> <i class=typ>str</i></code></div>
+<p>In lowercase.</p>
+<div class="ex"><pre><code class="jabr">print(<i class=str>"Hello"</i>.lower)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>hello</pre></div></div>
+<h3 id="upper"><a class="hash" href="#upper" aria-label="Link to this section">#</a><code>upper</code></h3><div class="sig"><code>upper(<i class=typ>str</i>) <i class=pun>-&gt;</i> <i class=typ>str</i></code></div>
+<p>In uppercase.</p>
+<div class="ex"><pre><code class="jabr">print(<i class=str>"Hello"</i>.upper)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>HELLO</pre></div></div>
+<h3 id="trim"><a class="hash" href="#trim" aria-label="Link to this section">#</a><code>trim</code></h3><div class="sig"><code>trim(<i class=typ>str</i>) <i class=pun>-&gt;</i> <i class=typ>str</i></code></div>
+<p>Without the spaces and line ends at both ends.</p>
+<div class="ex"><pre><code class="jabr">print(<i class=str>"["</i> + <i class=str>"  hi "</i>.trim + <i class=str>"]"</i>)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>[hi]</pre></div></div>
+<h3 id="replace"><a class="hash" href="#replace" aria-label="Link to this section">#</a><code>replace</code></h3><div class="sig"><code>replace(<i class=typ>str</i>, <i class=typ>str</i>, <i class=typ>str</i>) <i class=pun>-&gt;</i> <i class=typ>str</i></code></div>
+<p>With every occurrence of one string replaced by another.</p>
+<div class="ex"><pre><code class="jabr">print(<i class=str>"a-b-c"</i>.replace(<i class=str>"-"</i>, <i class=str>"+"</i>))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>a+b+c</pre></div></div>
+<h3 id="starts-with"><a class="hash" href="#starts-with" aria-label="Link to this section">#</a><code>starts_with</code></h3><div class="sig"><code>starts_with(<i class=typ>str</i>, <i class=typ>str</i>) <i class=pun>-&gt;</i> <i class=typ>bool</i></code></div>
+<p>Whether the text starts with a string.</p>
+<div class="ex"><pre><code class="jabr">print(<i class=str>"jabr.toml"</i>.starts_with(<i class=str>"jabr"</i>))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>true</pre></div></div>
+<h3 id="ends-with"><a class="hash" href="#ends-with" aria-label="Link to this section">#</a><code>ends_with</code></h3><div class="sig"><code>ends_with(<i class=typ>str</i>, <i class=typ>str</i>) <i class=pun>-&gt;</i> <i class=typ>bool</i></code></div>
+<p>Whether the text ends with a string.</p>
+<div class="ex"><pre><code class="jabr">print(<i class=str>"jabr.toml"</i>.ends_with(<i class=str>".toml"</i>))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>true</pre></div></div>
+<h3 id="is-digits"><a class="hash" href="#is-digits" aria-label="Link to this section">#</a><code>is_digits</code></h3><div class="sig"><code>is_digits(<i class=typ>str</i>) <i class=pun>-&gt;</i> <i class=typ>bool</i></code></div>
+<p>Whether it's one or more digits 0 to 9, and nothing else. Check this before <code>int(text)</code>.</p>
+<div class="ex"><pre><code class="jabr">print(<i class=str>"42"</i>.is_digits, <i class=str>"-4"</i>.is_digits, <i class=str>""</i>.is_digits)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>true false false</pre></div></div>
+<h3 id="is-letters"><a class="hash" href="#is-letters" aria-label="Link to this section">#</a><code>is_letters</code></h3><div class="sig"><code>is_letters(<i class=typ>str</i>) <i class=pun>-&gt;</i> <i class=typ>bool</i></code></div>
+<p>Whether it's one or more letters, of any alphabet, and nothing else.</p>
+<div class="ex"><pre><code class="jabr">print(<i class=str>"héllo"</i>.is_letters, <i class=str>"a1"</i>.is_letters)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>true false</pre></div></div>
+<h2 id="numbers"><a class="hash" href="#numbers" aria-label="Link to this section">#</a>Numbers</h2>
+<p><code>+</code>, <code>-</code>, <code>*</code>, <code>/</code> and <code>%</code> are <a href="values.html#numbers">operators</a>.</p>
+<h3 id="div"><a class="hash" href="#div" aria-label="Link to this section">#</a><code>div</code></h3><div class="sig"><code>div(<i class=typ>int</i>, <i class=typ>int</i>) <i class=pun>-&gt;</i> <i class=typ>int</i></code></div>
+<p>Whole-number division, rounded down. Dividing by 0 is an error.</p>
+<div class="ex"><pre><code class="jabr">print(div(<i class=num>7</i>, <i class=num>2</i>), div(-<i class=num>7</i>, <i class=num>2</i>))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>3 -4</pre></div></div>
+<h3 id="abs"><a class="hash" href="#abs" aria-label="Link to this section">#</a><code>abs</code></h3><div class="sig"><code>abs(n) <i class=pun>-&gt;</i> n</code></div>
+<p>Without the sign.</p>
+<div class="ex"><pre><code class="jabr">print(abs(-<i class=num>3</i>), abs(<i class=num>2.5</i>))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>3 2.5</pre></div></div>
+<h3 id="round"><a class="hash" href="#round" aria-label="Link to this section">#</a><code>round</code></h3><div class="sig"><code>round(n) <i class=pun>-&gt;</i> <i class=typ>int</i></code><code>round(n, <i class=typ>int</i>) <i class=pun>-&gt;</i> <i class=typ>float</i></code></div>
+<p>The nearest whole number, or rounded to a number of decimals. A value exactly halfway goes to the even neighbour.</p>
+<div class="ex"><pre><code class="jabr">print(round(<i class=num>2.6</i>), round(<i class=num>3.14159</i>, <i class=num>2</i>), round(<i class=num>2.5</i>), round(<i class=num>3.5</i>))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>3 3.14 2 4</pre></div></div>
+<h3 id="floor"><a class="hash" href="#floor" aria-label="Link to this section">#</a><code>floor</code></h3><div class="sig"><code>floor(n) <i class=pun>-&gt;</i> <i class=typ>int</i></code></div>
+<p>Rounded down to a whole number.</p>
+<div class="ex"><pre><code class="jabr">print(floor(<i class=num>2.7</i>), floor(-<i class=num>2.1</i>))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>2 -3</pre></div></div>
+<h3 id="ceil"><a class="hash" href="#ceil" aria-label="Link to this section">#</a><code>ceil</code></h3><div class="sig"><code>ceil(n) <i class=pun>-&gt;</i> <i class=typ>int</i></code></div>
+<p>Rounded up to a whole number.</p>
+<div class="ex"><pre><code class="jabr">print(ceil(<i class=num>2.1</i>), ceil(-<i class=num>2.7</i>))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>3 -2</pre></div></div>
+<h3 id="sqrt"><a class="hash" href="#sqrt" aria-label="Link to this section">#</a><code>sqrt</code></h3><div class="sig"><code>sqrt(n) <i class=pun>-&gt;</i> <i class=typ>float</i></code></div>
+<p>The square root. A negative number is an error.</p>
+<div class="ex"><pre><code class="jabr">print(sqrt(<i class=num>16</i>), sqrt(<i class=num>2.0</i>))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>4.0 1.4142135623730951</pre></div></div>
+<h3 id="pow"><a class="hash" href="#pow" aria-label="Link to this section">#</a><code>pow</code></h3><div class="sig"><code>pow(n, n) <i class=pun>-&gt;</i> n</code></div>
+<p>The first number to the power of the second.</p>
+<div class="ex"><pre><code class="jabr">print(pow(<i class=num>2</i>, <i class=num>10</i>), pow(<i class=num>2.0</i>, <i class=num>0.5</i>))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>1024 1.4142135623730951</pre></div></div>
+<h2 id="converting"><a class="hash" href="#converting" aria-label="Link to this section">#</a>Converting</h2>
+<h3 id="str"><a class="hash" href="#str" aria-label="Link to this section">#</a><code>str</code></h3><div class="sig"><code>str(a) <i class=pun>-&gt;</i> <i class=typ>str</i></code></div>
+<p>Any value as text, as <code>print</code> would show it.</p>
+<div class="ex"><pre><code class="jabr">print(str(<i class=num>42</i>) + <i class=str>"!"</i>, str([<i class=num>1</i>, <i class=num>2</i>]))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>42! [1, 2]</pre></div></div>
+<h3 id="int"><a class="hash" href="#int" aria-label="Link to this section">#</a><code>int</code></h3><div class="sig"><code>int(a) <i class=pun>-&gt;</i> <i class=typ>int</i></code></div>
+<p>A whole number from text or a float. The fraction of a float is cut off. Text that isn't a whole number is an error.</p>
+<div class="ex"><pre><code class="jabr">print(int(<i class=str>"42"</i>) + <i class=num>1</i>, int(<i class=num>2.9</i>), int(-<i class=num>2.9</i>))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>43 2 -2</pre></div></div>
+<h3 id="float"><a class="hash" href="#float" aria-label="Link to this section">#</a><code>float</code></h3><div class="sig"><code>float(a) <i class=pun>-&gt;</i> <i class=typ>float</i></code></div>
+<p>A float from text or a whole number.</p>
+<div class="ex"><pre><code class="jabr">print(float(<i class=str>"2.5"</i>) * <i class=num>2</i>, float(<i class=num>3</i>))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>5.0 3.0</pre></div></div>
+<h3 id="type-of"><a class="hash" href="#type-of" aria-label="Link to this section">#</a><code>type_of</code></h3><div class="sig"><code>type_of(a) <i class=pun>-&gt;</i> <i class=typ>str</i></code></div>
+<p>The name of a value's type, as text.</p>
+<div class="ex"><pre><code class="jabr">print(type_of(<i class=num>1</i>), type_of(<i class=str>"a"</i>), type_of([<i class=num>1</i>]))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>int str list</pre></div></div>
+<h2 id="results-and-optionals"><a class="hash" href="#results-and-optionals" aria-label="Link to this section">#</a>Results and optionals</h2>
+<p>See <a href="errors.html">Missing values and errors</a>.</p>
+<h3 id="ok"><a class="hash" href="#ok" aria-label="Link to this section">#</a><code>Ok</code></h3><div class="sig"><code>Ok(a) <i class=pun>-&gt;</i> a ! b</code></div>
+<p>A success, for a function that returns <code>T ! E</code>. Returning the plain value does the same.</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>fn</i> half(n: <i class=typ>int</i>) <i class=pun>-&gt;</i> <i class=typ>int</i> ! <i class=typ>str</i> =
+  <i class=kw>if</i> n % <i class=num>2</i> == <i class=num>0</i> <i class=kw>then</i> <i class=typ>Ok</i>(div(n, <i class=num>2</i>)) <i class=kw>else</i> <i class=typ>Err</i>(<i class=str>"<i class=in>{n}</i> is odd"</i>)
+
+print(half(<i class=num>8</i>))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>Ok(4)</pre></div></div>
+<h3 id="err"><a class="hash" href="#err" aria-label="Link to this section">#</a><code>Err</code></h3><div class="sig"><code>Err(e) <i class=pun>-&gt;</i> b ! e</code></div>
+<p>An error, for a function that returns <code>T ! E</code>.</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>fn</i> half(n: <i class=typ>int</i>) <i class=pun>-&gt;</i> <i class=typ>int</i> ! <i class=typ>str</i> =
+  <i class=kw>if</i> n % <i class=num>2</i> == <i class=num>0</i> <i class=kw>then</i> <i class=typ>Ok</i>(div(n, <i class=num>2</i>)) <i class=kw>else</i> <i class=typ>Err</i>(<i class=str>"<i class=in>{n}</i> is odd"</i>)
+
+print(half(<i class=num>7</i>))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>Err("7 is odd")</pre></div></div>
+<h3 id="unwrap-or"><a class="hash" href="#unwrap-or" aria-label="Link to this section">#</a><code>unwrap_or</code></h3><div class="sig"><code>unwrap_or(a ! e, a) <i class=pun>-&gt;</i> a</code><code>unwrap_or(a?, a) <i class=pun>-&gt;</i> a</code></div>
+<p>The value inside, or the second argument if there's an error or <code>none</code>.</p>
+<div class="ex"><pre><code class="jabr">print(unwrap_or(first([<i class=num>5</i>]), <i class=num>0</i>), get({<i class=str>"a"</i>: <i class=num>1</i>}, <i class=str>"b"</i>) <i class=pun>|</i> unwrap_or <i class=num>0</i>)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>5 0</pre></div></div>
+<h3 id="unwrap"><a class="hash" href="#unwrap" aria-label="Link to this section">#</a><code>unwrap</code></h3><div class="sig"><code>unwrap(a ! e) <i class=pun>-&gt;</i> a</code><code>unwrap(a?) <i class=pun>-&gt;</i> a</code></div>
+<p>The value inside. An error or <code>none</code> stops the program, so use it only when you're sure.</p>
+<div class="ex"><pre><code class="jabr">print(unwrap(first([<i class=num>5</i>])))</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>5</pre></div></div>
+<h3 id="assert"><a class="hash" href="#assert" aria-label="Link to this section">#</a><code>assert</code></h3><div class="sig"><code>assert(<i class=typ>bool</i>) <i class=pun>-&gt;</i> <i class=lit>none</i></code><code>assert(<i class=typ>bool</i>, <i class=typ>str</i>) <i class=pun>-&gt;</i> <i class=lit>none</i></code></div>
+<p>Stops the program if the condition is false, with the message if you give one.</p>
+<div class="ex"><pre><code class="jabr">assert(<i class=num>1</i> + <i class=num>1</i> == <i class=num>2</i>, <i class=str>"arithmetic is broken"</i>)
+print(<i class=str>"still running"</i>)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>still running</pre></div></div>
+<h3 id="panic"><a class="hash" href="#panic" aria-label="Link to this section">#</a><code>panic</code></h3><div class="sig"><code>panic(a) <i class=pun>-&gt;</i> <i class=typ>any</i></code></div>
+<p>Stops the program with a message.</p>
+<div class="ex"><pre><code class="jabr">panic(<i class=str>"this should never happen"</i>)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res bad"><b>Error</b><pre>main.jabr:1:6: error[E0710]: this should never happen
+  1 | panic("this should never happen")
+    |      ^</pre></div></div>
+<h2 id="screen-keyboard-and-system"><a class="hash" href="#screen-keyboard-and-system" aria-label="Link to this section">#</a>Screen, keyboard and system</h2>
+<p>These need <code>uses io</code> in the function that calls them. Top-level code can call them freely.</p>
+<h3 id="print"><a class="hash" href="#print" aria-label="Link to this section">#</a><code>print</code></h3><div class="sig"><code>print(<i class=typ>any</i>, ...) <i class=pun>-&gt;</i> <i class=lit>none</i> <i class=kw>uses</i> io</code></div>
+<p>Writes its arguments with spaces between them, then a new line. Takes any number of values of any type.</p>
+<div class="ex"><pre><code class="jabr">print(<i class=str>"total:"</i>, <i class=num>3</i>, [<i class=num>1</i>, <i class=num>2</i>], <i class=lit>none</i>)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>total: 3 [1, 2] none</pre></div></div>
+<h3 id="read-line"><a class="hash" href="#read-line" aria-label="Link to this section">#</a><code>read_line</code></h3><div class="sig"><code>read_line() <i class=pun>-&gt;</i> <i class=typ>str</i>? <i class=kw>uses</i> io</code></div>
+<p>One line typed by the user, without the line end, or <code>none</code> at the end of the input.</p>
+<div class="ex"><pre><code class="jabr">print(<i class=str>"What's your name?"</i>)
+<i class=kw>match</i> read_line()
+  <i class=lit>none</i> <i class=pun>-&gt;</i> print(<i class=str>"no answer"</i>)
+  name <i class=pun>-&gt;</i> print(<i class=str>"hello <i class=in>{name}</i>"</i>)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>What's your name?
+no answer</pre></div></div>
+<h3 id="args"><a class="hash" href="#args" aria-label="Link to this section">#</a><code>args</code></h3><div class="sig"><code>args() <i class=pun>-&gt;</i> [<i class=typ>str</i>] <i class=kw>uses</i> io</code></div>
+<p>The arguments after the program's name.</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>match</i> args()
+  [name] <i class=pun>-&gt;</i> print(<i class=str>"hello <i class=in>{name}</i>"</i>)
+  _ <i class=pun>-&gt;</i> print(<i class=str>"usage: jabr run hello.jabr NAME"</i>)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>usage: jabr run hello.jabr NAME</pre></div></div>
+<h3 id="env"><a class="hash" href="#env" aria-label="Link to this section">#</a><code>env</code></h3><div class="sig"><code>env(<i class=typ>str</i>) <i class=pun>-&gt;</i> <i class=typ>str</i>? <i class=kw>uses</i> io</code></div>
+<p>An environment variable, or <code>none</code> if it isn't set.</p>
+<div class="ex"><pre><code class="jabr">print(unwrap_or(env(<i class=str>"NO_SUCH_VARIABLE"</i>), <i class=str>"not set"</i>))</code></pre><div class="acts"><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>not set</pre></div></div>
+<h3 id="now"><a class="hash" href="#now" aria-label="Link to this section">#</a><code>now</code></h3><div class="sig"><code>now() <i class=pun>-&gt;</i> <i class=typ>float</i> <i class=kw>uses</i> io</code></div>
+<p>Seconds since the start of 1970, as a float.</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>let</i> start = now()
+print(now() - start &lt; <i class=num>5.0</i>)</code></pre><div class="acts"><a class="try" target="_blank" rel="noopener" data-try href="playground/index.html">Try it</a><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>true</pre></div></div>
+<h3 id="random"><a class="hash" href="#random" aria-label="Link to this section">#</a><code>random</code></h3><div class="sig"><code>random() <i class=pun>-&gt;</i> <i class=typ>float</i> <i class=kw>uses</i> io</code></div>
+<p>A random float from 0 up to, but not including, 1. For now, only the interpreter has it.</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>let</i> dice = floor(random() * <i class=num>6</i>) + <i class=num>1</i>
+print(dice &gt;= <i class=num>1</i> <i class=kw>and</i> dice &lt;= <i class=num>6</i>)</code></pre><div class="acts"><button type="button" class="copy">Copy</button></div></div>
+<h2 id="files"><a class="hash" href="#files" aria-label="Link to this section">#</a>Files</h2>
+<p>These need <code>uses fs</code>. Text is read and written as UTF-8. When something goes wrong, the error is an <code>IoErr</code>: <code>NotFound(path)</code>, <code>Denied(path)</code> or <code>IoFailed(msg)</code>.</p>
+<h3 id="read-file"><a class="hash" href="#read-file" aria-label="Link to this section">#</a><code>read_file</code></h3><div class="sig"><code>read_file(<i class=typ>str</i>) <i class=pun>-&gt;</i> <i class=typ>str</i> ! <i class=typ>IoErr</i> <i class=kw>uses</i> fs</code></div>
+<p>The whole text of a file.</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>match</i> read_file(<i class=str>"missing.txt"</i>)
+  <i class=typ>Ok</i>(text) <i class=pun>-&gt;</i> print(text)
+  <i class=typ>Err</i>(<i class=typ>NotFound</i>(path)) <i class=pun>-&gt;</i> print(<i class=str>"there's no <i class=in>{path}</i>"</i>)
+  <i class=typ>Err</i>(e) <i class=pun>-&gt;</i> print(<i class=str>"can't read it: <i class=in>{e}</i>"</i>)</code></pre><div class="acts"><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>there's no missing.txt</pre></div></div>
+<h3 id="write-file"><a class="hash" href="#write-file" aria-label="Link to this section">#</a><code>write_file</code></h3><div class="sig"><code>write_file(<i class=typ>str</i>, <i class=typ>str</i>) <i class=pun>-&gt;</i> <i class=lit>none</i> ! <i class=typ>IoErr</i> <i class=kw>uses</i> fs</code></div>
+<p>Writes a file, replacing what was there.</p>
+<div class="ex"><pre><code class="jabr">print(write_file(<i class=str>"note.txt"</i>, <i class=str>"hello\n"</i>))
+print(read_file(<i class=str>"note.txt"</i>))</code></pre><div class="acts"><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>Ok(none)
+Ok("hello\n")</pre></div></div>
+<h3 id="append-file"><a class="hash" href="#append-file" aria-label="Link to this section">#</a><code>append_file</code></h3><div class="sig"><code>append_file(<i class=typ>str</i>, <i class=typ>str</i>) <i class=pun>-&gt;</i> <i class=lit>none</i> ! <i class=typ>IoErr</i> <i class=kw>uses</i> fs</code></div>
+<p>Adds text to the end of a file, and makes the file if there is none.</p>
+<div class="ex"><pre><code class="jabr">write_file(<i class=str>"log.txt"</i>, <i class=str>"one\n"</i>)
+append_file(<i class=str>"log.txt"</i>, <i class=str>"two\n"</i>)
+print(unwrap(read_file(<i class=str>"log.txt"</i>)).lines)</code></pre><div class="acts"><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>["one", "two"]</pre></div></div>
+<h3 id="file-exists"><a class="hash" href="#file-exists" aria-label="Link to this section">#</a><code>file_exists</code></h3><div class="sig"><code>file_exists(<i class=typ>str</i>) <i class=pun>-&gt;</i> <i class=typ>bool</i> <i class=kw>uses</i> fs</code></div>
+<p>Whether there's a file or folder with this name.</p>
+<div class="ex"><pre><code class="jabr">print(file_exists(<i class=str>"missing.txt"</i>))</code></pre><div class="acts"><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>false</pre></div></div>
+<h3 id="list-dir"><a class="hash" href="#list-dir" aria-label="Link to this section">#</a><code>list_dir</code></h3><div class="sig"><code>list_dir(<i class=typ>str</i>) <i class=pun>-&gt;</i> [<i class=typ>str</i>] ! <i class=typ>IoErr</i> <i class=kw>uses</i> fs</code></div>
+<p>The names in a folder, sorted.</p>
+<div class="ex"><pre><code class="jabr">write_file(<i class=str>"b.txt"</i>, <i class=str>""</i>)
+write_file(<i class=str>"a.txt"</i>, <i class=str>""</i>)
+print(unwrap(list_dir(<i class=str>"."</i>)) <i class=pun>|</i> <i class=kw>where</i> .ends_with(<i class=str>".txt"</i>))</code></pre><div class="acts"><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>["a.txt", "b.txt"]</pre></div></div>
+<h2 id="json"><a class="hash" href="#json" aria-label="Link to this section">#</a>JSON</h2>
+<p>A JSON value has the type <code>Json</code>, which is a sum type: <code>JNull</code>, <code>JBool(value)</code>, <code>JNum(value)</code>, <code>JStr(value)</code>, <code>JList(items)</code> and <code>JObj(fields)</code>. Take it apart with <a href="matching.html"><code>match</code></a>. Numbers are floats, and objects keep the order of their keys.</p>
+<h3 id="parse-json"><a class="hash" href="#parse-json" aria-label="Link to this section">#</a><code>parse_json</code></h3><div class="sig"><code>parse_json(<i class=typ>str</i>) <i class=pun>-&gt;</i> <i class=typ>Json</i> ! <i class=typ>JsonErr</i></code></div>
+<p>A <code>Json</code> value from text. The error is <code>BadJson(msg, pos)</code>, where <code>pos</code> is the position of the problem.</p>
+<div class="ex"><pre><code class="jabr">print(parse_json(<i class=str>"[1, true, null]"</i>))
+print(parse_json(<i class=str>"[1, 2"</i>))</code></pre><div class="acts"><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>Ok(JList(items: [JNum(value: 1.0), JBool(value: true), JNull]))
+Err(BadJson(msg: "expected ',' or ']'", pos: 5))</pre></div></div>
+<h3 id="to-json"><a class="hash" href="#to-json" aria-label="Link to this section">#</a><code>to_json</code></h3><div class="sig"><code>to_json(<i class=typ>Json</i>) <i class=pun>-&gt;</i> <i class=typ>str</i></code></div>
+<p>The text of a <code>Json</code> value, without extra spaces.</p>
+<div class="ex"><pre><code class="jabr">print(to_json(<i class=typ>JObj</i>({<i class=str>"name"</i>: <i class=typ>JStr</i>(<i class=str>"Ada"</i>), <i class=str>"tags"</i>: <i class=typ>JList</i>([<i class=typ>JNum</i>(<i class=num>1.0</i>), <i class=typ>JNull</i>])})))</code></pre><div class="acts"><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>{"name":"Ada","tags":[1,null]}</pre></div></div>
+<h3 id="json-get"><a class="hash" href="#json-get" aria-label="Link to this section">#</a><code>json_get</code></h3><div class="sig"><code>json_get(<i class=typ>Json</i>, <i class=typ>str</i>) <i class=pun>-&gt;</i> <i class=typ>Json</i></code></div>
+<p>A field of an object, or <code>JNull</code> if it isn't there or the value isn't an object.</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>type</i> <i class=typ>User</i> = {name: <i class=typ>str</i>, age: <i class=typ>int</i>}
+
+<i class=kw>fn</i> to_user(j: <i class=typ>Json</i>) <i class=pun>-&gt;</i> <i class=typ>User</i>? =
+  <i class=kw>match</i> (json_get(j, <i class=str>"name"</i>), json_get(j, <i class=str>"age"</i>))
+    (<i class=typ>JStr</i>(name), <i class=typ>JNum</i>(age)) <i class=pun>-&gt;</i> <i class=typ>User</i>(name, int(age))
+    _ <i class=pun>-&gt;</i> <i class=lit>none</i>
+
+<i class=kw>let</i> j = unwrap(parse_json(<i class=str>r""</i><i class=str>"{"</i>name<i class=str>": "</i><i class=typ>Ada</i><i class=str>", "</i>age<i class=str>": 36}"</i><i class=str>""</i>))
+print(to_user(j), to_user(<i class=typ>JNull</i>))</code></pre><div class="acts"><button type="button" class="copy">Copy</button></div><div class="res"><b>Output</b><pre>User(name: "Ada", age: 36) none</pre></div></div>
+<h2 id="http"><a class="hash" href="#http" aria-label="Link to this section">#</a>HTTP</h2>
+<p>These need <code>uses net</code>. The error is an <code>HttpErr</code>: <code>HttpStatus(code, body)</code> when the server answers with 400 or above, and <code>HttpFailed(msg)</code> when there's no answer.</p>
+<h3 id="http-get"><a class="hash" href="#http-get" aria-label="Link to this section">#</a><code>http_get</code></h3><div class="sig"><code>http_get(<i class=typ>str</i>) <i class=pun>-&gt;</i> <i class=typ>str</i> ! <i class=typ>HttpErr</i> <i class=kw>uses</i> net</code></div>
+<p>The body of a web address, as text.</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>fn</i> show(url: <i class=typ>str</i>) <i class=pun>-&gt;</i> <i class=lit>none</i> <i class=kw>uses</i> net, io =
+  <i class=kw>match</i> http_get(url)
+    <i class=typ>Ok</i>(body) <i class=pun>-&gt;</i> print(<i class=str>"<i class=in>{len(body)}</i> characters"</i>)
+    <i class=typ>Err</i>(<i class=typ>HttpStatus</i>(code, _)) <i class=pun>-&gt;</i> print(<i class=str>"the server said <i class=in>{code}</i>"</i>)
+    <i class=typ>Err</i>(<i class=typ>HttpFailed</i>(msg)) <i class=pun>-&gt;</i> print(<i class=str>"no answer: <i class=in>{msg}</i>"</i>)
+
+<i class=kw>fn</i> main() <i class=pun>-&gt;</i> <i class=lit>none</i> <i class=kw>uses</i> net, io
+  show(<i class=str>"https://example.com"</i>)</code></pre><div class="acts"><button type="button" class="copy">Copy</button></div></div>
+<h3 id="http-post"><a class="hash" href="#http-post" aria-label="Link to this section">#</a><code>http_post</code></h3><div class="sig"><code>http_post(<i class=typ>str</i>, <i class=typ>str</i>) <i class=pun>-&gt;</i> <i class=typ>str</i> ! <i class=typ>HttpErr</i> <i class=kw>uses</i> net</code></div>
+<p>Sends text to a web address as JSON (<code>application/json</code>), and gives the body of the answer.</p>
+<div class="ex"><pre><code class="jabr"><i class=kw>fn</i> send(url: <i class=typ>str</i>, name: <i class=typ>str</i>) <i class=pun>-&gt;</i> <i class=typ>str</i> ! <i class=typ>HttpErr</i> <i class=kw>uses</i> net =
+  http_post(url, to_json(<i class=typ>JObj</i>({<i class=str>"name"</i>: <i class=typ>JStr</i>(name)})))</code></pre><div class="acts"><button type="button" class="copy">Copy</button></div></div>
+<div class="move"><a class="prev" href="ai.html"><span>Previous</span>Jabr with AI agents</a><a class="next" href="error-codes.html"><span>Next</span>Error codes</a></div><p class="edit"><a href="https://github.com/mortuzacreative/jabr/blob/main/website/pages/stdlib.md">Suggest a change to this page</a></p></main>
+<aside class="toc" aria-label="On this page"><h2>On this page</h2><ul><li class="l2"><a href="#lists">Lists</a></li><li class="l2"><a href="#lists-maps-and-text">Lists, maps and text</a></li><li class="l2"><a href="#maps">Maps</a></li><li class="l2"><a href="#text">Text</a></li><li class="l2"><a href="#numbers">Numbers</a></li><li class="l2"><a href="#converting">Converting</a></li><li class="l2"><a href="#results-and-optionals">Results and optionals</a></li><li class="l2"><a href="#screen-keyboard-and-system">Screen, keyboard and system</a></li><li class="l2"><a href="#files">Files</a></li><li class="l2"><a href="#json">JSON</a></li><li class="l2"><a href="#http">HTTP</a></li></ul></aside>
+</div>
+<script src="site.js"></script>
+</body>
+</html>
