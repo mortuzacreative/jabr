@@ -38,7 +38,7 @@ NAV = [
     ("Start here", ["index", "install", "tour"]),
     ("The language", ["values", "functions", "types", "collections", "pipelines", "control-flow", "matching", "errors"]),
     ("Safe by design", ["effects", "contracts", "testing"]),
-    ("Projects and tools", ["modules", "packages", "cli", "building", "editors", "ai"]),
+    ("Projects and tools", ["modules", "packages", "cli", "building", "javascript", "editors", "ai"]),
     ("Reference", ["stdlib", "error-codes", "syntax", "examples", "performance", "limits"]),
 ]
 problems = []

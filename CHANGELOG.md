@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `jabr build FILE --js` makes a JavaScript package with the file's `pub` functions, for apps in JavaScript or TypeScript. Contracts, rules and argument types are checked on every call, and TypeScript types are included. See [Jabr in a JavaScript app](https://mortuzacreative.github.io/jabr/javascript.html).
 - Generic functions: a lowercase letter in a parameter's type stands for any type, as in `fn first_or(xs: [a], fallback: a) -> a`, and `n` for any number. Compiled code gets a copy for each type, so they cost nothing. See [Functions for any type](https://mortuzacreative.github.io/jabr/functions.html#functions-for-any-type).
 - Default values for parameters: `fn greet(name: str, greeting: str = "Hello") -> str`. A default is any expression, worked out at each call that leaves the argument out, and can use the parameters before it. See [Default values](https://mortuzacreative.github.io/jabr/functions.html#default-values).
 - `break` and `continue`. Both, and `return`, can also follow `then`, `else` or `->` on the same line: `if x < 0 then continue`. The two words can no longer be used as names. See [break and continue](https://mortuzacreative.github.io/jabr/control-flow.html#break-and-continue).

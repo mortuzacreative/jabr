@@ -21,6 +21,7 @@ mod prove;
 mod props;
 mod refs;
 mod suggest;
+mod js;
 mod wasm;
 
 use error::JabrError;
@@ -38,6 +39,7 @@ fn usage() -> String {
          ARGS (after `--`, even ones like --json)\n  \
          jabr build FILE [-o OUT.exe] [--embed]   write a self-contained executable\n  \
          jabr build FILE --wasm [-o OUT.wasm]   write WebAssembly (needs Node.js or a browser to run)\n  \
+         jabr build FILE --js [-o DIR]   write a JavaScript package with the file's `pub` functions\n  \
          jabr test FILE     run the file's `test` blocks, then its contracts with random inputs\n  \
          jabr prove FILE    which contracts hold for every input (needs the Z3 library)\n  \
          jabr lsp           a language server for editors (errors as you type, formatting)\n  \
@@ -96,6 +98,8 @@ fn main() {
     args.retain(|a| a != "--embed");
     let wasm_mode = args.iter().any(|a| a == "--wasm");
     args.retain(|a| a != "--wasm");
+    let js_mode = args.iter().any(|a| a == "--js");
+    args.retain(|a| a != "--js");
     let code = match args.first().map(|s| s.as_str()) {
         None | Some("-h") | Some("--help") | Some("help") => {
             print!("{}", usage());
@@ -171,7 +175,9 @@ fn main() {
             run(&args[1], json)
         }
         Some("build") if args.len() == 2 || (args.len() == 4 && args[2] == "-o") => {
-            if wasm_mode {
+            if js_mode {
+                build_js(&args[1], args.get(3).map(|s| s.as_str()), json)
+            } else if wasm_mode {
                 build_wasm(&args[1], args.get(3).map(|s| s.as_str()), json)
             } else {
                 build(&args[1], args.get(3).map(|s| s.as_str()), embed_mode, json)
@@ -571,6 +577,49 @@ fn build_wasm(path: &str, out: Option<&str>, json: bool) -> i32 {
         let runner = [exe.parent(), exe.ancestors().nth(3)].into_iter().flatten().map(|d| d.join("wasm").join("run.mjs")).find(|p| p.exists());
         let runner = runner.map_or("jabrc/wasm/run.mjs".to_string(), |p| p.to_string_lossy().into_owned());
         println!("built {} (run it with: node \"{}\" {})", out.display(), runner, out.display());
+    }
+    0
+}
+
+/// `jabr build FILE --js`: a JavaScript package with the file's `pub` functions (see js.rs).
+fn build_js(path: &str, out: Option<&str>, json: bool) -> i32 {
+    let src = match read(path) {
+        Ok(s) => s,
+        Err(code) => return code,
+    };
+    let (p, mid) = match load(&src, path, json) {
+        Ok(x) => x,
+        Err(code) => return code,
+    };
+    let stem = std::path::Path::new(path).file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    let package = match js::package(&p, mid, &js::npm_name(&stem)) {
+        Ok(x) => x,
+        Err(errors) => {
+            report(&errors, &p, json);
+            return 1;
+        }
+    };
+    let out = match out {
+        Some(o) => std::path::PathBuf::from(o),
+        None => std::path::Path::new(path).with_file_name(format!("{}-js", stem)),
+    };
+    if let Err(e) = js::write(&out, &package) {
+        eprintln!("jabr: {}", e);
+        return 2;
+    }
+    if json {
+        let list = |xs: Vec<String>| xs.join(", ");
+        println!(
+            "{{\"ok\": true, \"errors\": [], \"output\": {}, \"functions\": [{}], \"left_out\": [{}]}}",
+            error::json_str(&out.to_string_lossy()),
+            list(package.functions.iter().map(|n| error::json_str(n)).collect()),
+            list(package.left_out.iter().map(|(n, why)| format!("{{\"name\": {}, \"why\": {}}}", error::json_str(n), error::json_str(why))).collect()),
+        );
+    } else {
+        println!("built {}: {}", out.display(), package.functions.join(", "));
+        for (n, why) in &package.left_out {
+            println!("left out {}: {}", n, why);
+        }
     }
     0
 }

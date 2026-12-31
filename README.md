@@ -88,6 +88,8 @@ Functions can read and change top-level variables, natively and in WebAssembly t
 
 **WebAssembly:** `jabr build app.jabr --wasm` writes `app.wasm`, a dependency-free WebAssembly module; `node jabrc/wasm/run.mjs app.wasm` runs it. It covers the whole language except files, JSON, HTTP, `read_line`, `args` and `env`: maps, function values and closures, modules and packages, and everything in the paragraphs above. Every check is kept, with the same error messages, `values:` lines and `in fn` traces as native code. Memory is reclaimed by a mark-and-sweep collector in the host code (`jabrc/wasm/host.mjs`), which finds what's in use from a shadow stack the program keeps. In Node, the recursive fib and the sieve run as fast as native code (39 and 91 ms); in a browser, a function that is one long loop runs a few times slower, because the engine's quick first compiler runs it to the end. `python tests/compare_wasm.py` checks every program it can build against native code (93 now, all identical), and `--gc-stress` does it with a collection at every safe point.
 
+**JavaScript packages:** `jabr build rules.jabr --js` writes `rules-js`, a folder a JavaScript or TypeScript app can import to call the file's `pub` functions: `import { commission } from "./rules-js/index.js"`. It has their types, and every contract is checked on every call. `node tests/test_js.mjs` checks it.
+
 **Playground:** `playground/` is a web page where you type Jabr and get errors as you type, formatting, and a Run button. The whole front end (lexer, parser, type checker, formatter and the WebAssembly backend) is compiled to WebAssembly too (`jabrc/web`), so programs are checked, compiled and run in the browser, and nothing is sent anywhere. Build it with `python playground/build.py` (it needs `rustup target add wasm32-unknown-unknown`), then serve the folder: `python -m http.server -d playground`. `node tests/test_web.mjs` checks that the browser front end gives the same errors as `jabr check`.
 
 ## Standard library
@@ -269,6 +271,7 @@ It runs every example with the interpreter and natively, and stops if one fails,
 | `tests/compare_native_run.py`, `tests/native/` | Checks native code and the interpreter give the same results |
 | `tests/fuzz.py` | Random programs, compared across the interpreter, native code and WebAssembly |
 | `tests/compare_wasm.py`, `tests/wasm/`, `jabrc/wasm/` | The WebAssembly target: checks it against native code; the host functions (`host.mjs`) and the Node runner |
+| `jabrc/src/js.rs`, `tests/test_js.mjs`, `tests/js/` | JavaScript packages (`jabr build --js`), and their test |
 | `jabrc/web/`, `playground/`, `tests/test_web.mjs` | The front end for the browser, the playground page, and its test |
 | `website/` | The documentation site: pages, generator (`build.py`) and publishing (`deploy.py`) |
 | `tools/release.py` | Makes and tests the Windows download |

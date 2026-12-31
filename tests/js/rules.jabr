@@ -1,0 +1,108 @@
+# Functions called from JavaScript by tests/test_js.mjs: `jabr build tests/js/rules.jabr --js`.
+use mods.money (Item, cut)
+
+type Percent = int where it >= 0 and it <= 100
+type Color = Red | Green | Blue
+type Shape = Circle(r: float) | Rect(w: float, h: float) | Dot
+type Order = {id: int, items: [Item], note: str?, rate: Percent}
+type Tree = Leaf | Node(left: Tree, value: int, right: Tree)
+
+let base = [1, 2, 3]
+let table = {"small": 1, "large": 10}
+var calls = 0
+
+print("the top level of a library doesn't run, except for its lets")
+
+# The commission on a sale, in whole cents.
+# (rate is a percentage)
+pub fn commission(sales: int, rate: Percent = 5) -> int
+  requires sales >= 0
+  ensures result <= sales
+  div(sales * rate, 100)
+
+pub fn double(x: int) -> int = x * 2
+pub fn half(x: float) -> float = x / 2.0
+pub fn flip(x: bool) -> bool = not x
+pub fn shout(s: str) -> str = upper(s) + "!"
+pub fn maybe(x: int?) -> int?
+  match x
+    none -> none
+    n -> n + 1
+
+pub fn total(xs: [int]) -> int = sum(xs)
+pub fn flips(xs: [bool]) -> [bool] = xs | map (x -> not x)
+pub fn swap(p: (int, str)) -> (str, int)
+  let (a, b) = p
+  (b, a)
+
+pub fn count(m: {str: int}) -> {str: int}
+  var out = m
+  for (k, v) in m
+    out[k] = v + 1
+  out
+
+pub fn by_number(m: {int: [str]}) -> int = len(m)
+pub fn parse(s: str) -> int ! str = if is_digits(s) then Ok(int(s)) else Err("not a number: {s}")
+pub fn value_of(r: int ! str) -> int
+  match r
+    Ok(v) -> v
+    Err(e) -> len(e)
+
+pub fn next(c: Color) -> Color
+  match c
+    Red -> Green
+    Green -> Blue
+    Blue -> Red
+
+pub fn area(s: Shape) -> float
+  match s
+    Circle(r) -> 3.0 * r * r
+    Rect(w, h) -> w * h
+    Dot -> 0.0
+
+pub fn grow(s: Shape) -> Shape
+  match s
+    Circle(r) -> Circle(r * 2.0)
+    Rect(w, h) -> Rect(w * 2.0, h * 2.0)
+    Dot -> Dot
+
+pub fn order_total(o: Order) -> int = cut(o.items | map .price | sum)
+pub fn same(o: Order) -> Order = o
+pub fn tree_sum(t: Tree) -> int
+  match t
+    Leaf -> 0
+    Node(l, v, r) -> tree_sum(l) + v + tree_sum(r)
+
+pub fn defaults(a: int, b: int = a + 1, c: [int] = base, d: str = "x") -> str = "{a} {b} {c} {d}"
+pub fn lookup(size: str) -> int = table[size]
+pub fn call_count() -> int
+  calls += 1
+  calls
+
+pub fn hello(name: str) uses io
+  print("hello", name)
+
+pub fn fails_after_print(n: int) uses io
+  print("before", n)
+  print(1 / 0 > 0.0, div(n, 0))
+
+pub fn big(n: int) -> int = n * 1000000
+pub fn deep(n: int) -> int = if n == 0 then 0 else 1 + deep(n - 1)
+
+# makes garbage, to check that nothing in use is freed
+pub fn words(s: str, times: int) -> [str]
+  var out = [s]
+  for i in range(times)
+    let w = "{s}-{i}"
+    if i % 100 == 0
+      out = out + [w]
+  out
+
+pub fn delete(class: int) -> int = class
+pub fn apply(f: (int) -> int, x: int) -> int = f(x)
+pub fn first(xs: [a]) -> a? = get(xs, 0)
+pub fn load(path: str) -> str ! IoErr uses fs = read_file(path)
+fn hidden() -> int = 1
+
+test "commission"
+  commission(1000) == 50

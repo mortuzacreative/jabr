@@ -1,6 +1,7 @@
 // The host functions a Jabr WebAssembly module (`jabr build FILE --wasm`) imports from `env`:
 // printing, strings, maps, showing / comparing / sorting values, errors, and the garbage
-// collector. Shared by run.mjs (Node) and the browser playground. They follow the native
+// collector. Shared by run.mjs (Node), the browser playground and the JavaScript packages that
+// `jabr build FILE --js` writes (loadLibrary). They follow the native
 // runtime (jabrc/rt) exactly. How values are laid out in memory: see jabrc/src/wasm.rs.
 //
 // The module's descs() is a JSON table: `types` are type descriptors
@@ -258,12 +259,9 @@ class Heap {
   }
 }
 
-/**
- * Run a compiled Jabr module. `out(text)` gets standard output (whole lines), `err(text)` an
- * error report. Returns the exit code: 0, or 1 after an error. `stress` collects garbage at
- * every safe point (for tests).
- */
-export async function runModule(bytes, out, err, { stress = false } = {}) {
+/** The host functions for one module (`env`), and `attach` for its instance. */
+function createHost(out, err, stress) {
+  let paused = false; // while a library's arguments are made: nothing leads to them yet
   let memory, alloc, heap, types;
   let line = [];
   let values = [];
@@ -745,7 +743,7 @@ export async function runModule(bytes, out, err, { stress = false } = {}) {
       u8 = new Uint8Array(0); // memory may have grown
       return p;
     },
-    gc: (sp) => heap.collect(sp),
+    gc: (sp) => (paused ? 32 << 20 : heap.collect(sp)),
     list_grow: (list, kind) => {
       const a = Number(list), n = Number(load(a)), w = width(list), cap = Math.max(4, 2 * n);
       const b = alloc(16 + w * cap, kind);
@@ -806,14 +804,243 @@ export async function runModule(bytes, out, err, { stress = false } = {}) {
       return makeMap(first, [...groups.values()].map((g) => makeList(g, w)), new Map([...groups.keys()].map((k, i) => [k, i])));
     },
   };
-  let instance;
+
+  // ---------- values between JavaScript and Jabr (for libraries) ----------
+
+  const typeName = (d) => {
+    const t = desc(d);
+    switch (t[0]) {
+      case "list":
+        return `[${typeName(t[1])}]`;
+      case "opt":
+        return desc(t[1])[0] === "none" ? "none" : typeName(t[1]) + "?";
+      case "res":
+        return `${typeName(t[1])} ! ${typeName(t[2])}`;
+      case "map":
+        return `{${typeName(t[1])}: ${typeName(t[2])}}`;
+      case "tuple":
+        return `(${t[1].map(typeName).join(", ")})`;
+      case "rec":
+      case "sum":
+        return t[1];
+      default:
+        return t[0];
+    }
+  };
+  // a JavaScript value, for a message
+  const describe = (x) => {
+    if (typeof x === "string") return short(quote(x));
+    if (typeof x === "bigint") return `${x}n`;
+    if (Array.isArray(x)) return "an array";
+    if (x instanceof Map) return "a Map";
+    if (typeof x === "object" && x !== null) return "an object";
+    return typeof x === "function" ? "a function" : String(x);
+  };
+  const wrong = (where, want, x) => {
+    throw new JabrError("E0401", `${where}: expected ${want}, got ${describe(x)}`);
+  };
+  // (an object's own or inherited value, but not what every object has, like `constructor`)
+  const prop = (x, f) => (x[f] === Object.prototype[f] ? undefined : x[f]);
+  const isObject = (x) => typeof x === "object" && x !== null && !Array.isArray(x) && !(x instanceof Map);
+  const known = (x, names, where, what) => {
+    for (const k of Object.keys(x)) {
+      if (!names.includes(k)) throw new JabrError("E0602", `${where}: ${what} has no field '${k}'`, `the fields are: ${names.join(", ")}`);
+    }
+  };
+  const isEnum = (t) => t[2].every(([, fds]) => fds.length === 0);
+
+  /** The slot for a JavaScript value of the type d. `where` says what it is, for errors. */
+  function fromJs(x, d, where) {
+    const t = desc(d);
+    switch (t[0]) {
+      case "int":
+        if (typeof x === "bigint" && x >= I64_MIN && x <= I64_MAX) return x;
+        if (Number.isSafeInteger(x)) return BigInt(x);
+        return wrong(where, "a whole number (int)", x);
+      case "float":
+        if (typeof x !== "number") return wrong(where, "a number (float)", x);
+        bits.setFloat64(0, x, true);
+        return bits.getBigInt64(0, true);
+      case "bool":
+        if (typeof x !== "boolean") return wrong(where, "true or false (bool)", x);
+        return x ? 1n : 0n;
+      case "str":
+        if (typeof x !== "string") return wrong(where, "a string (str)", x);
+        return make(x);
+      case "none":
+        if (x !== null && x !== undefined) return wrong(where, "null (none)", x);
+        return 0n;
+      case "opt":
+        if (x === null || x === undefined) return 0n;
+        if (desc(t[1])[0] === "none") return wrong(where, "null (none)", x);
+        return makeSlots([fromJs(x, t[1], where)]);
+      case "list": {
+        if (!Array.isArray(x)) return wrong(where, `an array (${typeName(d)})`, x);
+        // (Array.from: a hole is undefined, not skipped)
+        const xs = Array.from(x, (y, i) => fromJs(y, t[1], `item ${i} of ${where}`));
+        return makeList(xs, desc(t[1])[0] === "bool" ? 1 : 8);
+      }
+      case "tuple": {
+        const n = t[1].length;
+        if (!Array.isArray(x) || x.length !== n) return wrong(where, `an array of ${n} (${typeName(d)})`, x);
+        return makeSlots(t[1].map((id, i) => fromJs(x[i], id, `part ${i} of ${where}`)));
+      }
+      case "map": {
+        const named = desc(t[1])[0] === "str";
+        if (!(x instanceof Map) && !(named && isObject(x))) return wrong(where, `a Map${named ? " or an object" : ""} (${typeName(d)})`, x);
+        const pairs = x instanceof Map ? [...x] : Object.entries(x);
+        return mapOf(
+          pairs.map(([k, v]) => [fromJs(k, t[1], `a key of ${where}`), fromJs(v, t[2], `${describe(k)} of ${where}`)]),
+          t[1],
+        );
+      }
+      case "res": {
+        if (!isObject(x) || typeof x.ok !== "boolean") return wrong(where, `{ok: true, value} or {ok: false, error} (${typeName(d)})`, x);
+        const [f, id] = x.ok ? ["value", t[1]] : ["error", t[2]];
+        known(x, ["ok", f], where, `an ${x.ok ? "Ok" : "Err"} result`);
+        return makeSlots([x.ok ? 0n : 1n, fromJs(prop(x, f), id, `the ${f} of ${where}`)]);
+      }
+      case "rec":
+        if (!isObject(x)) return wrong(where, `an object (${t[1]})`, x);
+        return makeSlots(fieldsFrom(x, d, 0, where, []));
+      case "sum": {
+        const names = t[2].map(([v]) => (isEnum(t) ? `"${v}"` : `{type: "${v}"}`)).join(" or ");
+        const tag = typeof x === "string" ? x : isObject(x) ? prop(x, "type") : undefined;
+        const k = t[2].findIndex(([v]) => v === tag);
+        if (k < 0) return wrong(where, `${names} (${t[1]})`, isObject(x) && tag !== undefined ? tag : x);
+        return makeSlots([BigInt(k), ...fieldsFrom(typeof x === "string" ? {} : x, d, k, where, ["type"])]);
+      }
+      default:
+        return wrong(where, typeName(d), x);
+    }
+  }
+  // the slots of a record's or variant's fields, with their types' rules checked
+  function fieldsFrom(x, d, k, where, also) {
+    const [vname, fds] = desc(d)[2][k];
+    known(x, [...also, ...fds.map(([f]) => f)], where, vname);
+    const slots = fds.map(([f, fd]) => {
+      const v = prop(x, f);
+      if (v === undefined && !["opt", "none"].includes(desc(fd)[0])) throw new JabrError("E0401", `${where}: field '${f}' of ${vname} is missing`);
+      return fromJs(v, fd, `field '${f}' of ${where}`);
+    });
+    instance.exports[`check:${d}:${k}`]?.(...slots.map((b, i) => param(b, fds[i][1])));
+    return slots;
+  }
+  // a slot as a parameter of a WebAssembly function
+  const param = (b, d) => {
+    const k = desc(d)[0];
+    return k === "float" ? f64(b) : k === "bool" || k === "none" ? Number(b) : b;
+  };
+
+  /** A slot of the type d as a JavaScript value. */
+  function toJs(b, d, where) {
+    const t = desc(d);
+    switch (t[0]) {
+      case "int": {
+        const v = BigInt.asIntN(64, b), n = Number(v);
+        if (!Number.isSafeInteger(n))
+          throw new JabrError("E0703", `${where} is ${v}, which a JavaScript number can't hold exactly`, "return it as text, with str(...)");
+        return n;
+      }
+      case "float":
+        return f64(b);
+      case "bool":
+        return b !== 0n;
+      case "str":
+        return text(b);
+      case "opt":
+        return b === 0n || desc(t[1])[0] === "none" ? null : toJs(load(Number(b)), t[1], where);
+      case "list":
+        return items(b).map((x) => toJs(x, t[1], where));
+      case "tuple":
+        return fields(b, t[1].length, 0).map((x, i) => toJs(x, t[1][i], where));
+      case "map": {
+        const vals = mapVals(b);
+        return new Map(mapKeys(b).map((k, i) => [toJs(k, t[1], where), toJs(vals[i], t[2], where)]));
+      }
+      case "res": {
+        const ok = load(Number(b)) === 0n, x = toJs(load(Number(b) + 8), t[ok ? 1 : 2], where);
+        return ok ? { ok, value: x } : { ok, error: x };
+      }
+      case "rec":
+      case "sum": {
+        const sum = t[0] === "sum";
+        const [vname, fds] = t[2][sum ? Number(load(Number(b))) : 0];
+        if (sum && isEnum(t)) return vname;
+        const xs = fields(b, fds.length, sum ? 1 : 0).map((x, i) => [fds[i][0], toJs(x, fds[i][1], where)]);
+        return Object.fromEntries(sum ? [["type", vname], ...xs] : xs);
+      }
+      default:
+        return null;
+    }
+  }
+
+  /** Call "fn:NAME" of a library with JavaScript values (`fn` is its line in the table). */
+  function callFn([name, params, ret], args) {
+    const x = instance.exports;
+    if (args.length > params.length) throw new JabrError("E0410", `${name} takes ${params.length} argument${params.length === 1 ? "" : "s"}, got ${args.length}`);
+    let given = 0;
+    const xs = [];
+    paused = true;
+    try {
+      params.forEach(([pname, d, required], i) => {
+        const kind = desc(d)[0];
+        if (args[i] !== undefined || (required && kind === "opt")) {
+          given |= 1 << i;
+          xs.push(param(fromJs(args[i], d, `argument '${pname}' of ${name}`), d));
+        } else if (required) {
+          throw new JabrError("E0410", `${name}: argument '${pname}' is missing`);
+        } else {
+          xs.push(["float", "bool", "none"].includes(kind) ? 0 : 0n);
+        }
+      });
+    } finally {
+      paused = false;
+    }
+    const r = x[`fn:${name}`](given, ...xs);
+    const kind = desc(ret)[0];
+    if (kind === "none" || typeName(ret) === "none") return undefined;
+    if (kind === "float") return r;
+    return toJs(BigInt(r), ret, `the result of ${name}`);
+  }
+
+  let instance, start;
+  return {
+    env,
+    callFn,
+    attach(inst) {
+      instance = inst;
+      memory = instance.exports.memory;
+      u8 = new Uint8Array(0);
+      alloc = instance.exports.alloc;
+      const table = JSON.parse(text(instance.exports.descs()));
+      types = table.types;
+      heap = new Heap(memory, table, stress);
+      start = table.stack;
+      return table;
+    },
+    /** Ready for another call after an error stopped one. */
+    reset() {
+      line = [];
+      values = [];
+      const { sp, depth, running } = instance.exports;
+      sp.value = start;
+      depth.value = 0;
+      running.value = 0n;
+    },
+  };
+}
+
+/**
+ * Run a compiled Jabr module. `out(text)` gets standard output (whole lines), `err(text)` an
+ * error report. Returns the exit code: 0, or 1 after an error. `stress` collects garbage at
+ * every safe point (for tests).
+ */
+export async function runModule(bytes, out, err, { stress = false } = {}) {
+  const host = createHost(out, err, stress);
   try {
-    ({ instance } = await WebAssembly.instantiate(bytes, { env }));
-    memory = instance.exports.memory;
-    alloc = instance.exports.alloc;
-    const table = JSON.parse(text(instance.exports.descs()));
-    types = table.types;
-    heap = new Heap(memory, table, stress);
+    const { instance } = await WebAssembly.instantiate(bytes, { env: host.env });
+    host.attach(instance);
     instance.exports.main();
     return 0;
   } catch (e) {
@@ -821,4 +1048,70 @@ export async function runModule(bytes, out, err, { stress = false } = {}) {
     err(isStackOverflow(e) ? STACK_OVERFLOW : `error: ${e.message}`);
     return 1;
   }
+}
+
+/**
+ * An error in a call of a Jabr function: a contract or rule that was broken, a value of the
+ * wrong type, or anything else that stops a Jabr program.
+ */
+export class JabrError extends Error {
+  /**
+   * `code` is Jabr's code for the kind of error, like "E0301"; `fix` says what to do about it.
+   * `values` has the values involved, as text. `report` is all of it, as `jabr run` prints it.
+   */
+  constructor(code, message, fix, values, report) {
+    super(message);
+    this.name = "JabrError";
+    this.code = code;
+    if (fix !== undefined) this.fix = fix;
+    if (values !== undefined) this.values = values;
+    Object.defineProperty(this, "report", { value: report ?? `error[${code}]: ${message}${fix === undefined ? "" : `\n  fix: ${fix}`}` });
+  }
+
+  /** From the text of an error report. */
+  static of(report) {
+    const [, code, message] = /error\[(E\d+)\]: (.*)/.exec(report) ?? [, "E0000", report];
+    const line = (name) => new RegExp(`^  ${name}: (.*)`, "m").exec(report)?.[1];
+    return new JabrError(code, message, line("fix"), line("values"), report);
+  }
+}
+
+/**
+ * The functions of a module compiled as a library (`jabr build FILE --js`), by name. They take
+ * and return JavaScript values, and throw a JabrError. `out(text)` gets what they print.
+ */
+export function loadLibrary(bytes, { out = (text) => console.log(text.replace(/\n$/, "")), stress = false } = {}) {
+  const module = new WebAssembly.Module(bytes);
+  let report = "";
+  let host, busy = false;
+  const guard = (run) => {
+    // (a print callback could get here; the module's memory is in the middle of something)
+    if (busy) throw new Error("a Jabr function can't be called while another one of its package is running");
+    busy = true;
+    try {
+      if (!host) {
+        const h = createHost(out, (text) => (report = text), stress);
+        const instance = new WebAssembly.Instance(module, { env: h.env });
+        h.table = h.attach(instance);
+        instance.exports.main();
+        host = h;
+      }
+      return run();
+    } catch (e) {
+      if (e instanceof JabrError) throw e; // (before the call, or after it)
+      if (e instanceof JabrStop) {
+        host?.reset();
+        throw JabrError.of(report);
+      }
+      // it may have stopped anywhere: the next call starts with fresh memory
+      host = undefined;
+      if (isStackOverflow(e)) throw JabrError.of(STACK_OVERFLOW);
+      throw e;
+    } finally {
+      busy = false;
+    }
+  };
+  const table = guard(() => host.table);
+  const fns = table.fns.map((fn) => [fn[0], { [fn[0]]: (...args) => guard(() => host.callFn(fn, args)) }[fn[0]]]);
+  return Object.fromEntries(fns);
 }

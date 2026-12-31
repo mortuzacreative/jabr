@@ -1,0 +1,7 @@
+pub type Cents = int where it >= 0
+
+pub type Item = {name: str, price: Cents, tags: [str]}
+
+let discount = 10
+
+pub fn cut(x: int) -> int = x - div(x * discount, 100)

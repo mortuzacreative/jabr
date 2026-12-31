@@ -5261,10 +5261,22 @@ fn stack_size(calls: &std::collections::HashSet<(u32, u32)>, frames: &[(u32, u32
 
 /// Compile the main module (and what it uses from others) to a WebAssembly binary.
 pub fn compile(p: &Program, mid: usize) -> Result<Vec<u8>, Vec<JabrError>> {
+    build(p, mid, None)
+}
+
+/// Compile the main module as a library: as when it's imported, only its `let`s run. The host
+/// can call these functions of it: the table has their parameters and results (`fns`), and
+/// "fn:NAME" is exported for each (see `Fb::entry`).
+pub fn compile_library(p: &Program, mid: usize, fns: &[Rc<FnDef>]) -> Result<Vec<u8>, Vec<JabrError>> {
+    build(p, mid, Some(fns))
+}
+
+fn build(p: &Program, mid: usize, library: Option<&[Rc<FnDef>]>) -> Result<Vec<u8>, Vec<JabrError>> {
     let m = &p.modules[mid];
     let mut stmts = lower::imported_lets(p, mid);
-    stmts.push((mid, m.stmts.iter().map(|s| lower::qualify(p, mid, s)).collect()));
-    let has_main = matches!(m.env.get("main"), Some(Val::UserFn(d, id)) if *id == mid && d.required() == 0);
+    let runs = |s: &&Rc<Expr>| library.is_none() || matches!(s.k, E::Let(..));
+    stmts.push((mid, m.stmts.iter().filter(runs).map(|s| lower::qualify(p, mid, s)).collect()));
+    let has_main = library.is_none() && matches!(m.env.get("main"), Some(Val::UserFn(d, id)) if *id == mid && d.required() == 0);
     let mut seeds = lower::rule_uses(p);
     for (id, ss) in &stmts {
         for s in ss {
@@ -5282,6 +5294,7 @@ pub fn compile(p: &Program, mid: usize) -> Result<Vec<u8>, Vec<JabrError>> {
     if has_main {
         seeds.push((mid, "main".into()));
     }
+    seeds.extend(library.unwrap_or_default().iter().map(|d| (mid, d.name.clone())));
     let defs = lower::reachable(p, seeds);
     if let Some(e) = lower::endless_copies(p) {
         return Err(vec![e]);
@@ -5391,6 +5404,82 @@ pub fn compile(p: &Program, mid: usize) -> Result<Vec<u8>, Vec<JabrError>> {
         bodies.push((locals, code, ti));
     }
 
+    // A library's functions, as the host calls them, and checks of the fields it fills in.
+    let mut entries: Vec<(String, (Vec<u8>, Vec<u8>, u32))> = vec![];
+    let mut table = vec![];
+    let mut taken = vec![];
+    for d in library.unwrap_or_default() {
+        let sig = cx.fns[&(mid, d.name.clone())].clone();
+        cx.mid = mid;
+        let node = ANY_CLOSURE - 2 - entries.len() as u32;
+        let ti = cx.type_idx(std::iter::once(I32).chain(sig.params.iter().map(|(_, t, _)| t.vt().unwrap_or(I32))).collect(), sig.ret.vt());
+        let types: Vec<&Ty> = std::iter::once(&Ty::Bool).chain(sig.params.iter().map(|(_, t, _)| t)).collect();
+        let mut fb = Fb::new(&mut cx, &types, node, Rc::new(vec![]));
+        if fb.entry(&sig).is_err() && fb.cx.errors.is_empty() {
+            let _ = fb.cx.unsupported::<()>(d.line, d.col, &format!("calling fn {} from outside", d.name));
+        }
+        let (locals, code, slots) = fb.finish();
+        frames.push((node, slots));
+        entries.push((format!("fn:{}", d.name), (locals, code, ti)));
+        let params: Vec<String> = sig
+            .params
+            .iter()
+            .zip(&d.params)
+            .map(|((n, t, _), prm)| format!("[{}, {}, {}]", crate::error::json_str(n), cx.desc(t), prm.default.is_none() as u8))
+            .collect();
+        table.push(format!("[{}, [{}], {}]", crate::error::json_str(&d.name), params.join(", "), cx.desc(&sig.ret)));
+        taken.extend(sig.params.iter().map(|(_, t, _)| t.clone()));
+    }
+    let mut seen: Vec<Rc<TypeInfo>> = vec![];
+    while let Some(t) = taken.pop() {
+        let ti = match t {
+            Ty::List(x) | Ty::Opt(x) => {
+                taken.push(*x);
+                continue;
+            }
+            Ty::Res(a, b) | Ty::Map(a, b) => {
+                taken.extend([*a, *b]);
+                continue;
+            }
+            Ty::Tuple(ts) => {
+                taken.extend(ts);
+                continue;
+            }
+            Ty::Named(ti) if !seen.iter().any(|s| Rc::ptr_eq(s, &ti)) => ti,
+            _ => continue,
+        };
+        seen.push(ti.clone());
+        let variants: Vec<String> = match &ti.kind {
+            TiKind::Sum(vs) => vs.iter().map(|(n, _)| n.clone()).collect(),
+            _ => vec![ti.name.clone()],
+        };
+        // errors are reported where the type is defined
+        let line = p.modules[ti.module].items.iter().find_map(|i| match i {
+            crate::ast::Item::Type(d) if d.name == ti.name => Some((d.line, d.col)),
+            _ => None,
+        });
+        let (line, col) = line.unwrap_or((1, 1));
+        for (k, v) in variants.iter().enumerate() {
+            let fields = cx.fields(&ti, v).unwrap_or_default();
+            taken.extend(fields.iter().map(|(_, t, _)| t.clone()));
+            if fields.iter().all(|(_, _, r)| r.is_empty()) {
+                continue;
+            }
+            cx.mid = ti.module;
+            let node = ANY_CLOSURE - 2 - entries.len() as u32;
+            let index = cx.type_idx(fields.iter().map(|(_, t, _)| t.vt().unwrap_or(I32)).collect(), None);
+            let types: Vec<&Ty> = fields.iter().map(|(_, t, _)| t).collect();
+            let mut fb = Fb::new(&mut cx, &types, node, Rc::new(vec![]));
+            for (i, (n, t, rules)) in fields.iter().enumerate() {
+                let _ = fb.check_refines(rules, i as u32, t, &format!("field '{}' of {}", n, v), line, col);
+            }
+            let (locals, code, slots) = fb.finish();
+            frames.push((node, slots));
+            let name = format!("check:{}:{}", cx.desc(&Ty::Named(ti.clone())), k);
+            entries.push((name, (locals, code, index)));
+        }
+    }
+
     // Lambda bodies and function wrappers (they can make more of them while compiling).
     let mut k = 0;
     while k < cx.pending.len() {
@@ -5458,11 +5547,14 @@ pub fn compile(p: &Program, mid: usize) -> Result<Vec<u8>, Vec<JabrError>> {
     if !cx.errors.is_empty() {
         return Err(cx.errors);
     }
+    let first_entry = (FIRST_USER as usize + bodies.len()) as u32;
+    let (entry_names, entry_bodies): (Vec<_>, Vec<_>) = entries.into_iter().unzip();
+    bodies.extend(entry_bodies);
     bodies.push((top.0, top.1, top_ti));
 
     // the host's table: type descriptors, and where to look for addresses
     let stack_after = |cx: &Cx| (cx.data_base as usize + cx.data.len() + 15) as u64 / 16 * 16;
-    let descs = format!("{{\"types\": [{}], \"globals\": [{}, {}], \"heads\": {}, \"stack\": STACK}}", cx.descs.join(", "), DATA, globals.len(), HEADS);
+    let descs = format!("{{\"types\": [{}], \"globals\": [{}, {}], \"heads\": {}, \"fns\": [{}], \"stack\": STACK}}", cx.descs.join(", "), DATA, globals.len(), HEADS, table.join(", "));
     // (its own length moves the stack: write the number padded)
     let start = (stack_after(&cx) + descs.len() as u64 + 32) / 16 * 16;
     let descs_str = cx.string(&descs.replace("STACK", &start.to_string()));
@@ -5546,7 +5638,9 @@ pub fn compile(p: &Program, mid: usize) -> Result<Vec<u8>, Vec<JabrError>> {
     section(&mut out, 6, b);
     let nfn = IMPORTS.len() + bodies.len();
     let mut b = vec![];
-    uleb(&mut b, 5);
+    // (what a library's host resets after an error)
+    let state: &[(&str, u8)] = if library.is_some() { &[("sp", SP), ("depth", DEPTH), ("running", RUNNING)] } else { &[] };
+    uleb(&mut b, (5 + state.len() + entry_names.len()) as u64);
     name(&mut b, "memory");
     b.extend([0x02, 0x00]);
     name(&mut b, "site");
@@ -5555,6 +5649,15 @@ pub fn compile(p: &Program, mid: usize) -> Result<Vec<u8>, Vec<JabrError>> {
         name(&mut b, n);
         b.push(0x00);
         uleb(&mut b, f as u64);
+    }
+    for (n, g) in state {
+        name(&mut b, n);
+        b.extend([0x03, *g]);
+    }
+    for (i, n) in entry_names.iter().enumerate() {
+        name(&mut b, n);
+        b.push(0x00);
+        uleb(&mut b, (first_entry as usize + i) as u64);
     }
     section(&mut out, 7, b);
     if closures > 0 {
@@ -5684,6 +5787,42 @@ impl Fb<'_, '_> {
             self.fail_if_values(msg, &vals);
         }
         Ok(())
+    }
+
+    /// The code of "fn:NAME": a call from the host. The first parameter has a bit for each
+    /// argument that was given; the others get their defaults. Everything a call in Jabr
+    /// checks is checked, and reported at the function.
+    fn entry(&mut self, sig: &Rc<FnSig>) -> R<()> {
+        self.allocs = true; // always a safe point: the host allocates the arguments
+        let at = Expr::new(E::Lit(Lit::None), sig.def.line, sig.def.col);
+        let mut vals: Vec<(u32, Ty)> = vec![];
+        for (i, (_, t, _)) in sig.params.iter().enumerate() {
+            let mut l = i as u32 + 1;
+            if let Some((x, _)) = &sig.def.params[i].default {
+                if i > 31 {
+                    return self.cx.unsupported(sig.def.line, sig.def.col, "a default value after the 32nd parameter");
+                }
+                l = self.local(t);
+                self.get(0);
+                self.i32c((1u32 << i) as i32);
+                self.op(0x71);
+                self.begin(0x04, &Ty::None);
+                self.get(i as u32 + 1);
+                self.set(l);
+                self.else_();
+                if lower::constant(x) {
+                    self.elsewhere(sig.module, vec![], |fb| fb.gen_as(x, t).map(|_| ()))?;
+                } else {
+                    let f = self.part(sig, lower::default_part(i));
+                    self.call_code(&f, &vals, &at);
+                }
+                self.set(l);
+                self.end();
+            }
+            vals.push((l, t.clone()));
+            self.check_arg(sig, i, l, &at)?;
+        }
+        self.call_sig(sig, vals, &at).map(|_| ())
     }
 
     /// The refinement types of a call's arguments.

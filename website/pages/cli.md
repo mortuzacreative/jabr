@@ -10,7 +10,7 @@ Every `jabr` command and option.
 | [`jabr check FILE`](#jabr-check) | Finds errors without running | yes |
 | [`jabr test FILE`](#jabr-test) | Runs tests and random contract tests | yes |
 | [`jabr prove FILE`](#jabr-prove) | Proves contracts | yes |
-| [`jabr build FILE`](#jabr-build) | Makes an `.exe` or `.wasm` | |
+| [`jabr build FILE`](#jabr-build) | Makes an `.exe`, a `.wasm` or a JavaScript package | |
 | [`jabr fmt FILE...`](#jabr-fmt) | Formats files | |
 | [`jabr lsp`](#jabr-lsp) | Serves editors | |
 | [`jabr new NAME`](#package-commands) | Starts a project | |
@@ -65,6 +65,7 @@ jabr build app.jabr -o app.exe
 |---|---|
 | (none) | A standalone `.exe` of about 1 MB |
 | `--wasm` | A [WebAssembly](building.md#webassembly) module |
+| `--js` | A [JavaScript package](javascript.md) with the file's `pub` functions, in the folder `app-js` |
 | `--embed` | A 9 MB `.exe` that compiles the program when it starts; made automatically when there's [no linker](building.md#with-and-without-a-linker) |
 | `-o NAME` | Where to write it |
 

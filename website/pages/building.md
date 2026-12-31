@@ -38,6 +38,8 @@ node C:\jabr\wasm\run.mjs app.wasm
 
 `run.mjs` is in the `wasm` folder of the download, or `jabrc/wasm` in the repository. `jabr build` prints the full command.
 
+To call single functions from an app instead of running the whole program, make a [JavaScript package](javascript.md).
+
 In a web page, use `runModule` from [jabrc/wasm/host.mjs](https://github.com/mortuzacreative/jabr/blob/main/jabrc/wasm/host.mjs), which supplies printing, text and memory management:
 
 ```js
